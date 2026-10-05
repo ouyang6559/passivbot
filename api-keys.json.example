@@ -15,6 +15,12 @@
         "key": "key",
         "secret": "secret"
     },
+    "binance_usdc_01" : {
+        "exchange": "binance",
+        "quote": "USDC",
+        "key": "key",
+        "secret": "secret"
+    },
     "bybit_01" : {
         "exchange": "bybit",
         "key": "key",
@@ -73,7 +79,7 @@
         "wallet_address": "0x_your_starknet_address",
         "private_key": "0x_your_starknet_private_key"
     },
-    "_comment_ccxtbot": "CCXTBot uses CCXT native field names. Add 'quote' for non-USDT exchanges.",
+    "_comment_ccxtbot": "CCXTBot uses CCXT native field names. Add 'quote' to run on non-USDT quote currency, e.g. 'USDC' for USDC-margined markets (only symbols ending in /USDC:USDC are eligible).",
     "generic_ccxtbot_01": {
         "exchange": "kraken",
         "quote": "USDT",
