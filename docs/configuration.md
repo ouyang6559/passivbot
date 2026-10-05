@@ -517,6 +517,7 @@ See [docs/forager.md](forager.md) for a full description of motivation, ranking 
 - **warmup_minutes**: Not a config key. This is a derived per-coin warm-up window computed internally from `warmup_ratio`, indicator spans, and `max_warmup_minutes`.
 - **time_in_force**: Default is Good-Till-Cancelled.
 - **user**: Fetch API key/secret from `api-keys.json`.
+- **quote**: Optional quote currency for live markets, read from the user's `api-keys.json` entry. Default `USDT`; set `"quote": "USDC"` in the user entry to run on USDC-margined markets. Only linear swaps whose symbol ends in `/{quote}:{quote}` (e.g. `BTC/USDC:USDC`) are eligible, so every approved coin must have a USDC-margined market on the exchange.
 
 ## Optimization Settings
 
