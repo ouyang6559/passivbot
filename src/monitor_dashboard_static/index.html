@@ -49,6 +49,57 @@
         <div class="stats-grid" id="summary-cards"></div>
       </section>
 
+      <section class="panel panel-pnl">
+        <div class="panel-head">
+          <h2>PnL Statistics</h2>
+          <span id="pnl-meta" class="panel-tag">-</span>
+        </div>
+        <div class="pnl-toolbar">
+          <div class="pnl-periods" id="pnl-periods">
+            <button type="button" data-period="daily" class="is-active">Daily</button>
+            <button type="button" data-period="weekly">Weekly</button>
+            <button type="button" data-period="monthly">Monthly</button>
+          </div>
+          <span id="pnl-baseline" class="panel-tag">baseline -</span>
+        </div>
+        <div class="stats-grid" id="pnl-summary-cards"></div>
+        <div class="pnl-columns">
+          <div class="pnl-curve" id="pnl-curve"></div>
+          <div class="table-wrap pnl-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Period</th>
+                  <th>Gross</th>
+                  <th>Fees</th>
+                  <th>Net</th>
+                  <th>Cum</th>
+                  <th>Return</th>
+                  <th>Trades</th>
+                </tr>
+              </thead>
+              <tbody id="pnl-period-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th>Net</th>
+                <th>Gross</th>
+                <th>Fees</th>
+                <th>Trades</th>
+                <th>W / L</th>
+                <th>Win rate</th>
+              </tr>
+            </thead>
+            <tbody id="pnl-symbols-body"></tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="panel panel-focus">
         <div class="panel-head">
           <h2>Focus</h2>

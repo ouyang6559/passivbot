@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 import pytest
 from aiohttp import web
@@ -14,6 +15,7 @@ from monitor_relay import (
     _handle_dashboard,
     _handle_dashboard_asset,
     _handle_health,
+    _handle_pnl_stats,
     _handle_snapshot,
     _handle_ws,
     create_monitor_relay_app,
@@ -64,6 +66,56 @@ def _make_monitor_root(tmp_path, exchange="bybit", user="user01", snapshot_ts_ms
 
 def _make_request(app, path):
     return make_mocked_request("GET", path, app=app)
+
+
+def _add_snapshot_equity(monitor_root, exchange="bybit", user="user01", equity=2500.0):
+    path = monitor_root / exchange / user / "state.latest.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["account"]["equity"] = equity
+    path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+
+
+def _make_fill_cache(tmp_path, exchange="bybit", user="user01"):
+    """Write one authoritative fill + current-contract metadata for /pnl_stats."""
+    cache_dir = tmp_path / "fill_cache" / exchange / user
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    ts = int(datetime(2026, 4, 1, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    event = {
+        "id": "fill-1",
+        "source_ids": ["fill-1"],
+        "timestamp": ts,
+        "datetime": "2026-04-01T12:00:00Z",
+        "symbol": "BTC/USDT:USDT",
+        "side": "buy",
+        "qty": 1.0,
+        "price": 100.0,
+        "pnl": 100.0,
+        "fee_paid": -0.5,
+        "pnl_contract": "gross_pnl_quote_fee_best_effort_v2",
+        "pnl_status": "complete",
+        "pnl_source": "authoritative",
+        "pb_order_type": "entry",
+        "position_side": "long",
+        "client_order_id": "oid-1",
+        "fees": None,
+        "raw": [],
+    }
+    (cache_dir / "2026-04-01.json").write_text(json.dumps([event]), encoding="utf-8")
+    (cache_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "last_refresh_ms": ts + 60_000,
+                "oldest_event_ts": ts,
+                "newest_event_ts": ts,
+                "covered_start_ms": ts,
+                "known_gaps": [],
+                "history_scope": "all",
+                "pnl_contract": "gross_pnl_quote_fee_best_effort_v2",
+            }
+        ),
+        encoding="utf-8",
+    )
+    return cache_dir, ts
 
 
 class FakeWebSocket:
@@ -227,6 +279,142 @@ async def test_monitor_relay_snapshot_returns_bundle_when_multiple_roots(tmp_pat
     assert response.status == 200
     assert data["exchange"] == "bybit"
     assert data["user"] == "user01"
+
+
+@pytest.mark.asyncio
+async def test_monitor_relay_pnl_stats_handler_returns_account_bundle(tmp_path):
+    monitor_root = _make_monitor_root(tmp_path)
+    _add_snapshot_equity(monitor_root)
+    _, fill_ts = _make_fill_cache(tmp_path)
+    app = create_monitor_relay_app(
+        monitor_root=str(monitor_root),
+        fill_cache_root=str(tmp_path / "fill_cache"),
+        poll_interval_ms=10,
+    )
+
+    response = await _handle_pnl_stats(
+        _make_request(app, "/pnl_stats?exchange=bybit&user=user01")
+    )
+
+    assert response.status == 200
+    data = json.loads(response.text)
+    assert data["type"] == "pnl_stats_bundle"
+    assert len(data["accounts"]) == 1
+    account = data["accounts"][0]
+    assert account["available"] is True
+    assert account["summary"]["net_pnl"] == pytest.approx(99.5)
+    assert account["baseline_equity"] == pytest.approx(2500.0)
+    assert account["baseline_source"] == "monitor_snapshot"
+    assert account["coverage"]["history_scope"] == "all"
+    daily = account["daily"]
+    assert len(daily) == 1
+    assert daily[0]["period"] == "2026-04-01"
+    assert daily[0]["cum_net"] == pytest.approx(99.5)
+    assert daily[0]["return_rate"] == pytest.approx(99.5 / 2500.0)
+
+
+@pytest.mark.asyncio
+async def test_monitor_relay_pnl_stats_without_filter_covers_all_roots(tmp_path):
+    monitor_root = _make_monitor_root(tmp_path, exchange="bybit", user="user01")
+    _make_monitor_root(tmp_path, exchange="bitget", user="user02")
+    _make_fill_cache(tmp_path, exchange="bybit", user="user01")
+    app = create_monitor_relay_app(
+        monitor_root=str(monitor_root),
+        fill_cache_root=str(tmp_path / "fill_cache"),
+        poll_interval_ms=10,
+    )
+
+    response = await _handle_pnl_stats(_make_request(app, "/pnl_stats"))
+
+    assert response.status == 200
+    data = json.loads(response.text)
+    assert data["type"] == "pnl_stats_bundle"
+    assert len(data["accounts"]) == 2
+    by_key = {
+        (entry["exchange"], entry["user"]): entry for entry in data["accounts"]
+    }
+    assert by_key[("bybit", "user01")]["available"] is True
+    other = by_key[("bitget", "user02")]
+    assert other["available"] is False
+    assert other["unavailable_reason"] == "no_fill_cache"
+
+
+@pytest.mark.asyncio
+async def test_monitor_relay_pnl_stats_requires_both_filters(tmp_path):
+    monitor_root = _make_monitor_root(tmp_path)
+    app = create_monitor_relay_app(
+        monitor_root=str(monitor_root),
+        fill_cache_root=str(tmp_path / "fill_cache"),
+        poll_interval_ms=10,
+    )
+
+    with pytest.raises(web.HTTPBadRequest):
+        await _handle_pnl_stats(_make_request(app, "/pnl_stats?exchange=bybit"))
+
+
+@pytest.mark.asyncio
+async def test_monitor_relay_pnl_stats_unknown_root_is_not_found(tmp_path):
+    monitor_root = _make_monitor_root(tmp_path)
+    app = create_monitor_relay_app(
+        monitor_root=str(monitor_root),
+        fill_cache_root=str(tmp_path / "fill_cache"),
+        poll_interval_ms=10,
+    )
+
+    with pytest.raises(web.HTTPNotFound):
+        await _handle_pnl_stats(
+            _make_request(app, "/pnl_stats?exchange=nope&user=nope")
+        )
+
+
+@pytest.mark.asyncio
+async def test_monitor_relay_pnl_stats_missing_cache_stays_unavailable(
+    tmp_path,
+):
+    monitor_root = _make_monitor_root(tmp_path)
+    missing_cache_root = tmp_path / "no_such_cache"
+    app = create_monitor_relay_app(
+        monitor_root=str(monitor_root),
+        fill_cache_root=str(missing_cache_root),
+        poll_interval_ms=10,
+    )
+
+    response = await _handle_pnl_stats(
+        _make_request(app, "/pnl_stats?exchange=bybit&user=user01")
+    )
+
+    assert response.status == 200
+    data = json.loads(response.text)
+    account = data["accounts"][0]
+    assert account["available"] is False
+    assert account["unavailable_reason"] == "no_fill_cache"
+    # The read-only relay must not create cache directories.
+    assert not missing_cache_root.exists()
+
+
+@pytest.mark.asyncio
+async def test_monitor_relay_pnl_stats_route_is_registered(tmp_path):
+    monitor_root = _make_monitor_root(tmp_path)
+    app = create_monitor_relay_app(monitor_root=str(monitor_root), poll_interval_ms=10)
+    routes = [route.resource.canonical for route in app.router.routes()]
+    assert "/pnl_stats" in routes
+
+
+@pytest.mark.asyncio
+async def test_monitor_relay_dashboard_serves_pnl_statistics_panel(tmp_path):
+    monitor_root = _make_monitor_root(tmp_path)
+    app = create_monitor_relay_app(monitor_root=str(monitor_root), poll_interval_ms=10)
+
+    html = await _handle_dashboard(_make_request(app, "/dashboard"))
+    assert html.status == 200
+    assert "panel-pnl" in html.text
+    assert "pnl-period-body" in html.text
+
+    request = _make_request(app, "/dashboard/assets/dashboard.js")
+    request._match_info = {"name": "dashboard.js"}
+    script = await _handle_dashboard_asset(request)
+    assert script.status == 200
+    assert "/pnl_stats" in script.text
 
 
 @pytest.mark.asyncio

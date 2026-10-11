@@ -7,6 +7,7 @@
 3. WebSocket clients must receive a snapshot first, then live-forward event/history messages.
 4. Relay failures must stay contained to the relay process and must not require bot-process changes.
 5. Browser WebSocket requests must have a configured allowed origin before any monitor data is loaded or sent. HTTP Host headers must match configured origin authorities, preventing DNS rebinding. Originless native clients remain supported; these checks are not authentication. Proxy origins are configured explicitly, without trusting forwarded headers.
+6. `GET /pnl_stats` reads the local fill-events cache offline (no credentials, no bot, no network) and must stay observability-only. It applies the fill-events contract: authoritative rows only in totals, pending/synthetic/unrecognized rows surfaced separately, and legacy-contract or unreadable caches reported as `available: false` with a bounded reason instead of invented statistics.
 
 ## Non-Obvious Details
 
@@ -17,6 +18,10 @@
 5. The poll loop logs relay-side failures and continues; this is acceptable because the relay is observability-only and disk remains authoritative.
 6. Browser focus selection is client-side only. Query params may choose the initial bot/symbol focus, but the dashboard still attaches to the aggregate relay feed.
 7. Dashboard assets are intentionally tiny static files under `src/monitor_dashboard_static/`; keep the browser reader read-only and avoid coupling it to bot internals.
+8. `fill_events_manager` is imported lazily inside the PnL-stats path so the relay still starts when fill-reader dependencies are unavailable; the reader failure surfaces as `fill_reader_unavailable`.
+9. `/pnl_stats` selects accounts from discovered monitor roots with `active_only=False`, so offline bots keep statistics. The return-rate baseline comes from the bot's persisted `state.latest.json` equity; a missing or malformed equity yields `baseline_equity: null` and `return_rate: null`.
+10. PnL-stats payloads are cached per key with a short TTL (default 10 s, `pnl_stats_ttl_ms`); the cache is bounded and evicts expired entries first. The relay never creates fill-cache directories: a missing cache is reported, not initialized.
+11. A new dashboard asset file must be added to the `_DASHBOARD_ASSETS` allowlist or it 404s.
 
 ## Validation
 
@@ -26,13 +31,18 @@
 4. New current files created after relay startup should publish their first entries.
 5. Dashboard routes should serve expected static assets without binding sockets.
 6. Browser dashboard should remain multi-bot first-class even when query params are used for initial focus.
+7. `/pnl_stats` should work without binding sockets: filtered and unfiltered bundles, both-filters-required errors, unknown-root 404, missing-cache unavailability without directory creation, and baseline equity from the persisted snapshot.
+8. PnL aggregation tests should cover period buckets, symbol ranking, fee/net splits, pending/synthetic exclusion, null-baseline return rates, and legacy-contract cache rejection.
+9. The dashboard PnL curve helper should stay a self-contained function exercisable by the node slice smoke.
 
 ## Key Code
 
 - `src/monitor_relay.py`
+- `src/monitor_pnl_stats.py`
 - `src/monitor_dashboard_static/index.html`
 - `src/monitor_dashboard_static/dashboard.css`
 - `src/monitor_dashboard_static/dashboard.js`
 - `src/tools/monitor_relay.py`
 - `tests/test_monitor_relay.py`
+- `tests/test_monitor_pnl_stats.py`
 - `docs/monitor.md`

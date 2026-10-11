@@ -8,6 +8,14 @@
     reconnectTimer: null,
     snapshotTimer: null,
     lastWsTs: null,
+    pnl: {
+      key: null,
+      data: null,
+      error: null,
+      period: "daily",
+      fetchedAt: null,
+      inFlight: false,
+    },
   };
   const BOT_MISSING_PRUNE_MS = 30000;
 
@@ -34,6 +42,13 @@
     eventsList: document.getElementById("events-list"),
     ticksList: document.getElementById("ticks-list"),
     ordersList: document.getElementById("orders-list"),
+    pnlMeta: document.getElementById("pnl-meta"),
+    pnlBaseline: document.getElementById("pnl-baseline"),
+    pnlPeriods: document.getElementById("pnl-periods"),
+    pnlSummaryCards: document.getElementById("pnl-summary-cards"),
+    pnlCurve: document.getElementById("pnl-curve"),
+    pnlPeriodBody: document.getElementById("pnl-period-body"),
+    pnlSymbolsBody: document.getElementById("pnl-symbols-body"),
     emptyTemplate: document.getElementById("empty-state-template"),
   };
 
@@ -793,6 +808,281 @@
     els.focusSelect.value = current && symbols.includes(current) ? current : "";
   }
 
+  function signedToneClass(value) {
+    if (value === null || value === undefined) return "";
+    const num = Number(value);
+    if (Number.isNaN(num) || num === 0) return "";
+    return num > 0 ? "val-pos" : "val-neg";
+  }
+
+  function fmtSigned(value, digits = 2) {
+    if (value === null || value === undefined || Number.isNaN(Number(value))) return "-";
+    const num = Number(value);
+    const sign = num > 0 ? "+" : "";
+    return `${sign}${fmtCompact(num, digits)}`;
+  }
+
+  function buildPnlCurveSvg(points, options) {
+    const opts = options || {};
+    const width = Number(opts.width) || 560;
+    const height = Number(opts.height) || 170;
+    const pad = 14;
+    const escape = (text) =>
+      String(text)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    const format =
+      typeof opts.formatValue === "function"
+        ? opts.formatValue
+        : (value) => String(Math.round(Number(value) * 100) / 100);
+    const rows = (Array.isArray(points) ? points : []).filter(
+      (point) =>
+        point &&
+        point.value !== null &&
+        point.value !== undefined &&
+        !Number.isNaN(Number(point.value))
+    );
+    if (rows.length < 2) {
+      return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="cumulative pnl curve"><text x="${pad}" y="${Math.round(height / 2)}" class="curve-label">Not enough data</text></svg>`;
+    }
+    const values = rows.map((point) => Number(point.value));
+    const min = Math.min(...values, 0);
+    const max = Math.max(...values, 0);
+    const span = max - min || 1;
+    const xAt = (index) => pad + ((width - 2 * pad) * index) / (rows.length - 1);
+    const yAt = (value) => height - pad - ((value - min) / span) * (height - 2 * pad);
+    const line = values
+      .map((value, index) => `${xAt(index).toFixed(1)},${yAt(value).toFixed(1)}`)
+      .join(" ");
+    const last = values[values.length - 1];
+    const stroke = last >= 0 ? "var(--ok)" : "var(--bad)";
+    const parts = [`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="cumulative pnl curve">`];
+    if (min < 0 && max > 0) {
+      parts.push(
+        `<line x1="${pad}" y1="${yAt(0).toFixed(1)}" x2="${width - pad}" y2="${yAt(0).toFixed(1)}" class="curve-zero"></line>`
+      );
+    }
+    parts.push(`<polyline points="${line}" fill="none" stroke="${stroke}" stroke-width="2"></polyline>`);
+    parts.push(
+      `<text x="${pad}" y="${height - 3}" class="curve-label">${escape(rows[0].label || "")}</text>`
+    );
+    parts.push(
+      `<text x="${width - pad}" y="${height - 3}" text-anchor="end" class="curve-label">${escape(rows[rows.length - 1].label || "")}</text>`
+    );
+    parts.push(
+      `<text x="${pad}" y="12" class="curve-label">high ${escape(format(Math.max(...values)))}</text>`
+    );
+    parts.push(
+      `<text x="${width - pad}" y="12" text-anchor="end" class="curve-label">low ${escape(format(Math.min(...values)))}</text>`
+    );
+    parts.push("</svg>");
+    return parts.join("");
+  }
+
+  const PNL_ROW_LIMITS = { daily: 90, weekly: 52, monthly: 36 };
+  const PNL_SYMBOL_LIMIT = 30;
+
+  function pnlAccountFor(key) {
+    const data = state.pnl.data;
+    if (!data || !Array.isArray(data.accounts) || !key) return null;
+    const [exchange, user] = splitBotKey(key);
+    return (
+      data.accounts.find(
+        (account) => account.exchange === exchange && account.user === user
+      ) || null
+    );
+  }
+
+  function renderPnlEmpty(message) {
+    els.pnlMeta.textContent = message;
+    els.pnlBaseline.textContent = "baseline -";
+    els.pnlSummaryCards.innerHTML = "";
+    els.pnlSummaryCards.appendChild(emptyNode());
+    els.pnlCurve.innerHTML = "";
+    els.pnlCurve.appendChild(emptyNode());
+    const row = `<tr><td colspan="7"><div class="empty-state">${escapeHtml(message)}</div></td></tr>`;
+    els.pnlPeriodBody.innerHTML = row;
+    els.pnlSymbolsBody.innerHTML = row;
+  }
+
+  function renderPnlMeta(account) {
+    const coverage = account.coverage || {};
+    const parts = [`${fmtCompact(account.events_loaded, 0)} fills`];
+    const coveredStart = Number(coverage.covered_start_ms || 0);
+    if (coveredStart) parts.push(`since ${fmtTs(coveredStart).slice(0, 10)}`);
+    const gaps = Number(coverage.total_gaps || 0);
+    if (gaps) parts.push(`${gaps} known gap${gaps === 1 ? "" : "s"}`);
+    if (coverage.history_scope && coverage.history_scope !== "all") {
+      parts.push(`scope ${coverage.history_scope}`);
+    }
+    els.pnlMeta.textContent = parts.join(" · ");
+  }
+
+  function renderPnlSummaryCards(account) {
+    const summary = account.summary || {};
+    const winRate =
+      summary.win_rate === null || summary.win_rate === undefined
+        ? "-"
+        : `${(Number(summary.win_rate) * 100).toFixed(1)}%`;
+    const rows = [
+      ["Net PnL", fmtSigned(summary.net_pnl, 2), signedToneClass(summary.net_pnl)],
+      ["Gross PnL", fmtSigned(summary.gross_pnl, 2), signedToneClass(summary.gross_pnl)],
+      ["Fees", fmtSigned(summary.fee_paid, 2), ""],
+      ["Trades", fmtCompact(summary.trades, 0), ""],
+      ["Win rate", winRate, ""],
+      ["W / L", `${fmtCompact(summary.wins, 0)} / ${fmtCompact(summary.losses, 0)}`, ""],
+    ];
+    const nonAuthoritative =
+      Number(summary.pending_pnl_count || 0) +
+      Number(summary.synthetic_pnl_count || 0) +
+      Number(summary.unrecognized_pnl_count || 0);
+    if (nonAuthoritative) {
+      rows.push([
+        "Non-authoritative",
+        `${fmtCompact(nonAuthoritative, 0)} rows excluded`,
+        "",
+      ]);
+    }
+    els.pnlSummaryCards.innerHTML = "";
+    for (const [label, value, tone] of rows) {
+      const card = document.createElement("article");
+      card.className = "stat-card";
+      card.innerHTML = `<p class="label">${escapeHtml(label)}</p><p class="value ${tone}">${escapeHtml(value)}</p>`;
+      els.pnlSummaryCards.appendChild(card);
+    }
+  }
+
+  function renderPnlPeriodTable(account, period) {
+    const rows = Array.isArray(account[period]) ? account[period] : [];
+    const limit = PNL_ROW_LIMITS[period] || 60;
+    const visible = rows.slice(-limit).reverse();
+    if (!visible.length) {
+      els.pnlPeriodBody.innerHTML = `<tr><td colspan="7"><div class="empty-state">No realized PnL periods.</div></td></tr>`;
+      return;
+    }
+    els.pnlPeriodBody.innerHTML = visible
+      .map(
+        (row) => `
+      <tr>
+        <td class="mono">${escapeHtml(row.period || "-")}</td>
+        <td class="mono ${signedToneClass(row.gross)}">${escapeHtml(fmtSigned(row.gross, 2))}</td>
+        <td class="mono">${escapeHtml(fmtSigned(row.fee, 2))}</td>
+        <td class="mono ${signedToneClass(row.net)}">${escapeHtml(fmtSigned(row.net, 2))}</td>
+        <td class="mono ${signedToneClass(row.cum_net)}">${escapeHtml(fmtSigned(row.cum_net, 2))}</td>
+        <td class="mono ${signedToneClass(row.return_rate)}">${escapeHtml(
+          row.return_rate === null || row.return_rate === undefined
+            ? "-"
+            : fmtPctRatio(row.return_rate, 2)
+        )}</td>
+        <td class="mono">${escapeHtml(fmtCompact(row.trades, 0))}</td>
+      </tr>`
+      )
+      .join("");
+  }
+
+  function renderPnlSymbols(account) {
+    const rows = Array.isArray(account.symbols)
+      ? account.symbols.slice(0, PNL_SYMBOL_LIMIT)
+      : [];
+    if (!rows.length) {
+      els.pnlSymbolsBody.innerHTML = `<tr><td colspan="7"><div class="empty-state">No symbol PnL yet.</div></td></tr>`;
+      return;
+    }
+    els.pnlSymbolsBody.innerHTML = rows
+      .map((row) => {
+        const winRate =
+          row.win_rate === null || row.win_rate === undefined
+            ? "-"
+            : `${(Number(row.win_rate) * 100).toFixed(1)}%`;
+        return `
+      <tr>
+        <td>${escapeHtml(shortSymbol(row.symbol))}</td>
+        <td class="mono ${signedToneClass(row.net)}">${escapeHtml(fmtSigned(row.net, 2))}</td>
+        <td class="mono ${signedToneClass(row.gross)}">${escapeHtml(fmtSigned(row.gross, 2))}</td>
+        <td class="mono">${escapeHtml(fmtSigned(row.fee, 2))}</td>
+        <td class="mono">${escapeHtml(fmtCompact(row.trades, 0))}</td>
+        <td class="mono">${escapeHtml(`${fmtCompact(row.wins, 0)} / ${fmtCompact(row.losses, 0)}`)}</td>
+        <td class="mono">${escapeHtml(winRate)}</td>
+      </tr>`;
+      })
+      .join("");
+  }
+
+  async function fetchPnlStats(key) {
+    const [exchange, user] = splitBotKey(key);
+    if (!exchange || !user) return;
+    state.pnl.inFlight = true;
+    try {
+      const response = await fetch(
+        `/pnl_stats?exchange=${encodeURIComponent(exchange)}&user=${encodeURIComponent(user)}`,
+        { cache: "no-store" }
+      );
+      if (!response.ok) throw new Error(`pnl stats HTTP ${response.status}`);
+      const payload = await response.json();
+      if (state.pnl.key !== key) return;
+      state.pnl.data = payload;
+      state.pnl.error = null;
+      state.pnl.fetchedAt = Date.now();
+    } catch (error) {
+      if (state.pnl.key !== key) return;
+      state.pnl.error = String(error.message || error);
+      state.pnl.fetchedAt = Date.now();
+    } finally {
+      state.pnl.inFlight = false;
+    }
+    renderPnl();
+  }
+
+  function renderPnl() {
+    const key = ensureFocusedBotKey();
+    if (!key) {
+      renderPnlEmpty("No focused bot.");
+      return;
+    }
+    if (state.pnl.key !== key) {
+      state.pnl.key = key;
+      state.pnl.data = null;
+      state.pnl.error = null;
+      state.pnl.fetchedAt = null;
+    }
+    if (!state.pnl.inFlight) {
+      const stale =
+        !state.pnl.fetchedAt || Date.now() - state.pnl.fetchedAt > 30000;
+      if (stale) fetchPnlStats(key);
+    }
+    if (state.pnl.error) {
+      renderPnlEmpty(`PnL stats: ${state.pnl.error}`);
+      return;
+    }
+    const account = pnlAccountFor(key);
+    if (!account) {
+      renderPnlEmpty(
+        state.pnl.data ? "No stats for focused bot." : "Loading PnL statistics..."
+      );
+      return;
+    }
+    if (account.available === false) {
+      renderPnlEmpty(`Unavailable: ${account.unavailable_reason || "unknown"}`);
+      return;
+    }
+    renderPnlMeta(account);
+    els.pnlBaseline.textContent =
+      account.baseline_equity === null || account.baseline_equity === undefined
+        ? "baseline -"
+        : `baseline ${fmtCompact(account.baseline_equity, 2)}`;
+    renderPnlSummaryCards(account);
+    const curveRows = (Array.isArray(account.daily) ? account.daily : []).map(
+      (row) => ({ label: row.period, value: row.cum_net })
+    );
+    els.pnlCurve.innerHTML = buildPnlCurveSvg(curveRows, {
+      formatValue: (value) => fmtCompact(value, 2),
+    });
+    renderPnlPeriodTable(account, state.pnl.period);
+    renderPnlSymbols(account);
+  }
+
   function renderNoBots() {
     els.heroTitle.textContent = "Waiting for active bots...";
     els.heroSubtitle.textContent = "The relay is up, but no visible monitor snapshots are available yet.";
@@ -812,12 +1102,19 @@
       els.ticksList,
       els.ordersList,
       els.trailingList,
+      els.pnlSummaryCards,
+      els.pnlCurve,
     ]) {
       container.innerHTML = "";
       container.appendChild(emptyNode());
     }
     els.positionsBody.innerHTML = `<tr><td colspan="8"><div class="empty-state">No active positions.</div></td></tr>`;
     els.positionsMeta.textContent = "-";
+    const pnlEmptyRow = `<tr><td colspan="7"><div class="empty-state">No data yet.</div></td></tr>`;
+    els.pnlPeriodBody.innerHTML = pnlEmptyRow;
+    els.pnlSymbolsBody.innerHTML = pnlEmptyRow;
+    els.pnlMeta.textContent = "-";
+    els.pnlBaseline.textContent = "baseline -";
     els.focusLabel.textContent = "auto";
     els.focusSelect.innerHTML = `<option value="">Auto</option>`;
   }
@@ -858,6 +1155,7 @@
 
     buildSummaryCards(payload);
     renderFocus(payload, focusSymbol);
+    renderPnl();
     renderPositions(payload, focusSymbol);
     renderTrailing(payload, focusSymbol);
     renderForager(payload);
@@ -919,6 +1217,15 @@
       const target = event.target.closest("[data-bot-key]");
       if (!target) return;
       setFocusedBotKey(target.dataset.botKey || "");
+    });
+    els.pnlPeriods.addEventListener("click", (event) => {
+      const target = event.target.closest("[data-period]");
+      if (!target) return;
+      state.pnl.period = target.dataset.period || "daily";
+      for (const button of els.pnlPeriods.querySelectorAll("button")) {
+        button.classList.toggle("is-active", button === target);
+      }
+      renderPnl();
     });
     for (const container of [
       els.positionsBody,
