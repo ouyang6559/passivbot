@@ -6,6 +6,13 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add a PnL statistics panel to the monitor web dashboard: summary cards with gross/fee/net
+  splits, daily/weekly/monthly period tables with cumulative net PnL and return rate, a
+  cumulative return curve, and per-symbol rankings. The relay computes it offline from the
+  local fill-events cache through a new read-only `GET /pnl_stats` endpoint
+  (`--fill-cache-root`, default `caches/fill_events`); authoritative PnL only counts toward
+  totals, and missing or legacy caches report explicit unavailability instead of zeros.
+
 - Expose HSL candle-source failure types and fetch/cache stages in bounded status diagnostics,
   with a compact console cause and transitions when failures change or recover.
 

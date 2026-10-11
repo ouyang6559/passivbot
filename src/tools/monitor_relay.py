@@ -29,6 +29,12 @@ def _parse_args() -> argparse.Namespace:
         help="Base monitor root containing {exchange}/{user}/ manifests and snapshots.",
     )
     parser.add_argument(
+        "--fill-cache-root",
+        type=str,
+        default="caches/fill_events",
+        help="Root fill-events cache directory backing GET /pnl_stats (read-only).",
+    )
+    parser.add_argument(
         "--host",
         type=str,
         default="127.0.0.1",
@@ -84,10 +90,12 @@ def main() -> None:
         subscriber_queue_size=args.queue_size,
         ws_replay_limit=args.ws_replay_limit,
         allowed_origins=allowed_origins,
+        fill_cache_root=args.fill_cache_root,
     )
     logging.info(
-        "[monitor-relay] serving monitor_root=%s host=%s port=%s poll_interval_ms=%s ws_replay_limit=%s",
+        "[monitor-relay] serving monitor_root=%s fill_cache_root=%s host=%s port=%s poll_interval_ms=%s ws_replay_limit=%s",
         args.monitor_root,
+        args.fill_cache_root,
         args.host,
         args.port,
         args.poll_interval_ms,

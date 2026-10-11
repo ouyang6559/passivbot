@@ -1,0 +1,369 @@
+"""Offline PnL statistics over the local fill-event cache.
+
+Computes read-only, no-network realized-PnL aggregates for the monitor
+dashboard's PnL statistics panel. The relay serves them through
+``GET /pnl_stats``; see ``docs/monitor.md`` and
+``docs/ai/features/monitor_relay.md``.
+
+Totals count authoritative realized PnL only, following the fill-events
+contract: pending and synthetic rows are surfaced as counts/sums but never
+enter ``summary`` or period totals. Every load failure is reported as an
+explicit ``available: false`` entry with a bounded reason code; no neutral
+statistics are invented.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional
+
+logger = logging.getLogger(__name__)
+
+AUTHORITATIVE_PNL_SOURCES = frozenset(
+    ("authoritative", "authoritative_cycle_reconciled")
+)
+PENDING_PNL_SOURCES = frozenset(("pending",))
+SYNTHETIC_PNL_SOURCE_PREFIX = "synthetic_"
+
+# Hard bound on returned per-symbol rows; ``symbol_count`` keeps the full total.
+MAX_SYMBOL_ROWS = 200
+
+
+def _load_fill_events_module():
+    """Import fill_events_manager lazily so the relay starts without it."""
+    import importlib
+
+    return importlib.import_module("fill_events_manager")
+
+
+def _event_class(ev: Any) -> str:
+    source = str(getattr(ev, "pnl_source", "") or "").lower()
+    status = str(getattr(ev, "pnl_status", "") or "complete").lower()
+    if status == "pending" or source in PENDING_PNL_SOURCES:
+        return "pending"
+    if source.startswith(SYNTHETIC_PNL_SOURCE_PREFIX):
+        return "synthetic"
+    if source in AUTHORITATIVE_PNL_SOURCES and status == "complete":
+        return "authoritative"
+    return "unrecognized"
+
+
+def _day_key(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime(
+        "%Y-%m-%d"
+    )
+
+
+def _iso_week_key(ts_ms: int) -> str:
+    iso = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isocalendar()
+    return f"{iso.year}-W{int(iso.week):02d}"
+
+
+def _month_key(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime(
+        "%Y-%m"
+    )
+
+
+def _empty_bucket(period: str) -> Dict[str, Any]:
+    return {
+        "period": period,
+        "gross": 0.0,
+        "fee": 0.0,
+        "net": 0.0,
+        "trades": 0,
+    }
+
+
+def _finalize_periods(
+    buckets: Dict[str, Dict[str, Any]],
+    *,
+    baseline_equity: Optional[float],
+) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    cum_net = 0.0
+    for period in sorted(buckets):
+        bucket = dict(buckets[period])
+        cum_net = float(cum_net + bucket["net"])
+        bucket["cum_net"] = cum_net
+        if baseline_equity is not None and baseline_equity != 0.0:
+            bucket["return_rate"] = cum_net / baseline_equity
+        else:
+            bucket["return_rate"] = None
+        rows.append(bucket)
+    return rows
+
+
+def aggregate_events(
+    events: Iterable[Any],
+    *,
+    baseline_equity: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Aggregate fill events into period buckets, symbol stats and a summary.
+
+    Pure over already-loaded events; ``baseline_equity`` (current monitor
+    equity) turns cumulative net PnL into a best-effort return rate. It is
+    derived as ``current equity - cumulative net PnL since cache coverage``,
+    so deposits or withdrawals inside the coverage window distort the rate.
+    When it is unavailable, ``return_rate`` stays ``null``.
+    """
+    fem = _load_fill_events_module()
+    net_of = fem.fill_event_net_pnl
+
+    daily: Dict[str, Dict[str, Any]] = {}
+    weekly: Dict[str, Dict[str, Any]] = {}
+    monthly: Dict[str, Dict[str, Any]] = {}
+    symbols: Dict[str, Dict[str, Any]] = {}
+
+    gross_total = 0.0
+    fee_total = 0.0
+    net_total = 0.0
+    trades = 0
+    buys = 0
+    sells = 0
+    wins = 0
+    losses = 0
+    first_ts: Optional[int] = None
+    last_ts: Optional[int] = None
+
+    pending_count = 0
+    pending_sum = 0.0
+    synthetic_count = 0
+    synthetic_sum = 0.0
+    unrecognized_count = 0
+    unrecognized_sum = 0.0
+
+    for ev in events:
+        ts = int(getattr(ev, "timestamp", 0) or 0)
+        first_ts = ts if first_ts is None else min(first_ts, ts)
+        last_ts = ts if last_ts is None else max(last_ts, ts)
+        net = float(net_of(ev))
+        kind = _event_class(ev)
+        if kind != "authoritative":
+            if kind == "pending":
+                pending_count += 1
+                pending_sum = float(pending_sum + net)
+            elif kind == "synthetic":
+                synthetic_count += 1
+                synthetic_sum = float(synthetic_sum + net)
+            else:
+                unrecognized_count += 1
+                unrecognized_sum = float(unrecognized_sum + net)
+            continue
+
+        gross = float(getattr(ev, "pnl", 0.0) or 0.0)
+        fee = float(getattr(ev, "fee_paid", 0.0) or 0.0)
+        symbol = str(getattr(ev, "symbol", "") or "")
+        side = str(getattr(ev, "side", "") or "").lower()
+
+        gross_total = float(gross_total + gross)
+        fee_total = float(fee_total + fee)
+        net_total = float(net_total + net)
+        trades += 1
+        if side == "buy":
+            buys += 1
+        elif side == "sell":
+            sells += 1
+        if net > 0.0:
+            wins += 1
+        elif net < 0.0:
+            losses += 1
+
+        for buckets, key in (
+            (daily, _day_key(ts)),
+            (weekly, _iso_week_key(ts)),
+            (monthly, _month_key(ts)),
+        ):
+            bucket = buckets.setdefault(key, _empty_bucket(key))
+            bucket["gross"] = float(bucket["gross"] + gross)
+            bucket["fee"] = float(bucket["fee"] + fee)
+            bucket["net"] = float(bucket["net"] + net)
+            bucket["trades"] += 1
+
+        symbol_bucket = symbols.setdefault(
+            symbol,
+            {
+                "symbol": symbol,
+                "gross": 0.0,
+                "fee": 0.0,
+                "net": 0.0,
+                "trades": 0,
+                "buys": 0,
+                "sells": 0,
+                "wins": 0,
+                "losses": 0,
+            },
+        )
+        symbol_bucket["gross"] = float(symbol_bucket["gross"] + gross)
+        symbol_bucket["fee"] = float(symbol_bucket["fee"] + fee)
+        symbol_bucket["net"] = float(symbol_bucket["net"] + net)
+        symbol_bucket["trades"] += 1
+        if side == "buy":
+            symbol_bucket["buys"] += 1
+        elif side == "sell":
+            symbol_bucket["sells"] += 1
+        if net > 0.0:
+            symbol_bucket["wins"] += 1
+        elif net < 0.0:
+            symbol_bucket["losses"] += 1
+
+    symbol_rows: List[Dict[str, Any]] = []
+    for symbol_bucket in symbols.values():
+        decided = symbol_bucket["wins"] + symbol_bucket["losses"]
+        symbol_bucket["win_rate"] = (
+            symbol_bucket["wins"] / decided if decided else None
+        )
+        symbol_rows.append(symbol_bucket)
+    symbol_rows.sort(key=lambda row: row["net"], reverse=True)
+    symbol_count = len(symbol_rows)
+    symbol_rows = symbol_rows[:MAX_SYMBOL_ROWS]
+
+    decided = wins + losses
+    return {
+        "summary": {
+            "gross_pnl": gross_total,
+            "fee_paid": fee_total,
+            "net_pnl": net_total,
+            "trades": trades,
+            "buys": buys,
+            "sells": sells,
+            "wins": wins,
+            "losses": losses,
+            "win_rate": (wins / decided) if decided else None,
+            "first_event_ts": first_ts,
+            "last_event_ts": last_ts,
+            "pending_pnl_count": pending_count,
+            "pending_pnl_sum": pending_sum,
+            "synthetic_pnl_count": synthetic_count,
+            "synthetic_pnl_sum": synthetic_sum,
+            "unrecognized_pnl_count": unrecognized_count,
+            "unrecognized_pnl_sum": unrecognized_sum,
+        },
+        "daily": _finalize_periods(daily, baseline_equity=baseline_equity),
+        "weekly": _finalize_periods(weekly, baseline_equity=baseline_equity),
+        "monthly": _finalize_periods(monthly, baseline_equity=baseline_equity),
+        "symbols": symbol_rows,
+        "symbol_count": symbol_count,
+    }
+
+
+def _unavailable(
+    *,
+    exchange: str,
+    user: str,
+    reason: str,
+    error_type: str = "",
+) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {
+        "exchange": exchange,
+        "user": user,
+        "available": False,
+        "unavailable_reason": reason,
+    }
+    if error_type:
+        payload["error_type"] = error_type
+    return payload
+
+
+def build_account_pnl_stats(
+    *,
+    fill_cache_root: Path,
+    exchange: str,
+    user: str,
+    baseline_equity: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Load one account's fill cache and return its PnL statistics payload.
+
+    Read-only and offline: never instantiates a bot, never reads credentials
+    and never touches the network. Missing caches, legacy-contract caches and
+    unreadable files surface as ``available: false`` with a bounded reason;
+    legacy rows are never mixed into current-contract totals.
+    """
+    root = Path(fill_cache_root) / exchange / user
+    if not root.is_dir():
+        return _unavailable(
+            exchange=exchange, user=user, reason="no_fill_cache"
+        )
+    try:
+        fem = _load_fill_events_module()
+    except Exception as exc:
+        logger.warning(
+            "[pnl-stats] fill-events reader unavailable | error_type=%s",
+            type(exc).__name__,
+        )
+        return _unavailable(
+            exchange=exchange,
+            user=user,
+            reason="fill_reader_unavailable",
+            error_type=type(exc).__name__,
+        )
+    try:
+        # The directory exists, so the cache constructor's mkdir is a no-op.
+        cache = fem.FillEventCache(root)
+        events = cache.load()
+        coverage = cache.get_coverage_summary()
+    except fem.FillEventCacheContractError as exc:
+        logger.warning(
+            "[pnl-stats] fill cache rejected for %s/%s | error_type=%s",
+            exchange,
+            user,
+            type(exc).__name__,
+        )
+        return _unavailable(
+            exchange=exchange,
+            user=user,
+            reason="fill_cache_contract",
+            error_type=type(exc).__name__,
+        )
+    except Exception as exc:
+        logger.warning(
+            "[pnl-stats] fill cache load failed for %s/%s | error_type=%s",
+            exchange,
+            user,
+            type(exc).__name__,
+        )
+        return _unavailable(
+            exchange=exchange,
+            user=user,
+            reason="fill_cache_error",
+            error_type=type(exc).__name__,
+        )
+    try:
+        stats = aggregate_events(events, baseline_equity=baseline_equity)
+    except Exception as exc:
+        logger.warning(
+            "[pnl-stats] aggregation failed for %s/%s | error_type=%s",
+            exchange,
+            user,
+            type(exc).__name__,
+        )
+        return _unavailable(
+            exchange=exchange,
+            user=user,
+            reason="stats_error",
+            error_type=type(exc).__name__,
+        )
+    stats.update(
+        {
+            "exchange": exchange,
+            "user": user,
+            "available": True,
+            "baseline_equity": baseline_equity,
+            "baseline_source": (
+                "monitor_snapshot" if baseline_equity is not None else None
+            ),
+            "events_loaded": len(events),
+            "coverage": {
+                "history_scope": coverage.get("history_scope"),
+                "covered_start_ms": coverage.get("covered_start_ms"),
+                "oldest_event_ts": coverage.get("oldest_event_ts"),
+                "newest_event_ts": coverage.get("newest_event_ts"),
+                "last_refresh_ms": coverage.get("last_refresh_ms"),
+                "total_gaps": coverage.get("total_gaps"),
+                "retryable_gaps": coverage.get("retryable_gaps"),
+            },
+        }
+    )
+    return stats

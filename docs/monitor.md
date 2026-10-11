@@ -42,6 +42,9 @@ The relay is intended to be a single long-running process per repo checkout:
 - `GET /snapshot`
   - Returns the latest snapshot envelope for one selected bot when `exchange` and `user` are provided.
   - Otherwise returns a `snapshot_bundle` containing the latest snapshot envelopes for all visible bots (`active` + sticky `stale`).
+- `GET /pnl_stats`
+  - Returns realized-PnL statistics for discovered monitor roots, optionally narrowed to one bot with `exchange` and `user`.
+  - Computed offline from the local fill-events cache; see "PnL Statistics" below.
 - `GET /dashboard`
   - Serves a static browser dashboard bootstrapped from the same relay contract.
 - `GET /ws`
@@ -84,6 +87,27 @@ Example initial-focus URL:
 ```text
 http://127.0.0.1:8765/dashboard?exchange=bitget&user=bitget_01&symbol=BTC/USDT:USDT
 ```
+
+## PnL Statistics
+
+The dashboard includes a `PnL Statistics` panel backed by the relay's read-only
+`GET /pnl_stats` endpoint.
+
+1. Data source: the local fill-events cache at `caches/fill_events/<exchange>/<user>`
+   (`--fill-cache-root` on the relay overrides the root). The relay reads it offline: no
+   credentials, no bot instantiation, no network calls.
+2. Totals follow the canonical fill-events contract: gross PnL, signed fees, and net
+   (`pnl + fee_paid`) count authoritative rows only. Pending/synthetic/unrecognized rows are
+   surfaced as separate counts and never enter totals.
+3. The panel shows summary cards, daily/weekly/monthly period tables with cumulative net PnL,
+   a cumulative return curve, and per-symbol rankings (net, gross, fees, trades, win/loss).
+4. Return rate uses a best-effort baseline: `current monitor equity - cumulative net PnL`.
+   Deposits or withdrawals inside the cache coverage window distort it; when the snapshot
+   equity is missing, `return_rate` is `null` instead of a guessed value.
+5. Statistics cover every discovered monitor root (even offline bots). Accounts without a fill
+   cache, with a legacy-contract cache, or with unreadable files report
+   `available: false` plus a bounded reason; the relay never fabricates zeros for them.
+6. Computed payloads are cached in the relay for a short TTL (default 10 s).
 
 ## Terminal TUI
 

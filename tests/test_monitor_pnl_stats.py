@@ -1,0 +1,381 @@
+"""Tests for the offline monitor PnL statistics module and its dashboard helper."""
+
+import json
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+import monitor_pnl_stats
+from monitor_pnl_stats import aggregate_events, build_account_pnl_stats
+
+CURRENT_CONTRACT = "gross_pnl_quote_fee_best_effort_v2"
+
+# 2026-03-31T20:00:00Z, 2026-04-01T12:00:00Z, 2026-04-06T08:00:00Z
+TS_DAY1 = int(datetime(2026, 3, 31, 20, 0, tzinfo=timezone.utc).timestamp() * 1000)
+TS_DAY2 = int(datetime(2026, 4, 1, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+TS_DAY3 = int(datetime(2026, 4, 6, 8, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _event(
+    timestamp,
+    *,
+    event_id="fill-1",
+    symbol="BTC/USDT:USDT",
+    side="buy",
+    pnl=0.0,
+    fee_paid=-0.1,
+    pnl_status="complete",
+    pnl_source="authoritative",
+):
+    return {
+        "id": event_id,
+        "source_ids": [event_id],
+        "timestamp": timestamp,
+        "datetime": "2026-04-01T00:00:00Z",
+        "symbol": symbol,
+        "side": side,
+        "qty": 1.0,
+        "price": 100.0,
+        "pnl": pnl,
+        "fee_paid": fee_paid,
+        "pnl_contract": CURRENT_CONTRACT,
+        "pnl_status": pnl_status,
+        "pnl_source": pnl_source,
+        "pb_order_type": "entry",
+        "position_side": "long",
+        "client_order_id": "oid-1",
+        "fees": None,
+        "raw": [],
+    }
+
+
+class _FakeEvent:
+    """Attribute-style stand-in matching the FillEvent read surface."""
+
+    def __init__(self, payload):
+        self.timestamp = payload["timestamp"]
+        self.symbol = payload["symbol"]
+        self.side = payload["side"]
+        self.pnl = payload["pnl"]
+        self.fee_paid = payload["fee_paid"]
+        self.pnl_status = payload.get("pnl_status", "complete")
+        self.pnl_source = payload.get("pnl_source", "authoritative")
+
+
+def _events(payloads):
+    return [_FakeEvent(payload) for payload in payloads]
+
+
+def _write_fill_cache(
+    root: Path,
+    exchange="bybit",
+    user="user01",
+    events=None,
+    *,
+    metadata=None,
+    contract=CURRENT_CONTRACT,
+):
+    cache_dir = root / exchange / user
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    by_day = {}
+    for payload in events or []:
+        day = datetime.fromtimestamp(
+            payload["timestamp"] / 1000.0, tz=timezone.utc
+        ).strftime("%Y-%m-%d")
+        by_day.setdefault(day, []).append(payload)
+    for day, payloads in by_day.items():
+        (cache_dir / f"{day}.json").write_text(
+            json.dumps(payloads), encoding="utf-8"
+        )
+    if metadata is None:
+        metadata = {
+            "last_refresh_ms": TS_DAY3 + 60_000,
+            "oldest_event_ts": TS_DAY1,
+            "newest_event_ts": TS_DAY3,
+            "covered_start_ms": TS_DAY1,
+            "known_gaps": [],
+            "history_scope": "all",
+            "pnl_contract": contract,
+        }
+    (cache_dir / "metadata.json").write_text(
+        json.dumps(metadata), encoding="utf-8"
+    )
+    return cache_dir
+
+
+def _base_events():
+    return [
+        _event(TS_DAY1, event_id="f1", pnl=100.0, fee_paid=-0.5),
+        _event(
+            TS_DAY2,
+            event_id="f2",
+            side="sell",
+            pnl=-50.0,
+            fee_paid=-0.4,
+        ),
+        _event(
+            TS_DAY3,
+            event_id="f3",
+            symbol="ETH/USDT:USDT",
+            pnl=30.0,
+            fee_paid=-0.6,
+        ),
+    ]
+
+
+def test_aggregate_daily_weekly_monthly_and_fee_split():
+    stats = aggregate_events(_events(_base_events()), baseline_equity=1000.0)
+
+    summary = stats["summary"]
+    assert summary["gross_pnl"] == pytest.approx(80.0)
+    assert summary["fee_paid"] == pytest.approx(-1.5)
+    assert summary["net_pnl"] == pytest.approx(78.5)
+    assert summary["trades"] == 3
+    assert summary["buys"] == 2
+    assert summary["sells"] == 1
+    assert summary["wins"] == 2
+    assert summary["losses"] == 1
+    assert summary["win_rate"] == pytest.approx(2 / 3)
+    assert summary["first_event_ts"] == TS_DAY1
+    assert summary["last_event_ts"] == TS_DAY3
+
+    daily = stats["daily"]
+    assert [row["period"] for row in daily] == [
+        "2026-03-31",
+        "2026-04-01",
+        "2026-04-06",
+    ]
+    assert daily[0]["net"] == pytest.approx(99.5)
+    assert daily[1]["net"] == pytest.approx(-50.4)
+    assert daily[2]["net"] == pytest.approx(29.4)
+    assert [row["cum_net"] for row in daily] == pytest.approx(
+        [99.5, 49.1, 78.5]
+    )
+    assert daily[0]["return_rate"] == pytest.approx(99.5 / 1000.0)
+    assert daily[2]["return_rate"] == pytest.approx(78.5 / 1000.0)
+
+    weekly = stats["weekly"]
+    assert [row["period"] for row in weekly] == ["2026-W14", "2026-W15"]
+    assert weekly[0]["trades"] == 2
+    assert weekly[0]["net"] == pytest.approx(49.1)
+    assert weekly[1]["cum_net"] == pytest.approx(78.5)
+
+    monthly = stats["monthly"]
+    assert [row["period"] for row in monthly] == ["2026-03", "2026-04"]
+    assert monthly[0]["net"] == pytest.approx(99.5)
+    assert monthly[1]["net"] == pytest.approx(-21.0)
+    assert monthly[1]["cum_net"] == pytest.approx(78.5)
+
+
+def test_symbol_ranking_and_win_rate():
+    stats = aggregate_events(_events(_base_events()), baseline_equity=1000.0)
+
+    assert stats["symbol_count"] == 2
+    symbols = stats["symbols"]
+    assert [row["symbol"] for row in symbols] == [
+        "BTC/USDT:USDT",
+        "ETH/USDT:USDT",
+    ]
+    btc = symbols[0]
+    assert btc["net"] == pytest.approx(49.1)
+    assert btc["trades"] == 2
+    assert btc["wins"] == 1
+    assert btc["losses"] == 1
+    assert btc["win_rate"] == pytest.approx(0.5)
+    eth = symbols[1]
+    assert eth["net"] == pytest.approx(29.4)
+    assert eth["win_rate"] == pytest.approx(1.0)
+
+
+def test_pending_and_synthetic_rows_are_visible_but_excluded_from_totals():
+    payloads = _base_events() + [
+        _event(
+            TS_DAY2,
+            event_id="pending-1",
+            pnl=1000.0,
+            fee_paid=-1.0,
+            pnl_status="pending",
+            pnl_source="pending",
+        ),
+        _event(
+            TS_DAY2,
+            event_id="synthetic-1",
+            pnl=500.0,
+            fee_paid=0.0,
+            pnl_source="synthetic_fill_reconstruction_degraded",
+        ),
+        _event(
+            TS_DAY2,
+            event_id="weird-1",
+            pnl=250.0,
+            fee_paid=0.0,
+            pnl_source="mystery_source",
+        ),
+    ]
+    stats = aggregate_events(_events(payloads), baseline_equity=1000.0)
+
+    summary = stats["summary"]
+    assert summary["net_pnl"] == pytest.approx(78.5)
+    assert summary["trades"] == 3
+    assert summary["pending_pnl_count"] == 1
+    assert summary["pending_pnl_sum"] == pytest.approx(999.0)
+    assert summary["synthetic_pnl_count"] == 1
+    assert summary["synthetic_pnl_sum"] == pytest.approx(500.0)
+    assert summary["unrecognized_pnl_count"] == 1
+    assert summary["unrecognized_pnl_sum"] == pytest.approx(250.0)
+    assert [row["trades"] for row in stats["daily"]] == [1, 1, 1]
+
+
+def test_return_rate_unavailable_without_baseline():
+    stats = aggregate_events(_events(_base_events()), baseline_equity=None)
+    assert stats["daily"]
+    assert all(row["return_rate"] is None for row in stats["daily"])
+    assert stats["weekly"][0]["return_rate"] is None
+
+
+def test_empty_event_set_is_zero_not_missing():
+    stats = aggregate_events([], baseline_equity=None)
+    summary = stats["summary"]
+    assert summary["net_pnl"] == 0.0
+    assert summary["trades"] == 0
+    assert summary["win_rate"] is None
+    assert summary["first_event_ts"] is None
+    assert stats["daily"] == []
+    assert stats["symbols"] == []
+
+
+def test_build_stats_reads_disk_fixture(tmp_path):
+    fill_root = tmp_path / "fill_cache"
+    _write_fill_cache(fill_root, events=_base_events())
+
+    stats = build_account_pnl_stats(
+        fill_cache_root=fill_root,
+        exchange="bybit",
+        user="user01",
+        baseline_equity=1000.0,
+    )
+
+    assert stats["available"] is True
+    assert stats["events_loaded"] == 3
+    assert stats["baseline_equity"] == 1000.0
+    assert stats["baseline_source"] == "monitor_snapshot"
+    assert stats["summary"]["net_pnl"] == pytest.approx(78.5)
+    assert stats["coverage"]["history_scope"] == "all"
+    assert stats["coverage"]["covered_start_ms"] == TS_DAY1
+    assert stats["coverage"]["total_gaps"] == 0
+    assert len(stats["daily"]) == 3
+
+
+def test_missing_cache_dir_is_explicitly_unavailable_and_creates_nothing(
+    tmp_path,
+):
+    fill_root = tmp_path / "fill_cache"
+    stats = build_account_pnl_stats(
+        fill_cache_root=fill_root,
+        exchange="bybit",
+        user="user01",
+    )
+    assert stats["available"] is False
+    assert stats["unavailable_reason"] == "no_fill_cache"
+    assert "summary" not in stats
+    assert not (fill_root / "bybit").exists()
+
+
+def test_legacy_contract_cache_is_unavailable(tmp_path):
+    fill_root = tmp_path / "fill_cache"
+    legacy_contract = "gross_pnl_signed_fee_paid_v1"
+    event = _event(TS_DAY1, pnl=10.0, fee_paid=-0.1)
+    event["pnl_contract"] = legacy_contract
+    _write_fill_cache(
+        fill_root,
+        events=[event],
+        contract=legacy_contract,
+    )
+
+    stats = build_account_pnl_stats(
+        fill_cache_root=fill_root,
+        exchange="bybit",
+        user="user01",
+    )
+    assert stats["available"] is False
+    assert stats["unavailable_reason"] == "fill_cache_contract"
+    assert stats["error_type"] == "FillEventCacheContractError"
+    assert "summary" not in stats
+
+
+def test_valid_empty_cache_reports_zero_stats(tmp_path):
+    fill_root = tmp_path / "fill_cache"
+    _write_fill_cache(fill_root, events=[])
+
+    stats = build_account_pnl_stats(
+        fill_cache_root=fill_root,
+        exchange="bybit",
+        user="user01",
+    )
+    assert stats["available"] is True
+    assert stats["events_loaded"] == 0
+    assert stats["summary"]["trades"] == 0
+    assert stats["daily"] == []
+    assert stats["coverage"]["history_scope"] == "all"
+
+
+def test_aggregation_fails_visibly_when_reader_is_missing(
+    tmp_path, monkeypatch
+):
+    fill_root = tmp_path / "fill_cache"
+    _write_fill_cache(fill_root, events=_base_events())
+
+    def _raise():
+        raise ImportError("no fill reader")
+
+    monkeypatch.setattr(
+        monitor_pnl_stats, "_load_fill_events_module", _raise
+    )
+    stats = build_account_pnl_stats(
+        fill_cache_root=fill_root,
+        exchange="bybit",
+        user="user01",
+    )
+    assert stats["available"] is False
+    assert stats["unavailable_reason"] == "fill_reader_unavailable"
+    assert stats["error_type"] == "ImportError"
+
+
+def test_dashboard_pnl_curve_helper_renders_in_node():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for the dashboard function smoke")
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "src/monitor_dashboard_static/dashboard.js"
+    ).read_text()
+    function = source[
+        source.index("  function buildPnlCurveSvg(") : source.index(
+            "  function renderNoBots("
+        )
+    ]
+    script = function + """
+const assert = require('node:assert/strict');
+const svg = buildPnlCurveSvg([
+  {label: '2026-03-31', value: 99.5},
+  {label: '2026-04-01', value: 49.1},
+  {label: '2026-04-06', value: 78.5},
+]);
+assert.match(svg, /<polyline/);
+assert.match(svg, /var\\(--ok\\)/);
+assert.match(svg, /2026-03-31/);
+assert.ok(!svg.includes('NaN'));
+const negative = buildPnlCurveSvg([
+  {label: 'a', value: 10},
+  {label: 'b', value: -5},
+]);
+assert.match(negative, /var\\(--bad\\)/);
+assert.match(negative, /<line [^>]*class="curve-zero"/);
+assert.match(buildPnlCurveSvg([{label: 'x', value: 1}]), /Not enough data/);
+assert.match(buildPnlCurveSvg([]), /Not enough data/);
+assert.match(buildPnlCurveSvg([{label: 'x', value: null}]), /Not enough data/);
+"""
+    subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from aiohttp import web
+
+import monitor_pnl_stats
 
 
 MonitorKey = tuple[str, str]
@@ -47,15 +50,20 @@ class MonitorRelay:
         poll_interval_ms: int = 250,
         subscriber_queue_size: int = 1000,
         ws_replay_limit: int = 50,
+        fill_cache_root: str = "caches/fill_events",
+        pnl_stats_ttl_ms: int = 10000,
     ) -> None:
         self.monitor_root = Path(monitor_root).expanduser()
         self.poll_interval_ms = max(50, int(poll_interval_ms))
         self.subscriber_queue_size = max(1, int(subscriber_queue_size))
         self.ws_replay_limit = max(0, int(ws_replay_limit))
+        self.fill_cache_root = Path(fill_cache_root).expanduser()
+        self.pnl_stats_ttl_ms = max(0, int(pnl_stats_ttl_ms))
         self.started_at_monotonic = time.monotonic()
         self._path_states: dict[Path, _PathState] = {}
         self._subscribers: dict[asyncio.Queue, Optional[MonitorKey]] = {}
         self._bot_presence: dict[MonitorKey, _BotPresence] = {}
+        self._pnl_stats_cache: dict[MonitorKey, tuple[float, dict]] = {}
         self._poll_task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
         self._initial_prime_completed = False
@@ -332,6 +340,72 @@ class MonitorRelay:
             "active_count": active_count,
             "stale_count": stale_count,
             "bots": messages,
+        }
+
+    def _baseline_equity(self, key: MonitorKey) -> Optional[float]:
+        # Best-effort return-rate baseline from the last persisted snapshot.
+        # Missing or malformed equity stays unavailable; never invent a value.
+        try:
+            snapshot = self.load_snapshot(key)
+        except Exception:
+            return None
+        equity = (snapshot.get("account") or {}).get("equity")
+        try:
+            value = float(equity)
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) else None
+
+    def _pnl_stats_for_key(self, key: MonitorKey) -> dict:
+        now_monotonic = time.monotonic()
+        cached = self._pnl_stats_cache.get(key)
+        if cached is not None and cached[0] > now_monotonic:
+            return cached[1]
+        payload = monitor_pnl_stats.build_account_pnl_stats(
+            fill_cache_root=self.fill_cache_root,
+            exchange=key[0],
+            user=key[1],
+            baseline_equity=self._baseline_equity(key),
+        )
+        if self.pnl_stats_ttl_ms > 0:
+            self._pnl_stats_cache[key] = (
+                now_monotonic + self.pnl_stats_ttl_ms / 1000.0,
+                payload,
+            )
+            self._prune_pnl_stats_cache(now_monotonic=now_monotonic)
+        return payload
+
+    def _prune_pnl_stats_cache(self, *, now_monotonic: float) -> None:
+        if len(self._pnl_stats_cache) <= 64:
+            return
+        for key in [
+            key
+            for key, (expires_at, _) in self._pnl_stats_cache.items()
+            if expires_at <= now_monotonic
+        ]:
+            self._pnl_stats_cache.pop(key, None)
+        while len(self._pnl_stats_cache) > 64:
+            self._pnl_stats_cache.pop(next(iter(self._pnl_stats_cache)), None)
+
+    def build_pnl_stats(
+        self,
+        *,
+        exchange: Optional[str],
+        user: Optional[str],
+    ) -> dict:
+        # Offline bots still have statistics: select from discovered roots
+        # rather than the active/stale presence filter used by snapshots.
+        keys = self.matching_keys(
+            exchange=exchange, user=user, active_only=False
+        )
+        if not keys:
+            raise FileNotFoundError(
+                f"no monitor roots found under {self.monitor_root}"
+            )
+        return {
+            "type": "pnl_stats_bundle",
+            "ts": self._now_ms(),
+            "accounts": [self._pnl_stats_for_key(key) for key in keys],
         }
 
     def build_health_payload(self) -> dict:
@@ -678,6 +752,21 @@ async def _handle_snapshot(request: web.Request) -> web.Response:
     return web.json_response(relay.build_snapshot_bundle(messages))
 
 
+async def _handle_pnl_stats(request: web.Request) -> web.Response:
+    relay = _relay_from_app(request.app)
+    exchange = request.query.get("exchange")
+    user = request.query.get("user")
+    try:
+        payload = relay.build_pnl_stats(exchange=exchange, user=user)
+    except FileNotFoundError as exc:
+        raise web.HTTPNotFound(text=str(exc)) from exc
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc)) from exc
+    except LookupError as exc:
+        raise web.HTTPBadRequest(text=str(exc)) from exc
+    return web.json_response(payload)
+
+
 async def _handle_dashboard(request: web.Request) -> web.Response:
     path = DASHBOARD_STATIC_DIR / "index.html"
     if not path.exists():
@@ -762,12 +851,16 @@ def create_monitor_relay_app(
     subscriber_queue_size: int = 1000,
     ws_replay_limit: int = 50,
     allowed_origins: list[str] | None = None,
+    fill_cache_root: str = "caches/fill_events",
+    pnl_stats_ttl_ms: int = 10000,
 ) -> web.Application:
     relay = MonitorRelay(
         monitor_root=monitor_root,
         poll_interval_ms=poll_interval_ms,
         subscriber_queue_size=subscriber_queue_size,
         ws_replay_limit=ws_replay_limit,
+        fill_cache_root=fill_cache_root,
+        pnl_stats_ttl_ms=pnl_stats_ttl_ms,
     )
     if allowed_origins is None:
         allowed_origins = ["http://127.0.0.1:8765", "http://localhost:8765", "http://[::1]:8765"]
@@ -779,6 +872,7 @@ def create_monitor_relay_app(
     app[RELAY_APP_KEY] = relay
     app.router.add_get("/health", _handle_health)
     app.router.add_get("/snapshot", _handle_snapshot)
+    app.router.add_get("/pnl_stats", _handle_pnl_stats)
     app.router.add_get("/dashboard", _handle_dashboard)
     app.router.add_get("/dashboard/assets/{name}", _handle_dashboard_asset)
     app.router.add_get("/ws", _handle_ws)
