@@ -72,5 +72,23 @@
     "minutesAgo": "{{count}} 分钟前",
     "hoursAgo": "{{count}} 小时前",
     "daysAgo": "{{count}} 天前"
+  },
+  "pnl": {
+    "title": "盈亏统计",
+    "unavailable": "盈亏数据不可用",
+    "daily": "每日",
+    "weekly": "每周",
+    "monthly": "每月",
+    "60d": "60天",
+    "90d": "90天",
+    "180d": "180天",
+    "year": "年度",
+    "netPnl": "净盈亏",
+    "grossPnl": "毛盈亏",
+    "fees": "手续费",
+    "trades": "交易次数",
+    "cumulativeCurve": "累计盈亏曲线",
+    "bySymbol": "按币种盈亏",
+    "winRate": "胜率"
   }
 }
