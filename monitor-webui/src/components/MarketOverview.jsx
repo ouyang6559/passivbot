@@ -28,12 +28,12 @@ export default function MarketOverview({ market, positions, focusSymbol, onFocus
   })
 
   const formatPrice = (price) => {
-    if (price == null) return '-'
+    if (price == null) return '--'
     return price < 1 ? price.toFixed(6) : price.toFixed(2)
   }
 
   const formatAge = (ts) => {
-    if (!ts || !now) return '-'
+    if (!ts || !now) return '--'
     const age = now - ts
     if (age < 60000) return `${Math.floor(age / 1000)}s`
     if (age < 3600000) return `${Math.floor(age / 60000)}m`
@@ -44,10 +44,10 @@ export default function MarketOverview({ market, positions, focusSymbol, onFocus
     <div className="surface-elevated p-6 md:p-8 mb-6 animate-fade-in">
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-2xl font-bold text-[var(--text-primary)]">
-          {t('bot.market', 'Market Overview')}
+          {t('bot.market')}
         </h2>
         <span className="px-3 py-1 rounded-full text-sm font-medium bg-[var(--bg-secondary)] text-[var(--text-secondary)]">
-          {symbols.length} {t('bot.symbols', 'symbols')}
+          {t('bot.symbolCount', { count: symbols.length })}
         </span>
       </div>
 
@@ -56,25 +56,25 @@ export default function MarketOverview({ market, positions, focusSymbol, onFocus
           <thead>
             <tr className="border-b-2 border-[var(--border-light)]">
               <th className="text-left text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                {t('position.symbol', 'Symbol')}
+                {t('position.symbol')}
               </th>
               <th className="text-right text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                {t('market.price', 'Price')}
+                {t('market.price')}
               </th>
               <th className="text-center text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                {t('market.age', 'Age')}
+                {t('market.age')}
               </th>
               <th className="text-center text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                {t('market.tradable', 'Tradable')}
+                {t('market.tradable')}
               </th>
               <th className="text-center text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                L / S
+                {t('position.long')} / {t('position.short')}
               </th>
               <th className="text-right text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                {t('market.emaBands', 'EMA Bands')}
+                {t('market.emaBands')}
               </th>
               <th className="text-center text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                {t('market.position', 'Position')}
+                {t('market.position')}
               </th>
             </tr>
           </thead>
@@ -99,7 +99,7 @@ export default function MarketOverview({ market, positions, focusSymbol, onFocus
                         {sym.symbol}
                       </span>
                       {hasPosition && (
-                        <span className="w-2 h-2 rounded-full bg-[var(--success)]" title="Has position"></span>
+                        <span className="w-2 h-2 rounded-full bg-[var(--success)]" title={t('bot.hasPosition')}></span>
                       )}
                     </div>
                   </td>
@@ -113,12 +113,12 @@ export default function MarketOverview({ market, positions, focusSymbol, onFocus
                     {sym.tradable ? (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-[rgba(46,106,69,0.1)] text-[var(--success)]">
                         <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]"></span>
-                        {t('common.yes', 'Yes')}
+                        {t('common.yes')}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-[rgba(159,47,33,0.1)] text-[var(--error)]">
                         <span className="w-1.5 h-1.5 rounded-full bg-[var(--error)]"></span>
-                        {t('common.no', 'No')}
+                        {t('common.no')}
                       </span>
                     )}
                   </td>
@@ -136,13 +136,13 @@ export default function MarketOverview({ market, positions, focusSymbol, onFocus
                   <td className="py-4 text-xs font-mono text-right text-[var(--text-secondary)]">
                     {sym.ema_bands?.long?.lower && sym.ema_bands?.long?.upper ? (
                       <div className="flex flex-col gap-0.5">
-                        <span>L: {formatPrice(sym.ema_bands.long.lower)} - {formatPrice(sym.ema_bands.long.upper)}</span>
+                        <span>{t('position.long')}: {formatPrice(sym.ema_bands.long.lower)} - {formatPrice(sym.ema_bands.long.upper)}</span>
                         {sym.ema_bands.short?.lower && sym.ema_bands.short?.upper && (
-                          <span>S: {formatPrice(sym.ema_bands.short.lower)} - {formatPrice(sym.ema_bands.short.upper)}</span>
+                          <span>{t('position.short')}: {formatPrice(sym.ema_bands.short.lower)} - {formatPrice(sym.ema_bands.short.upper)}</span>
                         )}
                       </div>
                     ) : (
-                      <span className="text-[var(--text-tertiary)]">-</span>
+                      <span className="text-[var(--text-tertiary)]">--</span>
                     )}
                   </td>
                   <td className="py-4 text-center">
@@ -150,17 +150,17 @@ export default function MarketOverview({ market, positions, focusSymbol, onFocus
                       <div className="flex flex-col gap-1">
                         {longPos && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-[rgba(46,106,69,0.1)] text-[var(--success)]">
-                            L: {longPos.size?.toFixed(4)}
+                            {t('position.long')}: {longPos.size == null ? '--' : longPos.size.toFixed(4)}
                           </span>
                         )}
                         {shortPos && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-[rgba(159,47,33,0.1)] text-[var(--error)]">
-                            S: {shortPos.size?.toFixed(4)}
+                            {t('position.short')}: {shortPos.size == null ? '--' : shortPos.size.toFixed(4)}
                           </span>
                         )}
                       </div>
                     ) : (
-                      <span className="text-xs text-[var(--text-tertiary)]">-</span>
+                      <span className="text-xs text-[var(--text-tertiary)]">--</span>
                     )}
                   </td>
                 </tr>

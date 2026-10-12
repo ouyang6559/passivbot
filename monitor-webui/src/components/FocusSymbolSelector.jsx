@@ -18,14 +18,14 @@ export default function FocusSymbolSelector({ market, positions, focusSymbol, on
       <div className="flex flex-col md:flex-row md:items-center gap-4">
         <div className="flex-1">
           <label className="block text-sm font-semibold text-[var(--text-secondary)] mb-2">
-            {t('focus.title', 'Focus Symbol')}
+            {t('focus.title')}
           </label>
           <select
             value={focusSymbol || ''}
             onChange={(e) => onFocusChange(e.target.value || null)}
             className="w-full px-4 py-3 bg-[var(--surface)] border border-[var(--border-light)] rounded-lg text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)] focus:border-transparent transition-all"
           >
-            <option value="">{t('focus.auto', 'Auto')}</option>
+            <option value="">{t('focus.auto')}</option>
             {allSymbols.map(symbol => (
               <option key={symbol} value={symbol}>
                 {symbol}
@@ -39,7 +39,7 @@ export default function FocusSymbolSelector({ market, positions, focusSymbol, on
             onClick={() => onFocusChange(null)}
             className="px-4 py-3 bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] text-[var(--text-primary)] rounded-lg font-medium transition-colors"
           >
-            {t('focus.clear', 'Clear Focus')}
+            {t('focus.clear')}
           </button>
         )}
       </div>

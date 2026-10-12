@@ -16,12 +16,12 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
   const shortPos = positionData.short || {}
 
   const formatPrice = (price) => {
-    if (!price) return '-'
+    if (price == null) return '--'
     return price < 1 ? price.toFixed(6) : price.toFixed(2)
   }
 
   const formatAge = (ts) => {
-    if (!ts || !now) return '-'
+    if (!ts || !now) return '--'
     const age = now - ts
     if (age < 60000) return `${Math.floor(age / 1000)}s`
     if (age < 3600000) return `${Math.floor(age / 60000)}m`
@@ -29,20 +29,22 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
   }
 
   const formatSize = (size) => {
-    if (!size) return '-'
+    if (size == null) return '--'
     return size.toFixed(6)
   }
 
   const formatPercent = (value) => {
-    if (!value) return '-'
+    if (value == null) return '--'
     return `${(value * 100).toFixed(2)}%`
   }
+
+  const formatNumber = (value) => (value == null ? '--' : value.toFixed(2))
 
   return (
     <div className="surface-elevated p-4 md:p-6 mb-6 animate-fade-in">
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-lg font-bold text-[var(--text-primary)]">
-          {t('focus.panel', 'Focus')} - {focusSymbol}
+          {t('focus.panel')} - {focusSymbol}
         </h3>
       </div>
 
@@ -50,7 +52,7 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
         {/* Last Price */}
         <div className="flex items-center justify-between p-3 rounded-lg bg-[var(--bg-secondary)]/30">
           <span className="text-sm font-medium text-[var(--text-secondary)]">
-            {t('focus.lastPrice', 'Last Price')}
+            {t('focus.lastPrice')}
           </span>
           <div className="flex items-center gap-2">
             <span className="text-sm font-mono font-bold text-[var(--text-primary)]">
@@ -65,7 +67,7 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
         {/* Tradable Status */}
         <div className="flex items-center justify-between p-3 rounded-lg bg-[var(--bg-secondary)]/30">
           <span className="text-sm font-medium text-[var(--text-secondary)]">
-            {t('focus.tradable', 'Tradable')}
+            {t('focus.tradable')}
           </span>
           <div className="flex items-center gap-2">
             <span className={`text-xs px-2 py-0.5 rounded-full ${
@@ -73,10 +75,10 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
                 ? 'bg-[rgba(46,106,69,0.1)] text-[var(--success)]'
                 : 'bg-[rgba(159,47,33,0.1)] text-[var(--error)]'
             }`}>
-              {marketData.tradable ? t('common.yes', 'Yes') : t('common.no', 'No')}
+              {marketData.tradable ? t('common.yes') : t('common.no')}
             </span>
             <span className="text-xs text-[var(--text-tertiary)]">
-              active={marketData.active_symbol ? t('common.yes', 'Yes') : t('common.no', 'No')}
+              {t('focus.activeSymbol')}: {marketData.active_symbol ? t('common.yes') : t('common.no')}
             </span>
           </div>
         </div>
@@ -85,18 +87,18 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
         {(longPos.size || shortPos.size) && (
           <div className="p-3 rounded-lg bg-[var(--bg-secondary)]/30">
             <div className="text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wide mb-2">
-              {t('focus.positions', 'Positions')}
+              {t('focus.positions')}
             </div>
             {longPos.size > 0 && (
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm font-medium text-[var(--success)]">
-                  {t('position.long', 'Long')}
+                  {t('position.long')}
                 </span>
                 <div className="flex items-center gap-3 text-xs font-mono">
                   <span>{formatSize(longPos.size)} @ {formatPrice(longPos.price)}</span>
-                  <span className="text-[var(--text-tertiary)]">WE {formatPercent(longPos.wallet_exposure)}</span>
+                  <span className="text-[var(--text-tertiary)]">{t('position.walletExposure')} {formatPercent(longPos.wallet_exposure)}</span>
                   <span className={longPos.upnl >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}>
-                    uPnL {longPos.upnl?.toFixed(2)}
+                    {t('position.unrealizedPnl')} {formatNumber(longPos.upnl)}
                   </span>
                 </div>
               </div>
@@ -104,13 +106,13 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
             {shortPos.size > 0 && (
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium text-[var(--error)]">
-                  {t('position.short', 'Short')}
+                  {t('position.short')}
                 </span>
                 <div className="flex items-center gap-3 text-xs font-mono">
                   <span>{formatSize(shortPos.size)} @ {formatPrice(shortPos.price)}</span>
-                  <span className="text-[var(--text-tertiary)]">WE {formatPercent(shortPos.wallet_exposure)}</span>
+                  <span className="text-[var(--text-tertiary)]">{t('position.walletExposure')} {formatPercent(shortPos.wallet_exposure)}</span>
                   <span className={shortPos.upnl >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}>
-                    uPnL {shortPos.upnl?.toFixed(2)}
+                    {t('position.unrealizedPnl')} {formatNumber(shortPos.upnl)}
                   </span>
                 </div>
               </div>
@@ -122,11 +124,11 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
         {marketData.ema_bands && (
           <div className="p-3 rounded-lg bg-[var(--bg-secondary)]/30">
             <div className="text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wide mb-2">
-              {t('focus.emaBands', 'EMA Bands')}
+              {t('focus.emaBands')}
             </div>
             {marketData.ema_bands.long && (
               <div className="flex items-center justify-between text-xs font-mono">
-                <span className="text-[var(--text-secondary)]">Long</span>
+                <span className="text-[var(--text-secondary)]">{t('position.long')}</span>
                 <span className="text-[var(--text-primary)]">
                   {formatPrice(marketData.ema_bands.long.lower)} - {formatPrice(marketData.ema_bands.long.upper)}
                 </span>
@@ -134,7 +136,7 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
             )}
             {marketData.ema_bands.short && (
               <div className="flex items-center justify-between text-xs font-mono mt-1">
-                <span className="text-[var(--text-secondary)]">Short</span>
+                <span className="text-[var(--text-secondary)]">{t('position.short')}</span>
                 <span className="text-[var(--text-primary)]">
                   {formatPrice(marketData.ema_bands.short.lower)} - {formatPrice(marketData.ema_bands.short.upper)}
                 </span>
@@ -147,11 +149,11 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
         {marketData.approved && (
           <div className="p-3 rounded-lg bg-[var(--bg-secondary)]/30">
             <div className="text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wide mb-2">
-              {t('focus.approvals', 'Approvals')}
+              {t('focus.approvals')}
             </div>
             <div className="flex items-center justify-between text-xs">
               <div className="flex items-center gap-2">
-                <span className="text-[var(--text-secondary)]">Long:</span>
+                <span className="text-[var(--text-secondary)]">{t('position.long')}:</span>
                 <span className={`px-2 py-0.5 rounded-full ${
                   marketData.approved.long
                     ? 'bg-[rgba(46,106,69,0.1)] text-[var(--success)]'
@@ -161,7 +163,7 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                <span className="text-[var(--text-secondary)]">Short:</span>
+                <span className="text-[var(--text-secondary)]">{t('position.short')}:</span>
                 <span className={`px-2 py-0.5 rounded-full ${
                   marketData.approved.short
                     ? 'bg-[rgba(46,106,69,0.1)] text-[var(--success)]'
@@ -174,13 +176,13 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
             {marketData.ignored && (
               <div className="flex items-center justify-between text-xs mt-2">
                 <div className="flex items-center gap-2">
-                  <span className="text-[var(--text-secondary)]">Ignored L:</span>
+                  <span className="text-[var(--text-secondary)]">{t('focus.ignoredLong')}:</span>
                   <span className="text-[var(--text-tertiary)]">
                     {marketData.ignored.long ? '✓' : '✗'}
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-[var(--text-secondary)]">Ignored S:</span>
+                  <span className="text-[var(--text-secondary)]">{t('focus.ignoredShort')}:</span>
                   <span className="text-[var(--text-tertiary)]">
                     {marketData.ignored.short ? '✓' : '✗'}
                   </span>

@@ -58,14 +58,14 @@ export default function Dashboard() {
                 <span>{t('status.active')}</span>
               </div>
               <span className="text-[var(--border-medium)]">·</span>
-              <span>{filteredBots.length} {t('bot.overview')}</span>
+              <span>{t('bot.botCount', { count: filteredBots.length })}</span>
             </div>
           </div>
           
           {/* Status Filter Pills */}
           <div className="flex gap-2 overflow-x-auto pb-2 md:pb-0 animate-fade-in" style={{ animationDelay: '100ms' }}>
             {[
-              { value: 'all', label: 'All', count: statusCounts.all, color: 'var(--text-primary)' },
+              { value: 'all', label: t('status.all'), count: statusCounts.all, color: 'var(--text-primary)' },
               { value: 'active', label: t('status.active'), count: statusCounts.active, color: 'var(--success)' },
               { value: 'stale', label: t('status.stale'), count: statusCounts.stale, color: 'var(--warning)' },
               { value: 'offline', label: t('status.offline'), count: statusCounts.offline, color: 'var(--error)' },
@@ -142,8 +142,8 @@ export default function Dashboard() {
             </h3>
             <p className="text-[var(--text-secondary)] max-w-md mx-auto leading-relaxed">
               {searchTerm || statusFilter !== 'all' 
-                ? 'Try adjusting your filters to find what you\'re looking for' 
-                : 'No bots are currently connected. Check your Passivbot instances and ensure they are running.'}
+                ? t('dashboard.adjustFilters') 
+                : t('dashboard.noBotsHint')}
             </p>
           </div>
         </div>

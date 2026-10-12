@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 
 export default function BotCard({ bot, botKey }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   
   const payload = bot.payload || {}
@@ -51,9 +51,9 @@ export default function BotCard({ bot, botKey }) {
   const status = statusConfig[relayStatus] || statusConfig.offline
 
   const formatEquity = () => {
-    const equity = account.equity || health.equity
+    const equity = account.equity ?? health.equity
     if (equity == null) return '--'
-    return `$${equity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    return `$${equity.toLocaleString(i18n.language, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
   }
 
   const formatUptime = () => {
@@ -63,13 +63,13 @@ export default function BotCard({ bot, botKey }) {
     const days = Math.floor(seconds / 86400)
     const hours = Math.floor((seconds % 86400) / 3600)
     const minutes = Math.floor((seconds % 3600) / 60)
-    if (days > 0) return `${days}d ${hours}h`
-    return `${hours}h ${minutes}m`
+    if (days > 0) return t('time.daysHours', { days, hours })
+    return t('time.hoursMinutes', { hours, minutes })
   }
 
   const formatLastUpdate = () => {
     if (!bot.ts) return '--'
-    return new Date(bot.ts).toLocaleTimeString()
+    return new Date(bot.ts).toLocaleTimeString(i18n.language)
   }
 
   const handleClick = () => {
@@ -94,7 +94,7 @@ export default function BotCard({ bot, botKey }) {
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 mb-1.5">
               <span className="text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-widest">
-                {meta.exchange || 'Unknown'}
+                {meta.exchange || t('common.unknown')}
               </span>
             </div>
             <h3 className="text-lg font-bold text-[var(--text-primary)] truncate group-hover:text-[var(--brand-primary)] transition-colors duration-300">

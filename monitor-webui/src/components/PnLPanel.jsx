@@ -46,7 +46,7 @@ export default function PnLPanel({ exchange, user }) {
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
           </svg>
           <p className="text-[var(--text-secondary)]">
-            {error || t('pnl.unavailable', 'PnL data unavailable')}
+            {error || t('pnl.unavailable')}
           </p>
         </div>
       </div>
@@ -54,13 +54,13 @@ export default function PnLPanel({ exchange, user }) {
   }
 
   const periodOptions = [
-    { key: 'daily', label: t('pnl.daily', 'Daily') },
-    { key: 'weekly', label: t('pnl.weekly', 'Weekly') },
-    { key: 'monthly', label: t('pnl.monthly', 'Monthly') },
-    { key: 'trailing_60d', label: t('pnl.60d', '60D') },
-    { key: 'trailing_90d', label: t('pnl.90d', '90D') },
-    { key: 'trailing_180d', label: t('pnl.180d', '180D') },
-    { key: 'trailing_365d', label: t('pnl.year', 'Year') },
+    { key: 'daily', label: t('pnl.daily') },
+    { key: 'weekly', label: t('pnl.weekly') },
+    { key: 'monthly', label: t('pnl.monthly') },
+    { key: 'trailing_60d', label: t('pnl.60d') },
+    { key: 'trailing_90d', label: t('pnl.90d') },
+    { key: 'trailing_180d', label: t('pnl.180d') },
+    { key: 'trailing_365d', label: t('pnl.year') },
   ]
 
   const summary = pnlData.summary || {}
@@ -71,20 +71,23 @@ export default function PnLPanel({ exchange, user }) {
   const currentPeriod = dataPeriods[dataPeriods.length - 1] || {}
   const symbols = Array.isArray(currentPeriod.symbols) ? currentPeriod.symbols : []
 
-  // Build cumulative data for chart
-  const cumulativeData = dataPeriods.map((p, idx) => ({
-    period: p.period,
-    cumulative_net: p.cum_net || 0,
-    net: p.net || 0,
-    index: idx
-  }))
+  // Build cumulative data for chart（仅使用有实际数据的周期，不伪造零值）
+  const cumulativeData = dataPeriods
+    .filter((p) => p.cum_net != null)
+    .map((p, idx) => ({
+      period: p.period,
+      cumulative_net: p.cum_net,
+      index: idx
+    }))
 
   const formatPnL = (value) => {
-    if (value === null || value === undefined) return '-'
+    if (value === null || value === undefined) return '--'
     const num = Number(value)
     const sign = num >= 0 ? '+' : ''
     return `${sign}$${num.toFixed(2)}`
   }
+
+  const formatMoney = (value) => (value == null ? '--' : `$${Number(value).toFixed(2)}`)
 
   const getPnLColor = (value) => {
     if (value === null || value === undefined) return 'text-[var(--text-secondary)]'
@@ -103,7 +106,7 @@ export default function PnLPanel({ exchange, user }) {
               </svg>
             </div>
             <h2 className="text-2xl font-bold text-[var(--text-primary)]">
-              {t('pnl.title', 'PnL Statistics')}
+              {t('pnl.title')}
             </h2>
           </div>
           <p className="text-sm text-[var(--text-secondary)] ml-13">
@@ -136,7 +139,7 @@ export default function PnLPanel({ exchange, user }) {
             <svg className="w-4 h-4 text-[var(--brand-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
             </svg>
-            <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('pnl.netPnl', 'Net PnL')}</div>
+            <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('pnl.netPnl')}</div>
           </div>
           <div className={`text-2xl font-bold font-mono ${getPnLColor(summary.net_pnl)}`}>
             {formatPnL(summary.net_pnl)}
@@ -147,7 +150,7 @@ export default function PnLPanel({ exchange, user }) {
             <svg className="w-4 h-4 text-[var(--brand-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
             </svg>
-            <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('pnl.grossPnl', 'Gross PnL')}</div>
+            <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('pnl.grossPnl')}</div>
           </div>
           <div className={`text-2xl font-bold font-mono ${getPnLColor(summary.gross_pnl)}`}>
             {formatPnL(summary.gross_pnl)}
@@ -158,10 +161,10 @@ export default function PnLPanel({ exchange, user }) {
             <svg className="w-4 h-4 text-[var(--brand-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
-            <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('pnl.fees', 'Fees')}</div>
+            <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('pnl.fees')}</div>
           </div>
           <div className="text-2xl font-bold font-mono text-[var(--text-primary)]">
-            ${summary.total_fees?.toFixed(2) || '0.00'}
+            {formatMoney(summary.total_fees)}
           </div>
         </div>
         <div className="metric-card">
@@ -169,10 +172,10 @@ export default function PnLPanel({ exchange, user }) {
             <svg className="w-4 h-4 text-[var(--brand-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
             </svg>
-            <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('pnl.trades', 'Trades')}</div>
+            <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('pnl.trades')}</div>
           </div>
           <div className="text-2xl font-bold font-mono text-[var(--text-primary)]">
-            {summary.total_trades || 0}
+            {summary.total_trades ?? '--'}
           </div>
         </div>
       </div>
@@ -181,7 +184,7 @@ export default function PnLPanel({ exchange, user }) {
       {cumulativeData.length > 0 && (
         <div className="chart-container mb-6">
           <h3 className="text-lg font-semibold text-[var(--text-primary)] mb-4">
-            {t('pnl.cumulativeCurve', 'Cumulative PnL Curve')}
+            {t('pnl.cumulativeCurve')}
           </h3>
           <PnLCurve data={cumulativeData} />
         </div>
@@ -191,29 +194,29 @@ export default function PnLPanel({ exchange, user }) {
       {symbols.length > 0 && (
         <div>
           <h3 className="text-lg font-semibold text-[var(--text-primary)] mb-4">
-            {t('pnl.bySymbol', 'PnL by Symbol')}
+            {t('pnl.bySymbol')}
           </h3>
           <div className="overflow-x-auto -mx-6 md:-mx-8 px-6 md:px-8">
             <table className="w-full min-w-[600px]">
               <thead>
                 <tr className="border-b-2 border-[var(--border-light)]">
                   <th className="text-left text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                    {t('position.symbol', 'Symbol')}
+                    {t('position.symbol')}
                   </th>
                   <th className="text-right text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                    {t('pnl.netPnl', 'Net PnL')}
+                    {t('pnl.netPnl')}
                   </th>
                   <th className="text-right text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                    {t('pnl.grossPnl', 'Gross')}
+                    {t('pnl.grossPnl')}
                   </th>
                   <th className="text-right text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                    {t('pnl.fees', 'Fees')}
+                    {t('pnl.fees')}
                   </th>
                   <th className="text-right text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                    {t('pnl.trades', 'Trades')}
+                    {t('pnl.trades')}
                   </th>
                   <th className="text-right text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                    {t('pnl.winRate', 'Win Rate')}
+                    {t('pnl.winRate')}
                   </th>
                 </tr>
               </thead>
@@ -222,7 +225,7 @@ export default function PnLPanel({ exchange, user }) {
                   .sort((a, b) => Math.abs(b.net || 0) - Math.abs(a.net || 0))
                   .map((data) => {
                     const symbol = data.symbol
-                    const winRate = data.trades > 0 ? (data.wins / data.trades) * 100 : 0
+                    const winRate = data.trades > 0 ? (data.wins / data.trades) * 100 : null
                     return (
                       <tr key={symbol} className="border-b border-[var(--border-light)] last:border-0 hover:bg-[var(--bg-secondary)]/50 transition-colors group">
                         <td className="py-4 text-sm font-bold text-[var(--text-primary)] group-hover:text-[var(--brand-primary)] transition-colors">
@@ -235,13 +238,13 @@ export default function PnLPanel({ exchange, user }) {
                           {formatPnL(data.gross)}
                         </td>
                         <td className="py-4 text-sm font-mono text-right text-[var(--text-primary)]">
-                          ${data.fee?.toFixed(2) || '0.00'}
+                          {formatMoney(data.fee)}
                         </td>
                         <td className="py-4 text-sm font-mono text-right text-[var(--text-primary)]">
-                          {data.trades || 0}
+                          {data.trades ?? '--'}
                         </td>
                         <td className="py-4 text-sm font-mono text-right text-[var(--text-primary)]">
-                          {winRate.toFixed(1)}%
+                          {winRate == null ? '--' : `${winRate.toFixed(1)}%`}
                         </td>
                       </tr>
                     )
