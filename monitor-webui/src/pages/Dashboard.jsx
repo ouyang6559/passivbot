@@ -70,9 +70,9 @@ export default function Dashboard() {
         </div>
 
         {/* Search Bar */}
-        <div className="relative">
+        <div className="relative group">
           <svg 
-            className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--text-tertiary)]" 
+            className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--text-tertiary)] group-focus-within:text-[var(--brand-primary)] transition-colors duration-200" 
             fill="none" 
             viewBox="0 0 24 24" 
             stroke="currentColor"
@@ -84,25 +84,38 @@ export default function Dashboard() {
             placeholder={t('bot.searchPlaceholder')}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-12 pr-4 py-3 md:py-4 bg-[var(--surface)] border border-[var(--border-light)] rounded-xl text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)] focus:border-transparent transition-all"
+            className="w-full pl-12 pr-4 py-3 md:py-4 bg-[var(--surface)] border border-[var(--border-light)] rounded-xl text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)] focus:border-transparent transition-all duration-200 shadow-sm hover:shadow-md focus:shadow-md"
           />
         </div>
       </div>
 
       {/* Bot Grid */}
       {filteredBots.length === 0 ? (
-        <div className="surface-elevated p-12 md:p-16 text-center">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-[var(--bg-secondary)] flex items-center justify-center">
-            <svg className="w-8 h-8 text-[var(--text-tertiary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
+        <div className="surface-elevated p-12 md:p-16 text-center animate-scale-in relative overflow-hidden">
+          {/* Decorative background pattern */}
+          <div className="absolute inset-0 opacity-5">
+            <div className="absolute top-0 left-0 w-64 h-64 bg-gradient-to-br from-[var(--brand-primary)] to-transparent rounded-full -translate-x-32 -translate-y-32"></div>
+            <div className="absolute bottom-0 right-0 w-64 h-64 bg-gradient-to-tl from-[var(--brand-accent)] to-transparent rounded-full translate-x-32 translate-y-32"></div>
           </div>
-          <h3 className="text-xl font-semibold text-[var(--text-primary)] mb-2">
-            {t('bot.noBots')}
-          </h3>
-          <p className="text-[var(--text-secondary)]">
-            {searchTerm || statusFilter !== 'all' ? 'Try adjusting your filters' : 'No bots are currently connected'}
-          </p>
+          
+          <div className="relative z-10">
+            <div className="relative w-24 h-24 mx-auto mb-6">
+              <div className="absolute inset-0 rounded-full bg-gradient-to-br from-[var(--brand-primary)] to-[var(--brand-accent)] opacity-20 blur-xl animate-pulse"></div>
+              <div className="relative w-full h-full rounded-full bg-gradient-to-br from-[var(--bg-secondary)] to-[var(--bg-tertiary)] flex items-center justify-center shadow-lg">
+                <svg className="w-12 h-12 text-[var(--text-tertiary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+            </div>
+            <h3 className="text-2xl md:text-3xl font-semibold text-[var(--text-primary)] mb-3">
+              {t('bot.noBots')}
+            </h3>
+            <p className="text-[var(--text-secondary)] max-w-md mx-auto leading-relaxed">
+              {searchTerm || statusFilter !== 'all' 
+                ? 'Try adjusting your filters to find what you\'re looking for' 
+                : 'No bots are currently connected. Check your Passivbot instances and ensure they are running.'}
+            </p>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6">
