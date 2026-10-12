@@ -470,6 +470,40 @@ async def test_configured_dynamic_exchange_scopes_unqualified_discovery(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_get_first_timestamps_forwards_account_quote(monkeypatch, tmp_path):
+    """A USDC account must not let the first-timestamp preload clobber its map.
+
+    The internal market preload is a side-effecting symbol-map refresh, so the
+    account quote has to reach it. Without a quote the helper must keep the
+    historical no-kwarg call so other callers are unaffected.
+    """
+    cache_dir = tmp_path / "caches"
+    cache_dir.mkdir()
+    _mark_first_ohlcv_cache_current(cache_dir)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(procedures, "make_get_filepath", lambda p: str(tmp_path / p))
+    monkeypatch.setattr(
+        procedures,
+        "load_ccxt_instance",
+        lambda ex_name: _DummyCC(ex_name, 1710115200000),
+    )
+    monkeypatch.setattr(procedures, "coin_to_symbol", lambda *_args: "ABC/USDC:USDC")
+
+    seen = []
+
+    async def _load_markets(exchange, **kwargs):
+        seen.append((exchange, kwargs.get("quote")))
+        return {}
+
+    monkeypatch.setattr(procedures, "load_markets", _load_markets)
+
+    await procedures.get_first_timestamps_unified(
+        ["ABC"], exchange="binanceusdm", quote="USDC"
+    )
+    assert seen == [("binanceusdm", "USDC")]
+
+
+@pytest.mark.asyncio
 async def test_exchange_specific_first_timestamps_uses_native_bitunix_client(
     monkeypatch, tmp_path
 ):

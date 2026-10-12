@@ -5301,7 +5301,7 @@ class Passivbot:
                 first_timestamps[symbol] = int(candles[0][0]) if candles else 0.0
         else:
             first_timestamps = await get_first_timestamps_unified(
-                symbols, exchange=self.exchange
+                symbols, exchange=self.exchange, quote=self.quote
             )
         self.first_timestamps.update(first_timestamps)
         for symbol in sorted(self.first_timestamps):

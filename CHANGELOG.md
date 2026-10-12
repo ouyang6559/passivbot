@@ -6,6 +6,11 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Fix non-USDT live accounts (e.g. a USDC-settled Binance subaccount) dropping every approved
+  coin at startup. The first-timestamp preload refreshed markets without the account quote,
+  overwriting the quote-specific `coin_to_symbol_map.json` with a default-quote (USDT) map, so
+  the account's coins resolved to symbols outside its eligible set and were skipped.
+
 - Serve the monitor web dashboard as dependency-free static assets (HTML/CSS/JS) directly from
   the relay at `/dashboard`, removing the SPA build toolchain and separate web server from the
   deployment path. The page keeps its bot selector, URL-preserved search and status filters,

@@ -319,6 +319,7 @@ async def get_first_timestamps_unified(
     coins: List[str],
     exchange: str = None,
     exchanges: Optional[Sequence[str]] = None,
+    quote: Optional[str] = None,
 ):
     """
     Returns earliest timestamp each coin was found on any exchange by default.
@@ -331,6 +332,10 @@ async def get_first_timestamps_unified(
     :param coins: List of coin symbols to retrieve first-timestamp data for.
     :param exchange: Optional string specifying a single exchange (e.g., 'binanceusdm').
                      If set, tries to return first timestamps for only that exchange.
+    :param quote: Optional account settlement quote (e.g. 'USDC'). When provided it is
+                  forwarded to the market preload so the on-disk coin/symbol map is
+                  built for the same quote the bot trades; otherwise the default-quote
+                  (USDT) map is written and clobbers the account's own quote map.
     :return: Dictionary of coin -> earliest timestamp (ms). If `exchange` is provided,
              only entries for the specified exchange are returned.
     """
@@ -400,7 +405,9 @@ async def get_first_timestamps_unified(
         scoped_results = []
         for selected_exchange in selected_exchanges:
             scoped_results.append(
-                await get_first_timestamps_unified(coins, exchange=selected_exchange)
+                await get_first_timestamps_unified(
+                    coins, exchange=selected_exchange, quote=quote
+                )
             )
         if is_offline():
             # Coins absent from every cached venue are not required inputs.
@@ -630,10 +637,14 @@ async def get_first_timestamps_unified(
                 del ccxt_clients[ex_name]
     try:
         print("Loading markets for each exchange...")
+        # Only forward the account quote when one is supplied, so the on-disk
+        # coin/symbol map keeps the bot's settlement quote instead of being
+        # overwritten with the default-quote (USDT) map.
+        load_markets_kwargs = {"quote": quote} if quote is not None else {}
         load_tasks = {}
         for ex_name in sorted(ccxt_clients):
             try:
-                load_tasks[ex_name] = load_markets(ex_name)
+                load_tasks[ex_name] = load_markets(ex_name, **load_markets_kwargs)
             except Exception as e:
                 print(f"Error creating task for {ex_name}: {e}")
                 del ccxt_clients[ex_name]

@@ -12,10 +12,11 @@ from utils import AmbiguousMarketIdentifier, UnknownMarketIdentifier
 async def test_update_first_timestamps_scopes_discovery_to_live_exchange(monkeypatch):
     captured = {}
 
-    async def fake_get_first_timestamps(symbols, exchange=None, exchanges=None):
+    async def fake_get_first_timestamps(symbols, exchange=None, exchanges=None, quote=None):
         captured["symbols"] = list(symbols)
         captured["exchange"] = exchange
         captured["exchanges"] = exchanges
+        captured["quote"] = quote
         return {symbol: 1710115200000 for symbol in symbols}
 
     monkeypatch.setattr(
@@ -26,6 +27,7 @@ async def test_update_first_timestamps_scopes_discovery_to_live_exchange(monkeyp
     symbol = "EDGE/USDT:USDT"
     bot = Passivbot.__new__(Passivbot)
     bot.exchange = "kucoin"
+    bot.quote = "USDT"
     bot.approved_coins_minus_ignored_coins = {"long": {symbol}, "short": set()}
     bot.markets_dict = {symbol: {}}
     bot.coin_to_symbol = lambda value, verbose=False: value
@@ -36,6 +38,7 @@ async def test_update_first_timestamps_scopes_discovery_to_live_exchange(monkeyp
         "symbols": [symbol],
         "exchange": "kucoin",
         "exchanges": None,
+        "quote": "USDT",
     }
     assert bot.first_timestamps[symbol] == 1710115200000
 
