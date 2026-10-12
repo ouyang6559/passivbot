@@ -30,6 +30,15 @@ SYNTHETIC_PNL_SOURCE_PREFIX = "synthetic_"
 # Hard bound on returned per-symbol rows; ``symbol_count`` keeps the full total.
 MAX_SYMBOL_ROWS = 200
 
+# Trailing lookback windows (key, days, label) aggregated from the newest event.
+TRAILING_WINDOWS = (
+    ("trailing_60d", 60, "60d"),
+    ("trailing_90d", 90, "90d"),
+    ("trailing_180d", 180, "180d"),
+    ("trailing_365d", 365, "1y"),
+)
+_MS_PER_DAY = 86_400_000
+
 
 def _load_fill_events_module():
     """Import fill_events_manager lazily so the relay starts without it."""
@@ -67,6 +76,18 @@ def _month_key(ts_ms: int) -> str:
     )
 
 
+def _empty_symbol_bucket(symbol: str) -> Dict[str, Any]:
+    return {
+        "symbol": symbol,
+        "gross": 0.0,
+        "fee": 0.0,
+        "net": 0.0,
+        "trades": 0,
+        "wins": 0,
+        "losses": 0,
+    }
+
+
 def _empty_bucket(period: str) -> Dict[str, Any]:
     return {
         "period": period,
@@ -74,13 +95,54 @@ def _empty_bucket(period: str) -> Dict[str, Any]:
         "fee": 0.0,
         "net": 0.0,
         "trades": 0,
+        "symbols": {},
     }
+
+
+def _accumulate_symbol(
+    bucket: Dict[str, Any],
+    *,
+    symbol: str,
+    gross: float,
+    fee: float,
+    net: float,
+    side: str,
+) -> None:
+    sb = bucket["symbols"].setdefault(symbol, _empty_symbol_bucket(symbol))
+    sb["gross"] = float(sb["gross"] + gross)
+    sb["fee"] = float(sb["fee"] + fee)
+    sb["net"] = float(sb["net"] + net)
+    sb["trades"] += 1
+    if net > 0.0:
+        sb["wins"] += 1
+    elif net < 0.0:
+        sb["losses"] += 1
+
+
+def _finalize_symbol_rows(
+    symbols: Dict[str, Dict[str, Any]],
+    *,
+    period_net: float,
+    period_fee: float,
+) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for sb in symbols.values():
+        decided = sb["wins"] + sb["losses"]
+        sb["win_rate"] = sb["wins"] / decided if decided else None
+        # Net contribution of this symbol relative to the period's total net.
+        sb["net_ratio"] = sb["net"] / period_net if period_net else None
+        # Fee share consumed by this symbol within the period.
+        sb["fee_ratio"] = abs(sb["fee"]) / abs(period_fee) if period_fee else None
+        rows.append(sb)
+    rows.sort(key=lambda row: row["net"], reverse=True)
+    return rows[:MAX_SYMBOL_ROWS]
 
 
 def _finalize_periods(
     buckets: Dict[str, Dict[str, Any]],
     *,
     baseline_equity: Optional[float],
+    total_net: float,
 ) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     cum_net = 0.0
@@ -88,12 +150,39 @@ def _finalize_periods(
         bucket = dict(buckets[period])
         cum_net = float(cum_net + bucket["net"])
         bucket["cum_net"] = cum_net
+        bucket["net_ratio"] = bucket["net"] / total_net if total_net else None
         if baseline_equity is not None and baseline_equity != 0.0:
             bucket["return_rate"] = cum_net / baseline_equity
         else:
             bucket["return_rate"] = None
+        bucket["symbols"] = _finalize_symbol_rows(
+            bucket["symbols"],
+            period_net=bucket["net"],
+            period_fee=bucket["fee"],
+        )
         rows.append(bucket)
     return rows
+
+
+def _finalize_trailing_bucket(
+    bucket: Dict[str, Any],
+    *,
+    baseline_equity: Optional[float],
+    total_net: float,
+) -> Dict[str, Any]:
+    bucket = dict(bucket)
+    bucket["cum_net"] = bucket["net"]
+    bucket["net_ratio"] = bucket["net"] / total_net if total_net else None
+    if baseline_equity is not None and baseline_equity != 0.0:
+        bucket["return_rate"] = bucket["net"] / baseline_equity
+    else:
+        bucket["return_rate"] = None
+    bucket["symbols"] = _finalize_symbol_rows(
+        bucket["symbols"],
+        period_net=bucket["net"],
+        period_fee=bucket["fee"],
+    )
+    return bucket
 
 
 def aggregate_events(
@@ -111,6 +200,10 @@ def aggregate_events(
     """
     fem = _load_fill_events_module()
     net_of = fem.fill_event_net_pnl
+
+    # Materialize once so we can derive trailing-window cutoffs from the
+    # newest event timestamp before aggregating.
+    event_list = list(events)
 
     daily: Dict[str, Dict[str, Any]] = {}
     weekly: Dict[str, Dict[str, Any]] = {}
@@ -135,10 +228,20 @@ def aggregate_events(
     unrecognized_count = 0
     unrecognized_sum = 0.0
 
-    for ev in events:
+    for ev in event_list:
         ts = int(getattr(ev, "timestamp", 0) or 0)
         first_ts = ts if first_ts is None else min(first_ts, ts)
         last_ts = ts if last_ts is None else max(last_ts, ts)
+
+    # Trailing windows are anchored to the newest event (not wall clock).
+    # Always create the buckets so the payload shape is stable even with no
+    # authoritative events.
+    trailing: Dict[str, Dict[str, Any]] = {}
+    for key, days, label in TRAILING_WINDOWS:
+        trailing[key] = _empty_bucket(label)
+
+    for ev in event_list:
+        ts = int(getattr(ev, "timestamp", 0) or 0)
         net = float(net_of(ev))
         kind = _event_class(ev)
         if kind != "authoritative":
@@ -181,6 +284,20 @@ def aggregate_events(
             bucket["fee"] = float(bucket["fee"] + fee)
             bucket["net"] = float(bucket["net"] + net)
             bucket["trades"] += 1
+            _accumulate_symbol(
+                bucket, symbol=symbol, gross=gross, fee=fee, net=net, side=side
+            )
+
+        for key, days, _label in TRAILING_WINDOWS:
+            if last_ts is not None and ts >= last_ts - days * _MS_PER_DAY:
+                tb = trailing[key]
+                tb["gross"] = float(tb["gross"] + gross)
+                tb["fee"] = float(tb["fee"] + fee)
+                tb["net"] = float(tb["net"] + net)
+                tb["trades"] += 1
+                _accumulate_symbol(
+                    tb, symbol=symbol, gross=gross, fee=fee, net=net, side=side
+                )
 
         symbol_bucket = symbols.setdefault(
             symbol,
@@ -215,13 +332,20 @@ def aggregate_events(
         symbol_bucket["win_rate"] = (
             symbol_bucket["wins"] / decided if decided else None
         )
+        # All-time net/fee contribution relative to the account totals.
+        symbol_bucket["net_ratio"] = (
+            symbol_bucket["net"] / net_total if net_total else None
+        )
+        symbol_bucket["fee_ratio"] = (
+            abs(symbol_bucket["fee"]) / abs(fee_total) if fee_total else None
+        )
         symbol_rows.append(symbol_bucket)
     symbol_rows.sort(key=lambda row: row["net"], reverse=True)
     symbol_count = len(symbol_rows)
     symbol_rows = symbol_rows[:MAX_SYMBOL_ROWS]
 
     decided = wins + losses
-    return {
+    result = {
         "summary": {
             "gross_pnl": gross_total,
             "fee_paid": fee_total,
@@ -241,12 +365,25 @@ def aggregate_events(
             "unrecognized_pnl_count": unrecognized_count,
             "unrecognized_pnl_sum": unrecognized_sum,
         },
-        "daily": _finalize_periods(daily, baseline_equity=baseline_equity),
-        "weekly": _finalize_periods(weekly, baseline_equity=baseline_equity),
-        "monthly": _finalize_periods(monthly, baseline_equity=baseline_equity),
+        "daily": _finalize_periods(
+            daily, baseline_equity=baseline_equity, total_net=net_total
+        ),
+        "weekly": _finalize_periods(
+            weekly, baseline_equity=baseline_equity, total_net=net_total
+        ),
+        "monthly": _finalize_periods(
+            monthly, baseline_equity=baseline_equity, total_net=net_total
+        ),
         "symbols": symbol_rows,
         "symbol_count": symbol_count,
     }
+    for key, _days, _label in TRAILING_WINDOWS:
+        result[key] = _finalize_trailing_bucket(
+            trailing[key],
+            baseline_equity=baseline_equity,
+            total_net=net_total,
+        )
+    return result
 
 
 def _unavailable(

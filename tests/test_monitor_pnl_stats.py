@@ -245,6 +245,60 @@ def test_empty_event_set_is_zero_not_missing():
     assert summary["first_event_ts"] is None
     assert stats["daily"] == []
     assert stats["symbols"] == []
+    # Trailing windows keep a stable zero shape even with no events.
+    for key in ("trailing_60d", "trailing_90d", "trailing_180d", "trailing_365d"):
+        bucket = stats[key]
+        assert bucket["net"] == 0.0
+        assert bucket["trades"] == 0
+        assert bucket["symbols"] == []
+        assert bucket["net_ratio"] is None
+
+
+def test_trailing_windows_and_period_net_ratio():
+    stats = aggregate_events(_events(_base_events()), baseline_equity=1000.0)
+    total_net = stats["summary"]["net_pnl"]
+    assert total_net == pytest.approx(78.5)
+
+    # All base events fit inside 60 days, so every trailing window equals the
+    # all-time authoritative total.
+    for key in ("trailing_60d", "trailing_90d", "trailing_180d", "trailing_365d"):
+        bucket = stats[key]
+        assert bucket["net"] == pytest.approx(total_net)
+        assert bucket["trades"] == 3
+        assert bucket["return_rate"] == pytest.approx(total_net / 1000.0)
+        assert bucket["net_ratio"] == pytest.approx(1.0)
+
+    # Daily rows carry a net_ratio relative to the all-time total net.
+    assert stats["daily"][0]["net_ratio"] == pytest.approx(99.5 / 78.5)
+
+    # Per-symbol fee ratios within the 60d window sum to 1.
+    syms = stats["trailing_60d"]["symbols"]
+    assert [s["symbol"] for s in syms] == ["BTC/USDT:USDT", "ETH/USDT:USDT"]
+    assert sum(s["fee_ratio"] for s in syms) == pytest.approx(1.0)
+    btc = syms[0]
+    assert btc["fee_ratio"] == pytest.approx(0.9 / 1.5)
+    assert btc["net_ratio"] == pytest.approx(49.1 / 78.5)
+
+
+def test_trailing_window_excludes_old_events():
+    # f1 is 120 days before f2/f3; it must be excluded from the 60d and 90d
+    # windows but included in 180d and 365d.
+    day = 86_400_000
+    payloads = [
+        _event(TS_DAY1, event_id="old", pnl=100.0, fee_paid=-0.5),
+        _event(TS_DAY1 + 120 * day, event_id="recent1", pnl=30.0, fee_paid=-0.3),
+        _event(TS_DAY1 + 121 * day, event_id="recent2", pnl=10.0, fee_paid=-0.2),
+    ]
+    stats = aggregate_events(_events(payloads), baseline_equity=None)
+
+    assert stats["trailing_60d"]["trades"] == 2
+    assert stats["trailing_60d"]["net"] == pytest.approx(39.5)
+    assert stats["trailing_90d"]["trades"] == 2
+    assert stats["trailing_180d"]["trades"] == 3
+    assert stats["trailing_365d"]["trades"] == 3
+    # The old event is present in the 180d window's symbol breakdown.
+    assert stats["trailing_60d"]["symbols"][0]["symbol"] == "BTC/USDT:USDT"
+    assert stats["trailing_60d"]["symbols"][0]["trades"] == 2
 
 
 def test_build_stats_reads_disk_fixture(tmp_path):
