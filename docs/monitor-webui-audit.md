@@ -3,7 +3,7 @@
 ## 审查基线与范围
 
 - 审查目标：本仓库 `feature/usdc-quote-support` 上的 Monitor Relay 与其直接托管的原生前端 `src/monitor_dashboard_static/`。
-- Relay 契约基线：`f25fd1c6f`（见 `monitor-api-contract.md`）。
+- 本轮代码审查基线：`adb394e76413f06f8ae3ce98248b7e9b98f1a52f`；Relay 契约测试基线：`f25fd1c6f85b43fe3949a13dfd4158ad03831bf2`（见 `monitor-api-contract.md`）。
 - 前端形态：纯静态 HTML/CSS/JS（`index.html` + `dashboard.css` + `dashboard.js`），**无构建步骤、无 npm、无 nginx**；
   由 relay 的 `/dashboard` 与 `/dashboard/assets/{name}` 直接托管。
 - 本文只记录仓库源码和契约可验证的行为；没有连接交易所、启动机器人或使用账户数据。
@@ -19,7 +19,7 @@
 | 身份 | `exchange/user` 组合键 | 与 Relay 聚合消息契约一致，避免仅用用户名造成冲突。 |
 | 历史事件 | 按 `ts/kind/seq/stream/symbol` 去重，每 bot 保留最多 60 条 | 有界；history 没有 `seq`，同毫秒相同分类字段可能合并，契约已记录此限制。 |
 | PnL | bot 详情按 `exchange`/`user` 请求 `/pnl_stats` | `available: false` 显示不可用原因，不把不可用统计显示为零。 |
-| 健康检查 | relay 提供 `/health`，页面未单独调用 | 页面用 WS 状态与最后消息时间（含 120 s 陈旧提示）呈现连接情况；无需为基本连接提示增加轮询。 |
+| 健康检查 | relay 提供 `/health`；页面启动时和每 15 s 读取 | Relay 健康与 WebSocket 连接分别显示；接口失败显示 Relay 不可用，不会误报为已连接。 |
 | 国际化 | 词典内嵌于 `dashboard.js`（`en`、`zh-CN`）；保存语言优先于浏览器语言 | 保存键为 `localStorage['passivbot-monitor-language']`；HTML 与脚本引用的 key 有单测校验完整性。 |
 | 安全边界 | Relay 检查 Host/浏览器 Origin，但不提供身份认证 | 手机远程访问必须经 VPN 或受认证的 HTTPS 代理；Relay 端口不能直接公开。详见 `monitor-deployment-security.md`。 |
 
@@ -102,3 +102,16 @@
 ## 交付状态
 
 源码审计和线框已整理。该文档是实现基线和待验收项目记录，不声称完成真实设备验收，也不改变 Relay 或交易行为。
+
+## PRD 验收差距（当前源码审查）
+
+| PRD 项 | 当前结论 | 未完成/证据边界 |
+| --- | --- | --- |
+| A. 官方功能兼容 | 基本实现：聚合 bot、快照/WS 合并、重同步、只读详情和接口契约均已存在 | 上游升级兼容性仍需在固定的上游版本变更时重新跑契约回归；未知 WS 消息目前忽略，尚未形成可见诊断记录。 |
+| B. 手机 Web UI | 有响应式单列布局、窄屏表格卡片、44px 控件和安全区域样式 | 320/360/390/430px 溢出、图表边缘/长文案、横竖屏、滚动位置及 iOS Safari/Android Chrome 都没有本轮设备实测证据。 |
+| C. 中英双语 | 主要界面有双语词典、语言持久化/浏览器回退；缺 key 由静态测试检查 | 日期已按所选语言格式化，普通数量/价格仍采用固定小数格式；缺翻译生产回退为 key，未实现开发期告警。需人工检查完整动态 UI 文案与英文窄屏长度。 |
+| D. 实时性与韧性 | 有独立 Relay 健康、WS 状态、最后更新时间、陈旧提示、指数退避、快照重同步和有界事件 | 服务重启/慢网/手机网络切换的浏览器集成场景没有自动化或真机结果；未知/坏消息的诊断日志仍缺。 |
+| E. 安全 | Relay 校验 Host/Origin；部署文档要求 VPN 或认证 HTTPS 代理并保护 WS | 项目不提供应用层登录；代理认证、HTTPS、Host/Origin 转发、会话过期后关闭 WS、未授权访问拒绝，必须在实际部署拓扑人工验收。 |
+| F. 文档与交付 | 已有源码审计/线框、接口契约、安全部署说明、回滚说明和纯逻辑测试 | 缺少 1/5/20 bot 负载测试与自动化视觉/无障碍覆盖；真实部署回滚与升级流程尚未演练。 |
+
+本 PRD 将 PBGui 的异常告警、历史分析库、日志中心、配置/生命周期控制、回测/优化、Pareto、币种管理及集群管理列为可选扩展；当前范围没有将它们选入，因此不属于本期缺陷。

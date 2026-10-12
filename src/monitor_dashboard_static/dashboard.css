@@ -247,6 +247,13 @@ body {
   color: var(--muted);
 }
 
+.conn-relay {
+  color: var(--muted);
+}
+
+.conn-relay[data-state="connected"] { color: var(--ok); }
+.conn-relay[data-state="disconnected"] { color: var(--bad); }
+
 .connection-bar[data-state="connected"] .conn-text { color: var(--ok); }
 .connection-bar[data-state="disconnected"] .conn-text { color: var(--bad); }
 
