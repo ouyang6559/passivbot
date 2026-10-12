@@ -1,5 +1,5 @@
 import React from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { formatClockTime, formatMoney, formatUptime as formatUptimeText } from '../utils/format'
 import { relayStatusOf } from '../utils/status'
@@ -7,6 +7,7 @@ import { relayStatusOf } from '../utils/status'
 export default function BotCard({ bot, botKey }) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
+  const location = useLocation()
   
   const payload = bot.payload || {}
   const meta = payload.meta || {}
@@ -59,7 +60,7 @@ export default function BotCard({ bot, botKey }) {
   const formatLastUpdate = () => formatClockTime(bot.ts, i18n.language)
 
   const handleClick = () => {
-    navigate(`/bot/${encodeURIComponent(botKey)}`)
+    navigate(`/bot/${encodeURIComponent(botKey)}`, { state: { from: location } })
   }
 
   return (

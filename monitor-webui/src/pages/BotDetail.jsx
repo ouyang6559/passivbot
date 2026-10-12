@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useMonitor } from '../context/monitorState'
 import PnLPanel from '../components/PnLPanel'
@@ -7,11 +7,13 @@ import MarketOverview from '../components/MarketOverview'
 import FocusSymbolSelector from '../components/FocusSymbolSelector'
 import FocusPanel from '../components/FocusPanel'
 import PriceTicksPanel from '../components/PriceTicksPanel'
+import { dashboardReturnTarget } from './dashboardNavigation'
 
 export default function BotDetail() {
   const { t, i18n } = useTranslation()
   const { botKey } = useParams()
   const navigate = useNavigate()
+  const location = useLocation()
   const { bots } = useMonitor()
   // Hooks 必须位于任何提前 return 之前，避免 bot 数据晚到时 hooks 数量不一致
   const [focusSymbol, setFocusSymbol] = useState(null)
@@ -104,7 +106,7 @@ export default function BotDetail() {
     <main className="flex-1 container-responsive py-8 md:py-12">
       {/* Back Button */}
       <button
-        onClick={() => navigate('/')}
+        onClick={() => navigate(dashboardReturnTarget(location.state))}
         className="flex items-center gap-2 mb-6 text-[var(--text-secondary)] hover:text-[var(--brand-primary)] transition-colors group"
       >
         <svg className="w-5 h-5 group-hover:-translate-x-1 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor">

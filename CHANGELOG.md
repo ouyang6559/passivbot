@@ -6,6 +6,12 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Preserve dashboard search and status filters in the URL when opening a bot and returning to
+  the overview.
+
+- Search monitor bots by symbols present in their positions, orders, market data, and strategy
+  payloads; classify unknown relay status values as offline in the dashboard filters.
+
 - Show an explicit monitor-load error and retry action when the initial relay snapshot request
   fails, instead of presenting relay unavailability as an empty bot list.
 
