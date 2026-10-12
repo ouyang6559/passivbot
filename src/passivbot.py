@@ -5305,7 +5305,16 @@ class Passivbot:
             )
         self.first_timestamps.update(first_timestamps)
         for symbol in sorted(self.first_timestamps):
-            symbolf = self.coin_to_symbol(symbol, verbose=False)
+            # Disk-cached keys may include unified symbols or historical native
+            # ids from other quotes; skip entries unresolvable under the
+            # current quote instead of aborting startup.
+            try:
+                symbolf = self.coin_to_symbol(symbol, verbose=False)
+            except Exception as e:
+                logging.debug(
+                    "skipping unresolvable first-timestamp key %r: %s", symbol, e
+                )
+                continue
             if symbolf not in self.markets_dict:
                 continue
             if symbolf not in self.first_timestamps:
@@ -20613,7 +20622,10 @@ async def _run_live(startup_context: dict):
         debug=effective_log_level, prefix=exchange_prefix, **log_file_settings
     )
     startup_context["stage"] = "load_markets"
-    await load_markets(user_info["exchange"], verbose=True)
+    # Pass the account quote so the on-disk coin/symbol map is built for the
+    # same quote the bot will trade; otherwise a default-quote (USDT) map is
+    # written and later overwrites/competes with the bot's own quote map.
+    await load_markets(user_info["exchange"], verbose=True, quote=user_info.get("quote"))
 
     startup_context["stage"] = "compile_config"
     config = parse_overrides(config, verbose=True)
