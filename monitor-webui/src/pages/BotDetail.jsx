@@ -104,16 +104,16 @@ export default function BotDetail() {
       </button>
 
       {/* Bot Header */}
-      <div className="surface-elevated p-6 md:p-8 mb-6">
+      <div className="surface-premium p-6 md:p-8 mb-6 animate-slide-up">
         <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 mb-6">
           <div>
             <div className="flex items-center gap-3 mb-2">
-              <span className="text-sm font-medium text-[var(--text-tertiary)] uppercase tracking-wider">
+              <span className="text-sm font-semibold text-[var(--text-tertiary)] uppercase tracking-widest">
                 {meta.exchange}
               </span>
-              <span 
-                className="px-3 py-1 rounded-full text-xs font-medium"
-                style={{ backgroundColor: `${status.bg}20`, color: status.bg }}
+              <span
+                className="px-3 py-1 rounded-full text-xs font-semibold ring-1 ring-inset transition-all duration-300"
+                style={{ backgroundColor: `${status.bg}15`, color: status.bg, ringColor: `${status.bg}30` }}
               >
                 {status.text}
               </span>
@@ -126,60 +126,48 @@ export default function BotDetail() {
 
         {/* Stats Grid */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="relative p-4 rounded-lg bg-gradient-to-br from-[var(--bg-secondary)] to-[var(--bg-tertiary)] overflow-hidden group hover:shadow-[var(--shadow-md)] transition-all">
-            <div className="absolute top-0 right-0 w-16 h-16 bg-gradient-to-br from-[var(--brand-primary)] to-[var(--brand-accent)] opacity-5 rounded-full -translate-y-8 translate-x-8 group-hover:opacity-10 transition-opacity"></div>
-            <div className="relative">
-              <div className="flex items-center gap-2 mb-1">
-                <svg className="w-4 h-4 text-[var(--text-tertiary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <div className="text-xs text-[var(--text-tertiary)]">{t('bot.equity')}</div>
-              </div>
-              <div className="text-xl font-semibold font-mono text-[var(--text-primary)]">
-                {formatEquity()}
-              </div>
+          <div className="metric-card">
+            <div className="flex items-center gap-2 mb-2">
+              <svg className="w-4 h-4 text-[var(--brand-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('bot.equity')}</div>
+            </div>
+            <div className="text-xl font-bold font-mono text-[var(--text-primary)]">
+              {formatEquity()}
             </div>
           </div>
-          <div className="relative p-4 rounded-lg bg-gradient-to-br from-[var(--bg-secondary)] to-[var(--bg-tertiary)] overflow-hidden group hover:shadow-[var(--shadow-md)] transition-all">
-            <div className="absolute top-0 right-0 w-16 h-16 bg-gradient-to-br from-[var(--brand-primary)] to-[var(--brand-accent)] opacity-5 rounded-full -translate-y-8 translate-x-8 group-hover:opacity-10 transition-opacity"></div>
-            <div className="relative">
-              <div className="flex items-center gap-2 mb-1">
-                <svg className="w-4 h-4 text-[var(--text-tertiary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
-                </svg>
-                <div className="text-xs text-[var(--text-tertiary)]">{t('bot.balance')}</div>
-              </div>
-              <div className="text-xl font-semibold font-mono text-[var(--text-primary)]">
-                {formatBalance()}
-              </div>
+          <div className="metric-card">
+            <div className="flex items-center gap-2 mb-2">
+              <svg className="w-4 h-4 text-[var(--brand-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+              </svg>
+              <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('bot.balance')}</div>
+            </div>
+            <div className="text-xl font-bold font-mono text-[var(--text-primary)]">
+              {formatBalance()}
             </div>
           </div>
-          <div className="relative p-4 rounded-lg bg-gradient-to-br from-[var(--bg-secondary)] to-[var(--bg-tertiary)] overflow-hidden group hover:shadow-[var(--shadow-md)] transition-all">
-            <div className="absolute top-0 right-0 w-16 h-16 bg-gradient-to-br from-[var(--brand-primary)] to-[var(--brand-accent)] opacity-5 rounded-full -translate-y-8 translate-x-8 group-hover:opacity-10 transition-opacity"></div>
-            <div className="relative">
-              <div className="flex items-center gap-2 mb-1">
-                <svg className="w-4 h-4 text-[var(--text-tertiary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <div className="text-xs text-[var(--text-tertiary)]">{t('bot.uptime')}</div>
-              </div>
-              <div className="text-xl font-semibold font-mono text-[var(--text-primary)]">
-                {formatUptime()}
-              </div>
+          <div className="metric-card">
+            <div className="flex items-center gap-2 mb-2">
+              <svg className="w-4 h-4 text-[var(--brand-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('bot.uptime')}</div>
+            </div>
+            <div className="text-xl font-bold font-mono text-[var(--text-primary)]">
+              {formatUptime()}
             </div>
           </div>
-          <div className="relative p-4 rounded-lg bg-gradient-to-br from-[var(--bg-secondary)] to-[var(--bg-tertiary)] overflow-hidden group hover:shadow-[var(--shadow-md)] transition-all">
-            <div className="absolute top-0 right-0 w-16 h-16 bg-gradient-to-br from-[var(--brand-primary)] to-[var(--brand-accent)] opacity-5 rounded-full -translate-y-8 translate-x-8 group-hover:opacity-10 transition-opacity"></div>
-            <div className="relative">
-              <div className="flex items-center gap-2 mb-1">
-                <svg className="w-4 h-4 text-[var(--text-tertiary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-                <div className="text-xs text-[var(--text-tertiary)]">Loop Time</div>
-              </div>
-              <div className="text-xl font-semibold font-mono text-[var(--text-primary)]">
-                {health.last_loop_duration_ms || 0}ms
-              </div>
+          <div className="metric-card">
+            <div className="flex items-center gap-2 mb-2">
+              <svg className="w-4 h-4 text-[var(--brand-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+              </svg>
+              <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">Loop Time</div>
+            </div>
+            <div className="text-xl font-bold font-mono text-[var(--text-primary)]">
+              {health.last_loop_duration_ms || 0}ms
             </div>
           </div>
         </div>
