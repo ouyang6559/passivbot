@@ -33,6 +33,27 @@ describe('翻译资源覆盖度', () => {
     expect(zhKeys.size).toBeGreaterThan(50)
   })
 
+  it('动态 status.* 取值均有中英翻译', () => {
+    // 前端用 t(`status.${value}`) 渲染 trailing/unstuck 诊断里的状态枚举，
+    // 这里固定住运行时可能出现的取值，避免再次出现未翻译的动态状态。
+    const runtimeStatusValues = [
+      'armed',
+      'triggered',
+      'waiting_threshold',
+      'waiting_retracement',
+      'trailing',
+      'grid',
+      'unstuck',
+      'auto_reduce',
+      'panic',
+      'none',
+    ]
+    for (const value of runtimeStatusValues) {
+      expect(enKeys.has(`status.${value}`), `en 缺少 status.${value}`).toBe(true)
+      expect(zhKeys.has(`status.${value}`), `zh-CN 缺少 status.${value}`).toBe(true)
+    }
+  })
+
   it('不存在空文案', () => {
     for (const [locale, bundle] of [['en', en], ['zh-CN', zhCN]]) {
       for (const [key, value] of flatten(bundle)) {

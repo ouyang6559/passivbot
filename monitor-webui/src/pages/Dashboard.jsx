@@ -42,9 +42,11 @@ export default function Dashboard() {
     <main className="flex-1 container-responsive py-8 md:py-12">
       {/* Header Section */}
       <div className="mb-8 md:mb-12 relative">
-        {/* Decorative gradient orbs */}
-        <div className="absolute -top-20 -left-20 w-40 h-40 bg-gradient-to-br from-[var(--brand-primary)]/10 to-transparent rounded-full blur-3xl pointer-events-none"></div>
-        <div className="absolute -top-10 -right-10 w-32 h-32 bg-gradient-to-bl from-[var(--brand-accent)]/8 to-transparent rounded-full blur-2xl pointer-events-none"></div>
+        {/* Decorative gradient orbs（裁剪在容器内，避免窄屏出现横向滚动） */}
+        <div className="absolute inset-0 overflow-hidden pointer-events-none">
+          <div className="absolute -top-20 -left-20 w-40 h-40 bg-gradient-to-br from-[var(--brand-primary)]/10 to-transparent rounded-full blur-3xl"></div>
+          <div className="absolute -top-10 -right-10 w-32 h-32 bg-gradient-to-bl from-[var(--brand-accent)]/8 to-transparent rounded-full blur-2xl"></div>
+        </div>
         
         <div className="relative flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-6">
           <div className="animate-fade-in">

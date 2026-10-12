@@ -32,7 +32,17 @@
     "disconnected": "Disconnected",
     "waiting": "Waiting",
     "met": "Met",
-    "ok": "OK"
+    "ok": "OK",
+    "armed": "Armed",
+    "triggered": "Triggered",
+    "waiting_threshold": "Waiting threshold",
+    "waiting_retracement": "Waiting retracement",
+    "trailing": "Trailing",
+    "grid": "Grid",
+    "unstuck": "Unstuck",
+    "auto_reduce": "Auto reduce",
+    "panic": "Panic",
+    "none": "None"
   },
   "bot": {
     "overview": "Bot Overview",
