@@ -1,4 +1,7 @@
-import React, { useState } from 'react'
+import React from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { countBotsByStatus, filterBots } from './dashboardFilters'
+import { readDashboardFilters, writeDashboardFilters } from './dashboardNavigation'
 import { useTranslation } from 'react-i18next'
 import { useMonitor } from '../context/monitorState'
 import BotCard from '../components/BotCard'
@@ -7,8 +10,12 @@ import { DashboardSkeleton } from '../components/Skeleton'
 export default function Dashboard() {
   const { t } = useTranslation()
   const { bots, connectionState, snapshotError, snapshotLoading, reconnect } = useMonitor()
-  const [searchTerm, setSearchTerm] = useState('')
-  const [statusFilter, setStatusFilter] = useState('all')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const { searchTerm, statusFilter } = readDashboardFilters(searchParams)
+  const updateFilters = (next) => setSearchParams(
+    writeDashboardFilters(searchParams, { searchTerm, statusFilter, ...next }),
+    { replace: true }
+  )
   
   // Show skeleton while connecting
   if ((connectionState === 'connecting' || snapshotLoading) && bots.size === 0) {
@@ -20,23 +27,8 @@ export default function Dashboard() {
     ...data,
   }))
 
-  const filteredBots = botList.filter(bot => {
-    const matchesSearch = bot.key.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         (bot.payload?.meta?.user || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         (bot.payload?.meta?.exchange || '').toLowerCase().includes(searchTerm.toLowerCase())
-    
-    const status = bot.relay?.status || 'unknown'
-    const matchesStatus = statusFilter === 'all' || status === statusFilter
-    
-    return matchesSearch && matchesStatus
-  })
-
-  const statusCounts = {
-    all: botList.length,
-    active: botList.filter(b => b.relay?.status === 'active').length,
-    stale: botList.filter(b => b.relay?.status === 'stale').length,
-    offline: botList.filter(b => b.relay?.status === 'offline').length,
-  }
+  const filteredBots = filterBots(botList, searchTerm, statusFilter)
+  const statusCounts = countBotsByStatus(botList)
 
   return (
     <main className="flex-1 container-responsive py-8 md:py-12">
@@ -74,7 +66,7 @@ export default function Dashboard() {
             ].map((filter) => (
               <button
                 key={filter.value}
-                onClick={() => setStatusFilter(filter.value)}
+                onClick={() => updateFilters({ statusFilter: filter.value })}
                 className={`relative px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-all duration-300 overflow-hidden group ${
                   statusFilter === filter.value
                     ? 'bg-[var(--brand-primary)] text-white shadow-[var(--shadow-md)] scale-105'
@@ -115,7 +107,7 @@ export default function Dashboard() {
             type="text"
             placeholder={t('bot.searchPlaceholder')}
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => updateFilters({ searchTerm: e.target.value })}
             className="w-full pl-14 pr-4 py-4 md:py-5 bg-[var(--surface-elevated)] border-2 border-[var(--border-light)] rounded-xl text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none focus:border-[var(--brand-primary)] transition-all duration-300 shadow-sm hover:shadow-md focus:shadow-lg font-medium"
           />
         </div>
