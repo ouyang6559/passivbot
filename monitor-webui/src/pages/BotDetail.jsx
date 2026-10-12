@@ -1,14 +1,20 @@
-import React from 'react'
+import React, { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useMonitor } from '../context/MonitorContext'
 import PnLPanel from '../components/PnLPanel'
+import MarketOverview from '../components/MarketOverview'
+import FocusSymbolSelector from '../components/FocusSymbolSelector'
+import FocusPanel from '../components/FocusPanel'
+import PriceTicksPanel from '../components/PriceTicksPanel'
 
 export default function BotDetail() {
   const { t } = useTranslation()
   const { botKey } = useParams()
   const navigate = useNavigate()
   const { bots } = useMonitor()
+  // Hooks 必须位于任何提前 return 之前，避免 bot 数据晚到时 hooks 数量不一致
+  const [focusSymbol, setFocusSymbol] = useState(null)
 
   const bot = bots.get(decodeURIComponent(botKey))
 
@@ -47,6 +53,7 @@ export default function BotDetail() {
   const account = payload.account || {}
   const positions = payload.positions || {}
   const openOrders = payload.open_orders || {}
+  const market = payload.market || {}
 
   const positionList = Object.entries(positions).flatMap(([symbol, sides]) => {
     const result = []
@@ -305,8 +312,34 @@ export default function BotDetail() {
         <PnLPanel exchange={meta.exchange} user={meta.user} />
       </div>
 
+      {/* Focus Symbol Selector */}
+      <FocusSymbolSelector
+        market={market}
+        positions={positions}
+        focusSymbol={focusSymbol}
+        onFocusChange={setFocusSymbol}
+      />
+
+      {/* Focus Panel */}
+      <FocusPanel
+        market={market}
+        positions={positions}
+        focusSymbol={focusSymbol}
+      />
+
+      {/* Market Overview */}
+      <MarketOverview
+        market={market}
+        positions={positions}
+        focusSymbol={focusSymbol}
+        onFocusChange={setFocusSymbol}
+      />
+
+      {/* Price Ticks */}
+      <PriceTicksPanel market={market} focusSymbol={focusSymbol} />
+
       {/* Strategy Panels */}
-      <StrategyPanels payload={payload} />
+      <StrategyPanels payload={payload} focusSymbol={focusSymbol} />
 
       {/* Recent Events Section */}
       <RecentEventsPanel events={bot.recentEvents || []} />
@@ -314,8 +347,7 @@ export default function BotDetail() {
   )
 }
 
-function StrategyPanels({ payload }) {
-  const { t } = useTranslation()
+function StrategyPanels({ payload, focusSymbol }) {
   const trailing = payload.trailing || {}
   const forager = payload.forager || {}
   const unstuck = payload.unstuck || {}
@@ -330,18 +362,21 @@ function StrategyPanels({ payload }) {
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6 animate-fade-in" style={{ animationDelay: '300ms' }}>
-      {hasTrailing && <TrailingPanel trailing={trailing} />}
+      {hasTrailing && <TrailingPanel trailing={trailing} focusSymbol={focusSymbol} />}
       {hasForager && <ForagerPanel forager={forager} />}
-      {hasUnstuck && <UnstuckPanel unstuck={unstuck} />}
+      {hasUnstuck && <UnstuckPanel unstuck={unstuck} focusSymbol={focusSymbol} />}
     </div>
   )
 }
 
-function TrailingPanel({ trailing }) {
+function TrailingPanel({ trailing, focusSymbol }) {
   const { t } = useTranslation()
 
   const trailingItems = []
   for (const [symbol, sides] of Object.entries(trailing)) {
+    // Filter by focus symbol if set
+    if (focusSymbol && symbol !== focusSymbol) continue
+
     for (const [pside, kinds] of Object.entries(sides || {})) {
       for (const [kind, data] of Object.entries(kinds || {})) {
         if (data && typeof data === 'object') {
@@ -480,9 +515,16 @@ function ForagerPanel({ forager }) {
   )
 }
 
-function UnstuckPanel({ unstuck }) {
+function UnstuckPanel({ unstuck, focusSymbol }) {
   const { t } = useTranslation()
   const sides = unstuck.sides || {}
+
+  // Filter by focus symbol if set
+  const filterBySymbol = (data) => {
+    if (!focusSymbol || !data) return data
+    if (data.next_symbol === focusSymbol) return data
+    return null
+  }
 
   return (
     <div className="surface-elevated p-6">
@@ -498,7 +540,7 @@ function UnstuckPanel({ unstuck }) {
       </div>
       <div className="space-y-3">
         {['long', 'short'].map(pside => {
-          const data = sides[pside]
+          const data = filterBySymbol(sides[pside])
           if (!data) return null
 
           const status = data.status || 'unknown'

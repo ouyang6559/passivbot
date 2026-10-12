@@ -9,7 +9,9 @@
     "confirm": "确认",
     "search": "搜索",
     "filter": "筛选",
-    "noData": "暂无数据"
+    "noData": "暂无数据",
+    "yes": "是",
+    "no": "否"
   },
   "nav": {
     "dashboard": "仪表盘",
@@ -38,7 +40,9 @@
     "lastUpdate": "最后更新",
     "viewDetails": "查看详情",
     "noBots": "未找到机器人",
-    "searchPlaceholder": "搜索机器人..."
+    "searchPlaceholder": "搜索机器人...",
+    "market": "市场概览",
+    "symbols": "个币种"
   },
   "position": {
     "symbol": "币种",
@@ -90,5 +94,30 @@
     "cumulativeCurve": "累计盈亏曲线",
     "bySymbol": "按币种盈亏",
     "winRate": "胜率"
+  },
+  "market": {
+    "price": "价格",
+    "age": "更新",
+    "tradable": "可交易",
+    "emaBands": "EMA 区间",
+    "position": "持仓"
+  },
+  "focus": {
+    "title": "关注币种",
+    "auto": "自动",
+    "selectSymbol": "选择币种...",
+    "clear": "清除关注",
+    "panel": "关注",
+    "lastPrice": "最新价格",
+    "tradable": "可交易",
+    "positions": "持仓",
+    "emaBands": "EMA 区间",
+    "approvals": "审批状态"
+  },
+  "ticks": {
+    "title": "价格变动",
+    "noTicks": "暂无价格变动",
+    "price": "价格",
+    "age": "时间"
   }
 }

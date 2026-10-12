@@ -9,7 +9,9 @@
     "confirm": "Confirm",
     "search": "Search",
     "filter": "Filter",
-    "noData": "No data available"
+    "noData": "No data available",
+    "yes": "Yes",
+    "no": "No"
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -38,7 +40,9 @@
     "lastUpdate": "Last Update",
     "viewDetails": "View Details",
     "noBots": "No bots found",
-    "searchPlaceholder": "Search bots..."
+    "searchPlaceholder": "Search bots...",
+    "market": "Market Overview",
+    "symbols": "symbols"
   },
   "position": {
     "symbol": "Symbol",
@@ -90,5 +94,30 @@
     "cumulativeCurve": "Cumulative PnL Curve",
     "bySymbol": "PnL by Symbol",
     "winRate": "Win Rate"
+  },
+  "market": {
+    "price": "Price",
+    "age": "Age",
+    "tradable": "Tradable",
+    "emaBands": "EMA Bands",
+    "position": "Position"
+  },
+  "focus": {
+    "title": "Focus Symbol",
+    "auto": "Auto",
+    "selectSymbol": "Select symbol...",
+    "clear": "Clear Focus",
+    "panel": "Focus",
+    "lastPrice": "Last Price",
+    "tradable": "Tradable",
+    "positions": "Positions",
+    "emaBands": "EMA Bands",
+    "approvals": "Approvals"
+  },
+  "ticks": {
+    "title": "Price Ticks",
+    "noTicks": "No price ticks yet",
+    "price": "Price",
+    "age": "Age"
   }
 }
