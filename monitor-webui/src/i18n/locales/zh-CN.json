@@ -107,6 +107,8 @@
     "sell": "卖出"
   },
   "connection": {
+    "snapshotFailed": "无法加载监控数据",
+    "snapshotFailedHint": "Relay 可能不可用，或请求被拦截。请检查连接后重试。",
     "wsConnected": "WebSocket 已连接",
     "wsDisconnected": "WebSocket 已断开",
     "reconnecting": "重新连接中...",

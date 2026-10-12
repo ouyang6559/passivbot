@@ -6,6 +6,9 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Show an explicit monitor-load error and retry action when the initial relay snapshot request
+  fails, instead of presenting relay unavailability as an empty bot list.
+
 - Extend the monitor PnL statistics panel with trailing lookback windows (60D / 90D / 180D /
   Year) anchored to the newest fill event, alongside the existing daily/weekly/monthly tables.
   Every period and symbol row now shows its net PnL as a percentage of the total net PnL

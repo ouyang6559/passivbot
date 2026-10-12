@@ -6,12 +6,12 @@ import { DashboardSkeleton } from '../components/Skeleton'
 
 export default function Dashboard() {
   const { t } = useTranslation()
-  const { bots, connectionState } = useMonitor()
+  const { bots, connectionState, snapshotError, snapshotLoading, reconnect } = useMonitor()
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   
   // Show skeleton while connecting
-  if (connectionState === 'connecting' && bots.size === 0) {
+  if ((connectionState === 'connecting' || snapshotLoading) && bots.size === 0) {
     return <DashboardSkeleton />
   }
 
@@ -122,7 +122,19 @@ export default function Dashboard() {
       </div>
 
       {/* Bot Grid */}
-      {filteredBots.length === 0 ? (
+      {filteredBots.length === 0 && snapshotError && botList.length === 0 ? (
+        <section className="surface-elevated p-8 md:p-12 text-center" role="alert">
+          <h2 className="text-xl font-semibold text-[var(--text-primary)] mb-2">{t('connection.snapshotFailed')}</h2>
+          <p className="text-[var(--text-secondary)] mb-5">{t('connection.snapshotFailedHint')}</p>
+          <button
+            type="button"
+            onClick={reconnect}
+            className="min-h-[44px] px-5 rounded-lg bg-[var(--brand-primary)] text-white font-semibold"
+          >
+            {t('common.retry')}
+          </button>
+        </section>
+      ) : filteredBots.length === 0 ? (
         <div className="surface-elevated p-12 md:p-16 text-center animate-scale-in relative overflow-hidden">
           {/* Decorative background pattern */}
           <div className="absolute inset-0 opacity-5">
