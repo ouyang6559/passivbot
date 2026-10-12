@@ -676,7 +676,7 @@ class HLCVManager:
 
     async def load_markets(self):
         self.load_cc()
-        self.markets = await load_markets(self.exchange, verbose=False)
+        self.markets = await load_markets(self.exchange, verbose=False, quote=self.quote)
         try:
             if hasattr(self.cc, "set_markets"):
                 self.cc.set_markets(self.markets)
