@@ -26,12 +26,12 @@ export default function PriceTicksPanel({ market, focusSymbol }) {
     })
 
   const formatPrice = (price) => {
-    if (price === undefined || price === null) return '-'
+    if (price === undefined || price === null) return '--'
     return price < 1 ? price.toFixed(6) : price.toFixed(2)
   }
 
   const formatAge = (age) => {
-    if (age === null) return '-'
+    if (age === null) return '--'
     if (age < 1000) return `${age}ms`
     if (age < 60000) return `${(age / 1000).toFixed(1)}s`
     if (age < 3600000) return `${(age / 60000).toFixed(1)}m`
@@ -50,12 +50,12 @@ export default function PriceTicksPanel({ market, focusSymbol }) {
       <div className="surface-elevated p-6 md:p-8 animate-fade-in">
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-2xl font-bold text-[var(--text-primary)]">
-            {t('ticks.title', 'Price Ticks')}
+            {t('ticks.title')}
           </h2>
         </div>
         <div className="text-center py-8">
           <p className="text-[var(--text-secondary)] text-sm">
-            {t('ticks.noTicks', 'No price ticks yet')}
+            {t('ticks.noTicks')}
           </p>
         </div>
       </div>
@@ -66,7 +66,7 @@ export default function PriceTicksPanel({ market, focusSymbol }) {
     <div className="surface-elevated p-6 md:p-8 mb-6 animate-fade-in">
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-2xl font-bold text-[var(--text-primary)]">
-          {t('ticks.title', 'Price Ticks')}
+          {t('ticks.title')}
         </h2>
         <span className="px-3 py-1 rounded-full text-sm font-medium bg-[var(--bg-secondary)] text-[var(--text-secondary)]">
           {symbols.length}
@@ -78,13 +78,13 @@ export default function PriceTicksPanel({ market, focusSymbol }) {
           <thead>
             <tr className="border-b-2 border-[var(--border-light)]">
               <th className="text-left text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                {t('position.symbol', 'Symbol')}
+                {t('position.symbol')}
               </th>
               <th className="text-right text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                {t('ticks.price', 'Price')}
+                {t('ticks.price')}
               </th>
               <th className="text-right text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wider pb-3">
-                {t('ticks.age', 'Age')}
+                {t('ticks.age')}
               </th>
             </tr>
           </thead>

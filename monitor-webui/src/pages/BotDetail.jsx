@@ -9,7 +9,7 @@ import FocusPanel from '../components/FocusPanel'
 import PriceTicksPanel from '../components/PriceTicksPanel'
 
 export default function BotDetail() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { botKey } = useParams()
   const navigate = useNavigate()
   const { bots } = useMonitor()
@@ -34,7 +34,7 @@ export default function BotDetail() {
             {t('common.noData')}
           </h3>
           <p className="text-[var(--text-secondary)] mb-6">
-            This bot is not currently available or the data has not been loaded yet.
+            {t('bot.detailUnavailable')}
           </p>
           <button
             onClick={() => navigate('/')}
@@ -71,23 +71,26 @@ export default function BotDetail() {
   )
 
   const formatEquity = () => {
-    const equity = account.equity || health.equity || 0
-    return `$${equity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    const equity = account.equity ?? health.equity
+    if (equity == null) return '--'
+    return `$${equity.toLocaleString(i18n.language, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
   }
 
   const formatBalance = () => {
-    const balance = account.balance_raw || 0
-    return `$${balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    const balance = account.balance_raw
+    if (balance == null) return '--'
+    return `$${balance.toLocaleString(i18n.language, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
   }
 
   const formatUptime = () => {
-    const uptimeMs = health.uptime_ms || 0
+    const uptimeMs = health.uptime_ms
+    if (uptimeMs == null) return '--'
     const seconds = Math.floor(uptimeMs / 1000)
     const days = Math.floor(seconds / 86400)
     const hours = Math.floor((seconds % 86400) / 3600)
     const minutes = Math.floor((seconds % 3600) / 60)
-    if (days > 0) return `${days}d ${hours}h`
-    return `${hours}h ${minutes}m`
+    if (days > 0) return t('time.daysHours', { days, hours })
+    return t('time.hoursMinutes', { hours, minutes })
   }
 
   const statusConfig = {
@@ -171,10 +174,10 @@ export default function BotDetail() {
               <svg className="w-4 h-4 text-[var(--brand-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
               </svg>
-              <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">Loop Time</div>
+              <div className="text-xs text-[var(--text-tertiary)] font-semibold uppercase tracking-wide">{t('bot.loopTime')}</div>
             </div>
             <div className="text-xl font-bold font-mono text-[var(--text-primary)]">
-              {health.last_loop_duration_ms || 0}ms
+              {health.last_loop_duration_ms == null ? '--' : `${health.last_loop_duration_ms}ms`}
             </div>
           </div>
         </div>
@@ -197,7 +200,7 @@ export default function BotDetail() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
               </svg>
             </div>
-            <p className="text-[var(--text-secondary)] text-sm">No open positions</p>
+            <p className="text-[var(--text-secondary)] text-sm">{t('bot.noOpenPositions')}</p>
           </div>
         ) : (
           <div className="overflow-x-auto -mx-6 md:-mx-8 px-6 md:px-8">
@@ -270,7 +273,7 @@ export default function BotDetail() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 5" />
               </svg>
             </div>
-            <p className="text-[var(--text-secondary)] text-sm">No active orders</p>
+            <p className="text-[var(--text-secondary)] text-sm">{t('bot.noActiveOrders')}</p>
           </div>
         ) : (
           <div className="overflow-x-auto -mx-6 md:-mx-8 px-6 md:px-8">
@@ -294,7 +297,7 @@ export default function BotDetail() {
                           : 'bg-[rgba(159,47,33,0.1)] text-[var(--error)] ring-1 ring-inset ring-[var(--error)]/20'
                       }`}>
                         <span className={`w-1.5 h-1.5 rounded-full ${order.side === 'buy' ? 'bg-[var(--success)]' : 'bg-[var(--error)]'}`}></span>
-                        {order.side}
+                        {order.side === 'buy' ? t('order.buy') : order.side === 'sell' ? t('order.sell') : order.side}
                       </span>
                     </td>
                     <td className="py-4 text-sm font-mono text-right text-[var(--text-primary)] tabular-nums">{order.qty?.toFixed(6)}</td>
@@ -390,7 +393,7 @@ function TrailingPanel({ trailing, focusSymbol }) {
     <div className="surface-elevated p-6">
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-xl font-bold text-[var(--text-primary)]">
-          {t('bot.trailing', 'Trailing')}
+          {t('bot.trailing')}
         </h3>
         <span className="px-2 py-1 rounded-full text-xs font-medium bg-[var(--bg-secondary)] text-[var(--text-secondary)]">
           {trailingItems.length}
@@ -398,7 +401,7 @@ function TrailingPanel({ trailing, focusSymbol }) {
       </div>
       {trailingItems.length === 0 ? (
         <div className="text-center py-8">
-          <p className="text-[var(--text-secondary)] text-sm">No trailing orders</p>
+          <p className="text-[var(--text-secondary)] text-sm">{t('bot.noTrailingOrders')}</p>
         </div>
       ) : (
         <div className="space-y-3 max-h-80 overflow-y-auto">
@@ -412,22 +415,22 @@ function TrailingPanel({ trailing, focusSymbol }) {
                       ? 'bg-[rgba(46,106,69,0.1)] text-[var(--success)]'
                       : 'bg-[rgba(159,47,33,0.1)] text-[var(--error)]'
                   }`}>
-                    {item.pside}
+                    {item.pside === 'long' ? t('position.long') : t('position.short')}
                   </span>
                 </div>
                 <span className="text-xs text-[var(--text-tertiary)]">{item.kind}</span>
               </div>
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div>
-                  <span className="text-[var(--text-tertiary)]">Status: </span>
+                  <span className="text-[var(--text-tertiary)]">{t('common.status')}: </span>
                   <span className={`font-medium ${
                     item.status === 'met' ? 'text-[var(--success)]' : 'text-[var(--warning)]'
                   }`}>
-                    {item.status || 'waiting'}
+                    {item.status ? t(`status.${item.status}`, item.status) : t('status.waiting')}
                   </span>
                 </div>
                 <div className="text-right">
-                  <span className="text-[var(--text-tertiary)]">Price: </span>
+                  <span className="text-[var(--text-tertiary)]">{t('position.price')}: </span>
                   <span className="font-mono text-[var(--text-primary)]">
                     {item.current_price?.toFixed(2) || '--'}
                   </span>
@@ -448,7 +451,7 @@ function ForagerPanel({ forager }) {
     <div className="surface-elevated p-6">
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-xl font-bold text-[var(--text-primary)]">
-          {t('bot.forager', 'Forager')}
+          {t('bot.forager')}
         </h3>
       </div>
       <div className="space-y-4">
@@ -465,31 +468,31 @@ function ForagerPanel({ forager }) {
                 <span className={`text-sm font-bold ${
                   pside === 'long' ? 'text-[var(--success)]' : 'text-[var(--error)]'
                 }`}>
-                  {pside.toUpperCase()}
+                  {pside === 'long' ? t('position.long') : t('position.short')}
                 </span>
                 <span className={`text-xs px-2 py-0.5 rounded-full ${
                   enabled
                     ? 'bg-[rgba(46,106,69,0.1)] text-[var(--success)]'
                     : 'bg-[var(--bg-secondary)] text-[var(--text-tertiary)]'
                 }`}>
-                  {enabled ? 'Enabled' : 'Disabled'}
+                  {enabled ? t('bot.enabled') : t('bot.disabled')}
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-2 text-xs mb-2">
                 <div>
-                  <div className="text-[var(--text-tertiary)]">Slots</div>
+                  <div className="text-[var(--text-tertiary)]">{t('bot.slots')}</div>
                   <div className="font-mono font-medium text-[var(--text-primary)]">
-                    {slots.current || 0}/{slots.max || 0}
+                    {slots.current ?? '--'}/{slots.max ?? '--'}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[var(--text-tertiary)]">Open</div>
+                  <div className="text-[var(--text-tertiary)]">{t('bot.open')}</div>
                   <div className="font-mono font-medium text-[var(--text-primary)]">
-                    {slots.open || 0}
+                    {slots.open ?? '--'}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[var(--text-tertiary)]">Next</div>
+                  <div className="text-[var(--text-tertiary)]">{t('bot.next')}</div>
                   <div className="font-mono font-medium text-[var(--text-primary)] truncate">
                     {data.next_symbol || '--'}
                   </div>
@@ -497,7 +500,7 @@ function ForagerPanel({ forager }) {
               </div>
               {data.ranking && (
                 <div className="pt-2 border-t border-[var(--border-light)]">
-                  <div className="text-xs text-[var(--text-tertiary)] mb-1">Top Rankings</div>
+                  <div className="text-xs text-[var(--text-tertiary)] mb-1">{t('bot.topRankings')}</div>
                   <div className="flex flex-wrap gap-1">
                     {data.ranking.top_total && (
                       <span className="text-xs px-2 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)]">
@@ -530,11 +533,11 @@ function UnstuckPanel({ unstuck, focusSymbol }) {
     <div className="surface-elevated p-6">
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-xl font-bold text-[var(--text-primary)]">
-          {t('bot.unstuck', 'Unstuck')}
+          {t('bot.unstuck')}
         </h3>
         {unstuck.has_open_order && (
           <span className="text-xs px-2 py-1 rounded-full bg-[rgba(164,107,8,0.1)] text-[var(--warning)]">
-            Order Open
+            {t('bot.orderOpen')}
           </span>
         )}
       </div>
@@ -554,24 +557,24 @@ function UnstuckPanel({ unstuck, focusSymbol }) {
                 <span className={`text-sm font-bold ${
                   pside === 'long' ? 'text-[var(--success)]' : 'text-[var(--error)]'
                 }`}>
-                  {pside.toUpperCase()}
+                  {pside === 'long' ? t('position.long') : t('position.short')}
                 </span>
                 <span className="text-xs px-2 py-0.5 rounded-full" style={{
                   backgroundColor: `${statusColor}15`,
                   color: statusColor
                 }}>
-                  {status}
+                  {data.status ? t(`status.${data.status}`, { defaultValue: data.status }) : t('common.unknown')}
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-2 text-xs mb-2">
                 <div>
-                  <div className="text-[var(--text-tertiary)]">Allowance</div>
+                  <div className="text-[var(--text-tertiary)]">{t('bot.allowance')}</div>
                   <div className="font-mono font-medium text-[var(--text-primary)]">
-                    {data.allowance_live?.toFixed(4) || '0.0000'}
+                    {data.allowance_live == null ? '--' : data.allowance_live.toFixed(4)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[var(--text-tertiary)]">Next Symbol</div>
+                  <div className="text-[var(--text-tertiary)]">{t('bot.nextSymbol')}</div>
                   <div className="font-mono font-medium text-[var(--text-primary)] truncate">
                     {data.next_symbol || '--'}
                   </div>
@@ -580,14 +583,14 @@ function UnstuckPanel({ unstuck, focusSymbol }) {
               {data.next_target_price && (
                 <div className="pt-2 border-t border-[var(--border-light)] text-xs">
                   <div className="flex justify-between">
-                    <span className="text-[var(--text-tertiary)]">Target Price</span>
+                    <span className="text-[var(--text-tertiary)]">{t('bot.targetPrice')}</span>
                     <span className="font-mono text-[var(--text-primary)]">
                       {data.next_target_price.toFixed(2)}
                     </span>
                   </div>
                   {data.next_target_distance_ratio && (
                     <div className="flex justify-between mt-1">
-                      <span className="text-[var(--text-tertiary)]">Distance</span>
+                      <span className="text-[var(--text-tertiary)]">{t('bot.distance')}</span>
                       <span className="font-mono text-[var(--text-primary)]">
                         {(data.next_target_distance_ratio * 100).toFixed(2)}%
                       </span>
@@ -604,12 +607,12 @@ function UnstuckPanel({ unstuck, focusSymbol }) {
 }
 
 function RecentEventsPanel({ events }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   
   const formatEventTime = (ts) => {
     if (!ts) return '--'
     const date = new Date(ts)
-    return date.toLocaleTimeString()
+    return date.toLocaleTimeString(i18n.language)
   }
 
   const getEventIcon = (kind) => {
@@ -652,7 +655,7 @@ function RecentEventsPanel({ events }) {
     <div className="surface-elevated p-6 md:p-8 animate-fade-in" style={{ animationDelay: '300ms' }}>
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-2xl font-bold text-[var(--text-primary)]">
-          {t('bot.recentEvents', 'Recent Events')}
+          {t('bot.recentEvents')}
         </h2>
         <span className="px-3 py-1 rounded-full text-sm font-medium bg-[var(--bg-secondary)] text-[var(--text-secondary)]">
           {events.length}
@@ -665,7 +668,7 @@ function RecentEventsPanel({ events }) {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           </div>
-          <p className="text-[var(--text-secondary)] text-sm">No recent events</p>
+          <p className="text-[var(--text-secondary)] text-sm">{t('bot.noRecentEvents')}</p>
         </div>
       ) : (
         <div className="space-y-2">
@@ -686,7 +689,7 @@ function RecentEventsPanel({ events }) {
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 mb-1">
                   <span className="text-sm font-semibold text-[var(--text-primary)]">
-                    {event.kind || 'event'}
+                    {event.kind || t('common.unknown')}
                   </span>
                   {event.symbol && (
                     <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--bg-secondary)] text-[var(--text-secondary)] font-medium">

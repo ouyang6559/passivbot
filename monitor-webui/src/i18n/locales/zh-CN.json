@@ -10,21 +10,29 @@
     "search": "搜索",
     "filter": "筛选",
     "noData": "暂无数据",
+    "unknown": "未知",
+    "status": "状态",
     "yes": "是",
     "no": "否"
   },
   "nav": {
     "dashboard": "仪表盘",
     "bots": "机器人",
-    "settings": "设置"
+    "settings": "设置",
+    "toggleLanguage": "切换语言",
+    "toggleMenu": "切换菜单"
   },
   "status": {
+    "all": "全部",
     "online": "在线",
     "offline": "离线",
     "stale": "数据陈旧",
     "active": "活跃",
     "connecting": "连接中",
-    "disconnected": "已断开"
+    "disconnected": "已断开",
+    "waiting": "等待中",
+    "met": "已满足",
+    "ok": "正常"
   },
   "bot": {
     "overview": "机器人总览",
@@ -42,7 +50,34 @@
     "noBots": "未找到机器人",
     "searchPlaceholder": "搜索机器人...",
     "market": "市场概览",
-    "symbols": "个币种"
+    "symbolCount_other": "{{count}} 个币种",
+    "botCount_other": "{{count}} 个机器人",
+    "loopTime": "循环耗时",
+    "detailUnavailable": "该机器人当前不可用，或监控数据尚未加载。",
+    "noOpenPositions": "暂无持仓",
+    "noActiveOrders": "暂无活动订单",
+    "noRecentEvents": "暂无近期事件",
+    "recentEvents": "近期事件",
+    "trailing": "追踪挂单",
+    "forager": "选币",
+    "unstuck": "解困",
+    "noTrailingOrders": "暂无追踪挂单",
+    "slots": "槽位",
+    "open": "已开启",
+    "next": "下一个",
+    "topRankings": "排名靠前",
+    "enabled": "已启用",
+    "disabled": "已禁用",
+    "orderOpen": "挂单进行中",
+    "allowance": "允许量",
+    "nextSymbol": "下一个币种",
+    "targetPrice": "目标价格",
+    "distance": "距离",
+    "hasPosition": "有持仓"
+  },
+  "dashboard": {
+    "adjustFilters": "请调整搜索或筛选条件后重试",
+    "noBotsHint": "当前没有已连接的机器人。请确认 Passivbot 实例正在运行并已上报监控数据。"
   },
   "position": {
     "symbol": "币种",
@@ -56,6 +91,10 @@
     "walletExposure": "仓位占比",
     "long": "多头",
     "short": "空头"
+  },
+  "order": {
+    "buy": "买入",
+    "sell": "卖出"
   },
   "connection": {
     "wsConnected": "WebSocket 已连接",
@@ -76,7 +115,9 @@
     "justNow": "刚刚",
     "minutesAgo": "{{count}} 分钟前",
     "hoursAgo": "{{count}} 小时前",
-    "daysAgo": "{{count}} 天前"
+    "daysAgo": "{{count}} 天前",
+    "daysHours": "{{days}}天{{hours}}小时",
+    "hoursMinutes": "{{hours}}小时{{minutes}}分钟"
   },
   "pnl": {
     "title": "盈亏统计",
@@ -113,7 +154,10 @@
     "tradable": "可交易",
     "positions": "持仓",
     "emaBands": "EMA 区间",
-    "approvals": "审批状态"
+    "approvals": "审批状态",
+    "activeSymbol": "活跃币种",
+    "ignoredLong": "已忽略多头",
+    "ignoredShort": "已忽略空头"
   },
   "ticks": {
     "title": "价格变动",

@@ -6,6 +6,11 @@ import zhCN from './locales/zh-CN.json'
 const savedLanguage = localStorage.getItem('language')
 const browserLanguage = navigator.language.startsWith('zh') ? 'zh-CN' : 'en'
 
+// 开发环境缺失翻译时报警；生产环境回退英文并静默
+const missingKeyHandler = import.meta.env.DEV
+  ? (lngs, ns, key) => console.warn(`[i18n] missing key: ${key} (${lngs.join(', ')})`)
+  : undefined
+
 i18n
   .use(initReactI18next)
   .init({
@@ -15,6 +20,7 @@ i18n
     },
     lng: savedLanguage || browserLanguage,
     fallbackLng: 'en',
+    missingKeyHandler,
     interpolation: {
       escapeValue: false,
     },

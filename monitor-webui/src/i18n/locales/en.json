@@ -10,21 +10,29 @@
     "search": "Search",
     "filter": "Filter",
     "noData": "No data available",
+    "unknown": "Unknown",
+    "status": "Status",
     "yes": "Yes",
     "no": "No"
   },
   "nav": {
     "dashboard": "Dashboard",
     "bots": "Bots",
-    "settings": "Settings"
+    "settings": "Settings",
+    "toggleLanguage": "Toggle language",
+    "toggleMenu": "Toggle menu"
   },
   "status": {
+    "all": "All",
     "online": "Online",
     "offline": "Offline",
     "stale": "Stale",
     "active": "Active",
     "connecting": "Connecting",
-    "disconnected": "Disconnected"
+    "disconnected": "Disconnected",
+    "waiting": "Waiting",
+    "met": "Met",
+    "ok": "OK"
   },
   "bot": {
     "overview": "Bot Overview",
@@ -42,7 +50,36 @@
     "noBots": "No bots found",
     "searchPlaceholder": "Search bots...",
     "market": "Market Overview",
-    "symbols": "symbols"
+    "symbolCount_one": "{{count}} symbol",
+    "symbolCount_other": "{{count}} symbols",
+    "botCount_one": "{{count}} bot",
+    "botCount_other": "{{count}} bots",
+    "loopTime": "Loop Time",
+    "detailUnavailable": "This bot is not currently available or the data has not been loaded yet.",
+    "noOpenPositions": "No open positions",
+    "noActiveOrders": "No active orders",
+    "noRecentEvents": "No recent events",
+    "recentEvents": "Recent Events",
+    "trailing": "Trailing",
+    "forager": "Forager",
+    "unstuck": "Unstuck",
+    "noTrailingOrders": "No trailing orders",
+    "slots": "Slots",
+    "open": "Open",
+    "next": "Next",
+    "topRankings": "Top Rankings",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "orderOpen": "Order Open",
+    "allowance": "Allowance",
+    "nextSymbol": "Next Symbol",
+    "targetPrice": "Target Price",
+    "distance": "Distance",
+    "hasPosition": "Has position"
+  },
+  "dashboard": {
+    "adjustFilters": "Try adjusting your filters to find what you're looking for",
+    "noBotsHint": "No bots are currently connected. Check your Passivbot instances and ensure they are running."
   },
   "position": {
     "symbol": "Symbol",
@@ -56,6 +93,10 @@
     "walletExposure": "Wallet Exposure",
     "long": "Long",
     "short": "Short"
+  },
+  "order": {
+    "buy": "Buy",
+    "sell": "Sell"
   },
   "connection": {
     "wsConnected": "WebSocket Connected",
@@ -76,7 +117,9 @@
     "justNow": "Just now",
     "minutesAgo": "{{count}} min ago",
     "hoursAgo": "{{count}} hr ago",
-    "daysAgo": "{{count}} days ago"
+    "daysAgo": "{{count}} days ago",
+    "daysHours": "{{days}}d {{hours}}h",
+    "hoursMinutes": "{{hours}}h {{minutes}}m"
   },
   "pnl": {
     "title": "PnL Statistics",
@@ -113,7 +156,10 @@
     "tradable": "Tradable",
     "positions": "Positions",
     "emaBands": "EMA Bands",
-    "approvals": "Approvals"
+    "approvals": "Approvals",
+    "activeSymbol": "Active Symbol",
+    "ignoredLong": "Ignored Long",
+    "ignoredShort": "Ignored Short"
   },
   "ticks": {
     "title": "Price Ticks",

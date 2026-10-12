@@ -63,7 +63,7 @@ export default function Navbar() {
             <button
               onClick={toggleLanguage}
               className="px-3 py-2 rounded-lg text-sm font-medium bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] text-[var(--text-primary)] transition-colors"
-              aria-label="Toggle language"
+              aria-label={t('nav.toggleLanguage')}
             >
               {i18n.language === 'zh-CN' ? 'EN' : '中文'}
             </button>
@@ -72,7 +72,7 @@ export default function Navbar() {
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="md:hidden min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-lg hover:bg-[var(--bg-secondary)] active:bg-[var(--bg-tertiary)] transition-colors"
-              aria-label="Toggle menu"
+              aria-label={t('nav.toggleMenu')}
             >
               <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 {mobileMenuOpen ? (
