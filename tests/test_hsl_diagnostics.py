@@ -397,11 +397,9 @@ def test_dashboard_hsl_summary_handles_missing_and_current_observations():
         Path(__file__).resolve().parents[1]
         / "src/monitor_dashboard_static/dashboard.js"
     ).read_text()
-    function = source[
-        source.index("  function hslSummary(") : source.index(
-            "  function renderBotOverview("
-        )
-    ]
+    start = source.index("  function hslSummary(")
+    end = source.index("\n  function ", source.index("  function hslScopeStatus("))
+    function = source[start:end]
     script = function + """
 const assert = require('node:assert/strict');
 assert.match(hslSummary({}), /^HSL -/);

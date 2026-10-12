@@ -1,0 +1,231 @@
+"""Dashboard 静态前端（原生 JS，relay 直托管）的纯逻辑回归测试。
+
+不引入任何 npm 依赖：直接以 node 加载 src/monitor_dashboard_static/dashboard.js，
+断言其挂到 globalThis.PassivbotMonitor 上的纯函数与 i18n 字典。没有 document 时
+脚本会在导出后立即 return，因此无需 DOM。
+"""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+_SCRIPT = (
+    """
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ROOT = """
+    + json.dumps(str(ROOT))
+    + """;
+
+const jsPath = path.join(ROOT, 'src/monitor_dashboard_static/dashboard.js');
+const htmlPath = path.join(ROOT, 'src/monitor_dashboard_static/index.html');
+
+// dashboard.js 是 IIFE，赋值给 globalThis.PassivbotMonitor；无 document 时导出后 return。
+(0, eval)(fs.readFileSync(jsPath, 'utf8'));
+const P = globalThis.PassivbotMonitor;
+assert.ok(P, 'PassivbotMonitor export missing');
+
+/* ------------------------------- i18n ------------------------------- */
+
+function flatten(obj, prefix) {
+  const out = [];
+  for (const key of Object.keys(obj)) {
+    const value = obj[key];
+    const full = prefix ? prefix + '.' + key : key;
+    if (value && typeof value === 'object') out.push(...flatten(value, full));
+    else out.push(full);
+  }
+  return out;
+}
+
+const html = fs.readFileSync(htmlPath, 'utf8');
+const htmlKeys = [...html.matchAll(/data-i18n(?:-placeholder|-aria-label)?="([^"]+)"/g)].map((m) => m[1]);
+const en = new Set(flatten(P.TRANSLATIONS.en, ''));
+const zh = new Set(flatten(P.TRANSLATIONS['zh-CN'], ''));
+for (const key of htmlKeys) {
+  assert.ok(en.has(key), 'index.html key missing from en: ' + key);
+  assert.ok(zh.has(key), 'index.html key missing from zh-CN: ' + key);
+}
+// en/zh 仅允许英文复数单数形式（_one）存在差异，其余必须一一对应。
+for (const key of en) {
+  if (zh.has(key)) continue;
+  assert.ok(key.endsWith('_one'), 'en-only key must be a plural singular form: ' + key);
+}
+for (const key of zh) assert.ok(en.has(key), 'zh-CN-only key: ' + key);
+
+assert.equal(P.translate('en', 'nav.dashboard'), 'Dashboard');
+assert.notEqual(P.translate('zh-CN', 'nav.dashboard'), 'nav.dashboard');
+assert.equal(P.translate('en', 'does.not.exist'), 'does.not.exist');
+assert.equal(
+  P.translate('en', 'bot.botCount', { count: 1 }),
+  P.lookupKey('en', 'bot.botCount_one').replace('{{count}}', '1')
+);
+assert.equal(
+  P.translate('en', 'bot.botCount', { count: 5 }),
+  P.lookupKey('en', 'bot.botCount_other').replace('{{count}}', '5')
+);
+assert.ok(!P.translate('en', 'bot.botCount', { count: 5 }).includes('{{'));
+
+assert.equal(P.resolveLanguage('zh-CN', 'en-US'), 'zh-CN');
+assert.equal(P.resolveLanguage(undefined, 'zh-Hans'), 'zh-CN');
+assert.equal(P.resolveLanguage(undefined, 'de'), 'en');
+assert.equal(P.resolveLanguage('nope', 'en'), 'en');
+
+/* ----------------------------- 格式化 ----------------------------- */
+
+assert.equal(P.PLACEHOLDER, '--');
+assert.equal(P.isMissing(null), true);
+assert.equal(P.isMissing(undefined), true);
+assert.equal(P.isMissing(NaN), true);
+assert.equal(P.isMissing(0), false);
+assert.equal(P.formatPrice(null), '--');
+assert.equal(P.formatPrice(123), '123.00');
+assert.equal(P.formatPrice(0.5), '0.500000');
+assert.equal(P.formatNumber(1.239, 2), '1.24');
+assert.equal(P.formatRatioPercent(0.1234), '12.34%');
+assert.equal(P.formatRatioPercent(null), '--');
+assert.equal(P.formatAgeMs(500), '500ms');
+assert.equal(P.formatAgeMs(1500), '1.5s');
+assert.equal(P.formatAgeMs(90000), '1.5m');
+assert.equal(P.formatAgeMs(null), '--');
+assert.equal(P.formatSigned(1.5), '+1.50');
+assert.equal(P.formatSigned(-1.5), '-1.50');
+assert.equal(P.formatSigned(0), '0.00');
+assert.equal(P.signedToneClass(1), 'val-pos');
+assert.equal(P.signedToneClass(-1), 'val-neg');
+assert.equal(P.signedToneClass(0), '');
+assert.equal(P.shortSymbol('BTC/USDT:USDT'), 'BTC/USDT');
+assert.equal(P.shortSymbol(''), '--');
+
+/* --------------------------- 状态与筛选 --------------------------- */
+
+assert.equal(P.relayStatusOf('active'), 'active');
+assert.equal(P.relayStatusOf('stale'), 'stale');
+assert.equal(P.relayStatusOf('weird'), 'offline');
+assert.equal(P.relayStatusOf(undefined), 'offline');
+assert.equal(P.isConnectionStale('connected', 1000, 200000, 120000), true);
+assert.equal(P.isConnectionStale('connecting', 1000, 200000, 120000), false);
+assert.equal(P.isConnectionStale('connected', null, 200000, 120000), false);
+
+const bots = [
+  { exchange: 'binance', user: 'a', relay: { status: 'active' }, payload: { positions: { 'BTC/USDT:USDT': {} } } },
+  { exchange: 'bybit', user: 'b', relay: { status: 'stale' }, payload: { market: { 'ETH/USDT:USDT': {} } } },
+  { exchange: 'okx', user: 'c', relay: { status: 'offline' }, payload: {} },
+];
+assert.deepEqual(P.countBotsByStatus(bots), { all: 3, active: 1, stale: 1, offline: 1 });
+assert.equal(P.filterBots(bots, '', 'all').length, 3);
+assert.equal(P.filterBots(bots, '', 'active').length, 1);
+assert.equal(P.filterBots(bots, 'btc', 'all').length, 1);
+assert.equal(P.filterBots(bots, 'bybit', 'all').length, 1);
+assert.ok(P.botMatchesSearch(bots[0], 'BTC'));
+assert.ok(!P.botMatchesSearch(bots[2], 'zzz'));
+assert.ok(P.botMatchesSearch(bots[2], ''));
+
+/* ------------------------- 持仓 / 挂单派生 ------------------------- */
+
+const payload = { positions: { 'BTC/USDT:USDT': { long: { size: 1, wallet_exposure: 0.2 }, short: { size: 0 } } } };
+assert.deepEqual(P.positionCounts(payload), { long: 1, short: 0 });
+assert.equal(P.activePositionRows(payload).length, 1);
+assert.equal(P.activePositionRows(payload)[0].pside, 'long');
+const orderRows = P.openOrderRows({ open_orders: { 'BTC/USDT:USDT': [{ order_side: 'buy', quantity: 0.5, price: 100 }] } });
+assert.equal(orderRows.length, 1);
+assert.equal(orderRows[0].side, 'buy');
+assert.equal(orderRows[0].qty, 0.5);
+
+/* --------------------------- 快照 / 事件合并 --------------------------- */
+
+const snap = (seq, ts, exchange, user) => ({ type: 'snapshot', seq, ts, exchange, user, payload: {} });
+assert.equal(P.isNewerSnapshot(null, snap(1, 10, 'x', 'y')), true);
+assert.equal(P.isNewerSnapshot(snap(2, 10, 'x', 'y'), snap(1, 10, 'x', 'y')), false);
+assert.equal(P.isNewerSnapshot(snap(1, 10, 'x', 'y'), snap(1, 20, 'x', 'y')), true);
+assert.equal(P.isNewerSnapshot(snap(1, 20, 'x', 'y'), snap(1, 10, 'x', 'y')), false);
+
+let map = P.mergeSnapshots(new Map(), snap(5, 100, 'binance', 'a'), 1000);
+assert.equal(map.size, 1);
+assert.equal(map.get('binance/a').seq, 5);
+map = P.mergeSnapshots(map, snap(4, 50, 'binance', 'a'), 1000);
+assert.equal(map.get('binance/a').seq, 5, 'stale snapshot must not overwrite newer state');
+map = P.mergeSnapshots(map, snap(6, 200, 'bybit', 'b'), 1000);
+assert.equal(map.size, 2);
+map = P.mergeSnapshots(map, { type: 'snapshot_bundle', ts: 300, bots: [snap(7, 300, 'bybit', 'b')] }, 1000);
+assert.equal(map.size, 1, 'bundle must prune bots missing from it');
+assert.ok(map.has('bybit/b'));
+
+const key = 'binance/a';
+let events = new Map();
+events.set(key, P.emptyBotEntry(1000));
+const ev = (seq, ts, kind) => ({ type: 'event', seq, ts, kind, exchange: 'binance', user: 'a', symbol: 'BTC/USDT:USDT' });
+events = P.mergeEvent(events, ev(1, 10, 'order.executed'));
+assert.equal(events.get(key).recentEvents.length, 1);
+events = P.mergeEvent(events, ev(1, 10, 'order.executed'));
+assert.equal(events.get(key).recentEvents.length, 1, 'duplicate event must be dropped');
+events = P.mergeEvent(events, ev(1, 20, 'position.changed'));
+assert.equal(events.get(key).recentEvents.length, 1, 'seq regression must be dropped');
+events = P.mergeEvent(events, ev(2, 30, 'position.changed'));
+assert.equal(events.get(key).recentEvents.length, 2);
+assert.equal(events.get(key).seq, 2);
+const unknown = events;
+assert.equal(P.mergeEvent(events, { type: 'event', seq: 3, ts: 40, kind: 'x', exchange: 'nope', user: 'z' }), unknown);
+
+assert.equal(P.eventKeyOf({ ts: 1, kind: 'k', seq: 2, stream: 's', symbol: 'X' }), '1|k|2|s|X');
+assert.equal(P.eventKeyOf({ ts: 1, kind: 'k' }), '1|k|||');
+assert.equal(P.botKeyOf({ exchange: 'binance', user: 'a' }), 'binance/a');
+
+/* ------------------------------- 路由 ------------------------------- */
+
+const route = P.routeFromSearch('?bot=binance%2Fa&symbol=BTC%2FUSDT%3AUSDT&q=btc&status=stale');
+assert.equal(route.view, 'detail');
+assert.equal(route.botKey, 'binance/a');
+assert.equal(route.symbol, 'BTC/USDT:USDT');
+assert.equal(route.searchTerm, 'btc');
+assert.equal(route.statusFilter, 'stale');
+assert.equal(P.routeFromSearch('').view, 'overview');
+assert.equal(P.routeFromSearch('').statusFilter, 'all');
+assert.equal(P.routeFromSearch('?status=bogus').statusFilter, 'all');
+assert.equal(P.routeFromSearch('?view=settings&bot=binance%2Fa').view, 'settings');
+assert.equal(P.routeQuery({ view: 'overview', botKey: '', symbol: '', searchTerm: '', statusFilter: 'all' }), '');
+assert.equal(P.routeQuery({ view: 'settings' }), 'view=settings');
+const roundTrip = P.routeFromSearch(
+  '?' + P.routeQuery({ view: 'detail', botKey: 'binance/a', symbol: 'BTC/USDT:USDT', searchTerm: 'btc', statusFilter: 'stale' })
+);
+assert.deepEqual(roundTrip, route);
+
+/* --------------------------- 事件摘要 / HSL --------------------------- */
+
+assert.match(P.hslSummary({}), /^HSL -/);
+assert.equal(P.hslScopeStatus({ action: null, tier: 'inactive', availability: 'available' }), 'inactive');
+assert.equal(P.hslScopeStatus({ action: null, tier: null, availability: 'unavailable' }), 'unavailable');
+const summary = P.summarizeEvent({
+  kind: 'hsl.status',
+  payload: {
+    observation_status: 'current',
+    scope_count: 2,
+    omitted_scopes: 1,
+    scopes: [{ symbol: 'BTC/USDT:USDT', pside: 'long', action: 'normal', raw: 0.1, ema: 0.03 }],
+  },
+});
+assert.match(summary, /BTC\\/USDT:USDT\\/long normal raw 0.1 ema 0.03/);
+assert.match(summary, /omitted 1/);
+
+console.log('dashboard_static_ok');
+"""
+)
+
+
+def _run_node(script: str) -> subprocess.CompletedProcess:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for the dashboard static checks")
+    return subprocess.run([node, "-e", script], check=False, capture_output=True, text=True)
+
+
+def test_dashboard_static_pure_helpers_in_node():
+    result = _run_node(_SCRIPT)
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert "dashboard_static_ok" in result.stdout

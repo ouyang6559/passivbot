@@ -1,21 +1,23 @@
 # Monitor Web UI 接口契约
 
-本文记录 `monitor-webui` 所依赖的官方 Monitor Relay 只读接口子集、消息语义与前端合并规则。
-上游完整契约见 [monitor.md](./monitor.md)；relay 实现见 `src/monitor_relay.py`，PnL 计算见
-`src/monitor_pnl_stats.py`。
+本文记录原生监控前端（`src/monitor_dashboard_static/`，由 relay 直接托管）所依赖的官方 Monitor Relay 只读接口子集、
+消息语义与前端合并规则。上游完整契约见 [monitor.md](./monitor.md)；relay 实现见 `src/monitor_relay.py`，
+PnL 计算见 `src/monitor_pnl_stats.py`。
 
 - 审查基线：本分支 `feature/usdc-quote-support` 的 `f25fd1c6f`
-- 数据流：`Passivbot Monitor Publisher → Monitor Relay（HTTP/WS）→ monitor-webui`
+- 数据流：`Passivbot Monitor Publisher → Monitor Relay（HTTP/WS）→ monitor_dashboard_static`
 - 前端不新增、不修改任何交易侧接口；relay 侧无改动
 
 ## 1. 端点依赖
 
 | 端点 | 使用位置 | 参数 | 失败时的前端行为 |
 | --- | --- | --- | --- |
-| `GET /snapshot` | `MonitorContext`：首帧、重连成功、`resync_required` 后重同步 | 无（聚合全部可见 bot） | 保留上一份状态，仅记录告警；WS 继续工作 |
-| `GET /ws` | `MonitorWebSocketClient`：实时数据面 | 无（聚合订阅） | 指数退避 + 抖动自动重连，界面显示连接状态 |
-| `GET /pnl_stats` | `PnLPanel`（bot 详情页） | `exchange`、`user` | 面板显示"盈亏数据不可用"，不显示零值 |
-| `GET /health` | 尚未接入任何视图（客户端方法已具备） | — | — |
+| `GET /dashboard` | relay 托管的前端页面 | 无（视图由查询参数决定） | — |
+| `GET /dashboard/assets/{name}` | 托管 `dashboard.css`、`dashboard.js` | — | 资源缺失即页面无法渲染 |
+| `GET /snapshot` | 首帧、重连成功、`resync_required` 及 3 s 轮询重同步 | 无（聚合全部可见 bot） | 保留上一份状态并展示加载失败提示与重试入口 |
+| `GET /ws` | 实时数据面 | 无（聚合订阅） | 指数退避 + 抖动自动重连，界面显示连接状态 |
+| `GET /pnl_stats` | bot 详情页 PnL 面板 | `exchange`、`user` | 面板显示"盈亏数据不可用"，不显示零值 |
+| `GET /health` | 尚未接入任何视图 | — | — |
 
 约定：
 
@@ -47,7 +49,7 @@
 
 ## 3. 前端合并与去重规则
 
-实现见 `monitor-webui/src/context/monitorState.js`，并有对应单测：
+实现见 `src/monitor_dashboard_static/dashboard.js`（纯函数导出到 `globalThis.PassivbotMonitor`），并有对应单测：
 
 - **快照守卫**：仅当 `seq` 更大，或 `seq` 相同而 `ts` 不更旧时才接受新快照，避免 HTTP 旧快照覆盖更新的 WS 数据。
 - **bundle 合并**：bundle 未包含的 bot，若其 `ts` 晚于 bundle `ts` 则保留（WS 更新过），否则视为已下线剔除。

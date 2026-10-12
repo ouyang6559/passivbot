@@ -2,41 +2,43 @@
 
 ## 审查基线与范围
 
-- 审查目标：本仓库 `feature/usdc-quote-support` 上的 Monitor Relay 与 `monitor-webui/`。
+- 审查目标：本仓库 `feature/usdc-quote-support` 上的 Monitor Relay 与其直接托管的原生前端 `src/monitor_dashboard_static/`。
 - Relay 契约基线：`f25fd1c6f`（见 `monitor-api-contract.md`）。
+- 前端形态：纯静态 HTML/CSS/JS（`index.html` + `dashboard.css` + `dashboard.js`），**无构建步骤、无 npm、无 nginx**；
+  由 relay 的 `/dashboard` 与 `/dashboard/assets/{name}` 直接托管。
 - 本文只记录仓库源码和契约可验证的行为；没有连接交易所、启动机器人或使用账户数据。
-- UI 结构审查覆盖 React 路由、总览/详情/设置页面、状态管理、HTTP/WS 客户端和翻译资源。
+- UI 结构审查覆盖查询参数路由、总览/详情/设置视图、状态合并、HTTP/WS 客户端与内嵌双语词典。
 
 ## 源码与数据契约审计
 
 | 区域 | 当前实现 | 审计结论 |
 | --- | --- | --- |
-| 页面入口 | Vite SPA；`/`、`/dashboard`、`/bot/:botKey`、`/settings` | 可作为独立静态前端部署；服务端需将 SPA 路径回退到 `index.html`。 |
-| 快照 | 初次加载和重连调用 `GET /snapshot`；兼容 bundle 与单 bot 信封 | reducer 按每 bot 的 `seq`/`ts` 防止旧快照覆盖实时状态。 |
-| WebSocket | 聚合连接 `/ws`；识别 `snapshot`、`snapshot_bundle`、`history`、`event`、`resync_required` | Relay 先发快照和历史，再推实时事件；客户端重连与队列溢出后重新拉快照。 |
+| 页面入口 | 原生静态页面，relay 单路径托管 `/dashboard`；视图切换用查询参数（History API + `popstate`） | 无需服务端 SPA 回退；`view=settings`、`bot=exchange/user`、`symbol=`、`q=`、`status=` 决定视图，刷新与浏览器返回均可用。 |
+| 快照 | 初次加载、重连成功、`resync_required` 以及 3 s 轮询调用 `GET /snapshot`；兼容 bundle 与单 bot 信封 | 合并按每 bot 的 `seq`/`ts` 防止旧快照覆盖实时状态；轮询仅作 WS 之外的兜底，受同一守卫约束。 |
+| WebSocket | 聚合连接 `/ws`；识别 `snapshot`、`snapshot_bundle`、`history`、`event`、`resync_required` | Relay 先发快照和历史，再推实时事件；客户端指数退避重连，重连成功与队列溢出后重新拉快照。 |
 | 身份 | `exchange/user` 组合键 | 与 Relay 聚合消息契约一致，避免仅用用户名造成冲突。 |
 | 历史事件 | 按 `ts/kind/seq/stream/symbol` 去重，每 bot 保留最多 60 条 | 有界；history 没有 `seq`，同毫秒相同分类字段可能合并，契约已记录此限制。 |
 | PnL | bot 详情按 `exchange`/`user` 请求 `/pnl_stats` | `available: false` 显示不可用原因，不把不可用统计显示为零。 |
-| 健康检查 | HTTP 客户端有 `fetchHealth()`，页面未调用 | 当前页面用 WS 状态与最后消息时间呈现连接情况；未单独展示 Relay 的 uptime/subscriber 数。无需为页面基本连接提示增加轮询。 |
-| 国际化 | `en`、`zh-CN` 两份资源；保存语言优先于浏览器语言 | 资源完整性有单测；应用组件文案应继续使用翻译 key。 |
+| 健康检查 | relay 提供 `/health`，页面未单独调用 | 页面用 WS 状态与最后消息时间（含 120 s 陈旧提示）呈现连接情况；无需为基本连接提示增加轮询。 |
+| 国际化 | 词典内嵌于 `dashboard.js`（`en`、`zh-CN`）；保存语言优先于浏览器语言 | 保存键为 `localStorage['passivbot-monitor-language']`；HTML 与脚本引用的 key 有单测校验完整性。 |
 | 安全边界 | Relay 检查 Host/浏览器 Origin，但不提供身份认证 | 手机远程访问必须经 VPN 或受认证的 HTTPS 代理；Relay 端口不能直接公开。详见 `monitor-deployment-security.md`。 |
 
 ## 可复用与待改进项
 
-- 复用 Relay 的只读 `/snapshot`、`/ws`、`/pnl_stats`，不更改交易引擎或 Relay 消息协议。
-- 复用 `monitorState.js` 的快照合并、事件去重和有界历史逻辑。
+- 复用 Relay 的只读 `/dashboard`、`/snapshot`、`/ws`、`/pnl_stats`，不更改交易引擎或 Relay 消息协议。
+- 复用 `dashboard.js` 的快照合并、事件去重和有界历史逻辑（纯函数导出到 `globalThis.PassivbotMonitor` 供测试）。
 - 保留共享路由和数据模型；在窄屏以卡片/单列呈现，在宽屏使用网格与表格。
-- 快照 HTTP 失败时现有 provider 只写控制台，页面可能把服务不可达误认为空机器人列表。需显式呈现加载失败并允许重试。
+- 快照 HTTP 失败时显式呈现加载失败（`#overview-error`）并允许重试，不把服务不可达误认为空机器人列表。
 - 持仓/订单宽表只允许局部滚动；检查时需确保页面本身不产生横向溢出。
 - PRD 的 iOS Safari 与 Android Chrome 实机验收尚未由源码审查证明，必须在目标部署环境补做。
 
 ## 页面信息架构与线框
 
-### 手机总览（320–767 px）
+### 手机总览（≤700 px）
 
 ```text
 ┌──────────────────────────┐
-│ Passivbot       中文/EN  ☰│  顶部导航
+│ Passivbot       中文/EN  │  顶部导航
 ├──────────────────────────┤
 │ ● Relay/WS 状态  最近更新 │  可见的连接状态
 │ [搜索交易所、用户或币种]  │
@@ -46,7 +48,7 @@
 │ 活跃 · 最近更新 12 秒前   │
 │ 权益 …    持仓 …          │  可触摸卡片进入详情
 ├──────────────────────────┤
-│ Exchange · user-b         │
+│ Exchange · user-b          │
 │ 陈旧 · …                  │
 │ …                         │
 └──────────────────────────┘
@@ -56,7 +58,7 @@
 
 ```text
 ┌──────────────────────────┐
-│ ← 总览          中文/EN  ☰│
+│ ← 总览          中文/EN  │
 ├──────────────────────────┤
 │ Binance / user-a  活跃   │
 │ 权益 …  余额 … 运行 …    │  两列摘要
@@ -88,14 +90,14 @@
 
 ## 交互与响应式规则
 
-- 选择机器人：总览卡片导航到 `/bot/<exchange%2Fuser>`；浏览器返回回到总览。详情中的返回入口回到总览。
-- 语言切换：顶部入口与设置页共用 i18next；当前页面不刷新，选择保存在浏览器 `localStorage`。
-- 连接恢复：断连显示文字状态与重试入口；自动重连采用有上限的指数退避和抖动；成功后重拉快照。
+- 选择机器人：总览卡片写入 `?bot=<exchange%2Fuser>` 进入详情；浏览器返回（`popstate`）回到总览，并保留搜索与状态筛选。
+- 语言切换：顶部入口与设置页共用同一词典；当前页面不刷新，选择保存在 `localStorage`。
+- 连接恢复：断连显示文字状态与重试入口；自动重连采用有上限的指数退避（1 s → 30 s）和抖动；成功后重拉快照。
 - 空数据：无机器人与筛选后无结果需要不同提示；持仓/订单空列表显示各自空状态。
-- 加载错误：网络错误应与“成功加载但没有机器人”区分，并提供手动重试。
-- 断点：`<768px` 单列，`768–1023px` 两列，`≥1024px` 多列；页面横向溢出禁止，必要的表格滚动限制在数据区内部。
-- 可触摸控件目标至少 44×44 CSS px；状态同时使用文字和颜色/图形。
-- 设备模拟/实机结果：当前执行环境拒绝开发服务器绑定本地端口，未完成浏览器视口或 iOS/Android 实测；不得据此勾选设备验收项。
+- 加载错误：网络错误与"成功加载但没有机器人"区分，并提供手动重试。
+- 断点：`≤700px` 表格折叠为卡片列表（`td::before` 使用 `data-label`），`>700px` 使用表格；页面横向溢出禁止，必要的表格滚动限制在数据区内部。
+- 可触摸控件目标足够大；状态同时使用文字和颜色/图形。
+- 设备模拟/实机结果：未完成浏览器视口或 iOS/Android 实测；不得据此勾选设备验收项。
 
 ## 交付状态
 

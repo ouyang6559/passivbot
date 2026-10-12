@@ -2,136 +2,118 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Passivbot Monitor Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>Passivbot Monitor</title>
   <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
 </head>
 <body>
-  <div class="page-shell">
-    <header class="hero">
-      <div class="hero-copy">
-        <p class="eyebrow">Passivbot Monitor Dashboard</p>
-        <h1 id="hero-title">Connecting...</h1>
-        <p id="hero-subtitle" class="hero-subtitle">Waiting for relay snapshot.</p>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <button type="button" class="brand" data-action="nav-overview">
+        <span class="brand-mark" aria-hidden="true">PB</span>
+        <span class="brand-text">
+          <strong>Passivbot</strong>
+          <small>Monitor</small>
+        </span>
+      </button>
+      <nav class="topnav" data-i18n-aria-label="nav.primary">
+        <button type="button" class="nav-link" data-action="nav-overview" data-i18n="nav.dashboard">Dashboard</button>
+        <button type="button" class="nav-link" data-action="nav-settings" data-i18n="nav.settings">Settings</button>
+      </nav>
+      <div class="topbar-actions">
+        <button type="button" id="language-toggle" class="ghost-button" data-i18n-aria-label="nav.toggleLanguage">EN</button>
       </div>
-      <div class="hero-actions">
-        <label class="control">
-          <span>Focus Symbol</span>
-          <select id="focus-symbol">
-            <option value="">Auto</option>
-          </select>
-        </label>
-        <button id="refresh-button" type="button">Refresh Snapshot</button>
-      </div>
-    </header>
+    </div>
+  </header>
 
-    <section class="status-strip">
-      <div class="status-chip" id="ws-status">WS: connecting</div>
-      <div class="status-chip" id="snapshot-status">Snapshot: waiting</div>
-      <div class="status-chip" id="focus-status">Focus: auto</div>
-      <div class="status-chip" id="relay-status">Relay: -</div>
+  <div class="connection-bar" id="connection-bar" data-state="connecting">
+    <div class="wrap connection-inner">
+      <span class="conn-dot" aria-hidden="true"></span>
+      <span class="conn-text" id="connection-text">Connecting</span>
+      <button type="button" id="connection-retry" class="ghost-button is-compact" hidden data-i18n="common.retry">Retry</button>
+      <span class="conn-update" id="connection-update"></span>
+    </div>
+  </div>
+
+  <main class="wrap page">
+    <!-- ============================ Overview ============================ -->
+    <section class="view" id="view-overview">
+      <section class="hero">
+        <p class="eyebrow" data-i18n="bot.overview">Bot Overview</p>
+        <h1 id="overview-title" data-i18n="common.loading">Loading...</h1>
+        <p class="hero-subtitle" id="overview-summary"></p>
+      </section>
+
+      <section class="panel panel-controls">
+        <label class="search-field">
+          <span class="visually-hidden" data-i18n="common.search">Search</span>
+          <input id="bot-search" type="search" autocomplete="off" spellcheck="false"
+                 data-i18n-placeholder="bot.searchPlaceholder" placeholder="Search bots...">
+        </label>
+        <div class="filter-pills" id="status-filters"></div>
+      </section>
+
+      <section class="panel panel-alert" id="overview-error" role="alert" hidden>
+        <h2 data-i18n="connection.snapshotFailed">Monitor data could not be loaded</h2>
+        <p data-i18n="connection.snapshotFailedHint"></p>
+        <button type="button" class="primary-button" data-action="retry-snapshot" data-i18n="common.retry">Retry</button>
+      </section>
+
+      <section class="bot-grid" id="bot-grid"></section>
+
+      <section class="panel empty-state" id="overview-empty" hidden>
+        <h2 id="overview-empty-title" data-i18n="bot.noBots">No bots found</h2>
+        <p id="overview-empty-hint"></p>
+      </section>
     </section>
 
-    <main class="dashboard-grid">
-      <section class="panel panel-bots">
-        <div class="panel-head">
-          <h2>Bot Overview</h2>
-          <span id="bots-meta" class="panel-tag">0 bots</span>
-        </div>
-        <div id="bot-overview" class="overview-grid"></div>
+    <!-- ============================ Detail ============================ -->
+    <section class="view" id="view-detail" hidden>
+      <button type="button" class="back-link" data-action="nav-overview">
+        <span aria-hidden="true">&#8592;</span>
+        <span data-i18n="nav.dashboard">Dashboard</span>
+      </button>
+
+      <section class="panel empty-state" id="detail-missing" hidden>
+        <h2 data-i18n="common.noData">No data available</h2>
+        <p data-i18n="bot.detailUnavailable"></p>
+        <button type="button" class="primary-button" data-action="nav-overview" data-i18n="nav.dashboard">Dashboard</button>
       </section>
 
-      <section class="panel panel-summary">
-        <div class="panel-head">
-          <h2>Focused Bot</h2>
-          <span id="summary-meta" class="panel-tag">-</span>
+      <div class="detail-body" id="detail-body">
+      <section class="panel panel-bothead">
+        <div class="bothead-identity">
+          <p class="eyebrow" id="detail-exchange"></p>
+          <div class="bothead-title">
+            <h1 id="detail-user"></h1>
+            <span class="pill" id="detail-status"></span>
+          </div>
+          <p class="hero-subtitle" id="detail-subtitle"></p>
         </div>
-        <div class="stats-grid" id="summary-cards"></div>
+        <label class="control" id="detail-switch-wrap" hidden>
+          <span data-i18n="bot.switchInstance">Switch bot</span>
+          <select id="detail-switch"></select>
+        </label>
       </section>
 
-      <section class="panel panel-pnl">
+      <section class="metric-grid" id="detail-metrics"></section>
+
+      <section class="panel" id="panel-positions">
         <div class="panel-head">
-          <h2>PnL Statistics</h2>
-          <span id="pnl-meta" class="panel-tag">-</span>
+          <h2 data-i18n="bot.positions">Positions</h2>
+          <span class="panel-tag" id="positions-count">0</span>
         </div>
-        <div class="pnl-toolbar">
-          <div class="pnl-periods" id="pnl-periods">
-            <button type="button" data-period="daily" class="is-active">Daily</button>
-            <button type="button" data-period="weekly">Weekly</button>
-            <button type="button" data-period="monthly">Monthly</button>
-            <button type="button" data-period="trailing_60d">60D</button>
-            <button type="button" data-period="trailing_90d">90D</button>
-            <button type="button" data-period="trailing_180d">180D</button>
-            <button type="button" data-period="trailing_365d">Year</button>
-          </div>
-          <span id="pnl-baseline" class="panel-tag">baseline -</span>
-        </div>
-        <div class="stats-grid" id="pnl-summary-cards"></div>
-        <div class="pnl-columns">
-          <div class="pnl-curve" id="pnl-curve"></div>
-          <div class="table-wrap pnl-table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Period</th>
-                  <th>Gross</th>
-                  <th>Fees</th>
-                  <th>Net</th>
-                  <th>Net %</th>
-                  <th>Cum</th>
-                  <th>Return</th>
-                  <th>Trades</th>
-                </tr>
-              </thead>
-              <tbody id="pnl-period-body"></tbody>
-            </table>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table>
+        <div class="table-scroll">
+          <table class="responsive-table">
             <thead>
               <tr>
-                <th>Symbol</th>
-                <th>Net</th>
-                <th>Net %</th>
-                <th>Gross</th>
-                <th>Fees</th>
-                <th>Fee %</th>
-                <th>Trades</th>
-                <th>W / L</th>
-                <th>Win rate</th>
-              </tr>
-            </thead>
-            <tbody id="pnl-symbols-body"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="panel panel-focus">
-        <div class="panel-head">
-          <h2>Focus</h2>
-          <span id="focus-label" class="panel-tag">auto</span>
-        </div>
-        <div id="focus-details" class="detail-list"></div>
-      </section>
-
-      <section class="panel panel-positions">
-        <div class="panel-head">
-          <h2>Positions</h2>
-          <span id="positions-meta" class="panel-tag">-</span>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Symbol</th>
-                <th>Side</th>
-                <th>Size @ Price</th>
-                <th>WE</th>
-                <th>WEL / WELe</th>
-                <th>PA Dist</th>
-                <th>uPnL</th>
-                <th>Orders</th>
+                <th data-i18n="position.symbol">Symbol</th>
+                <th data-i18n="position.side">Side</th>
+                <th class="num" data-i18n="position.size">Size</th>
+                <th class="num" data-i18n="position.price">Price</th>
+                <th class="num" data-i18n="position.unrealizedPnl">Unrealized PnL</th>
+                <th class="num" data-i18n="position.walletExposure">Wallet Exposure</th>
               </tr>
             </thead>
             <tbody id="positions-body"></tbody>
@@ -139,53 +121,195 @@
         </div>
       </section>
 
-      <section class="panel panel-trailing">
+      <section class="panel" id="panel-orders">
         <div class="panel-head">
-          <h2>Trailing</h2>
-          <span class="panel-tag">next entry / close</span>
+          <h2 data-i18n="bot.orders">Orders</h2>
+          <span class="panel-tag" id="orders-count">0</span>
         </div>
-        <div id="trailing-list" class="stack-list"></div>
+        <div class="table-scroll">
+          <table class="responsive-table">
+            <thead>
+              <tr>
+                <th data-i18n="position.symbol">Symbol</th>
+                <th data-i18n="position.side">Side</th>
+                <th class="num" data-i18n="position.size">Size</th>
+                <th class="num" data-i18n="position.price">Price</th>
+              </tr>
+            </thead>
+            <tbody id="orders-body"></tbody>
+          </table>
+        </div>
       </section>
 
-      <section class="panel panel-forager">
+      <section class="panel panel-pnl">
         <div class="panel-head">
-          <h2>Forager</h2>
+          <h2 data-i18n="pnl.title">PnL Statistics</h2>
+          <span class="panel-tag" id="pnl-meta">--</span>
         </div>
-        <div id="forager-details" class="detail-list"></div>
+        <div class="pnl-toolbar">
+          <div class="pnl-periods" id="pnl-periods" role="group"></div>
+          <span class="panel-tag" id="pnl-baseline">--</span>
+        </div>
+        <div class="stat-grid" id="pnl-summary-cards"></div>
+        <div class="pnl-columns">
+          <div class="pnl-curve" id="pnl-curve"></div>
+          <div class="table-scroll pnl-table-scroll">
+            <table class="responsive-table">
+              <thead>
+                <tr>
+                  <th data-i18n="pnl.period">Period</th>
+                  <th class="num" data-i18n="pnl.grossPnl">Gross PnL</th>
+                  <th class="num" data-i18n="pnl.fees">Fees</th>
+                  <th class="num" data-i18n="pnl.netPnl">Net PnL</th>
+                  <th class="num" data-i18n="pnl.netShare">Net %</th>
+                  <th class="num" data-i18n="pnl.cumulative">Cumulative</th>
+                  <th class="num" data-i18n="pnl.returnRate">Return</th>
+                  <th class="num" data-i18n="pnl.trades">Trades</th>
+                </tr>
+              </thead>
+              <tbody id="pnl-period-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="table-scroll pnl-table-scroll">
+          <table class="responsive-table">
+            <thead>
+              <tr>
+                <th data-i18n="position.symbol">Symbol</th>
+                <th class="num" data-i18n="pnl.netPnl">Net PnL</th>
+                <th class="num" data-i18n="pnl.netShare">Net %</th>
+                <th class="num" data-i18n="pnl.grossPnl">Gross PnL</th>
+                <th class="num" data-i18n="pnl.fees">Fees</th>
+                <th class="num" data-i18n="pnl.feeShare">Fee %</th>
+                <th class="num" data-i18n="pnl.trades">Trades</th>
+                <th class="num" data-i18n="pnl.winLoss">W / L</th>
+                <th class="num" data-i18n="pnl.winRate">Win Rate</th>
+              </tr>
+            </thead>
+            <tbody id="pnl-symbols-body"></tbody>
+          </table>
+        </div>
       </section>
 
-      <section class="panel panel-unstuck">
-        <div class="panel-head">
-          <h2>Unstuck</h2>
-        </div>
-        <div id="unstuck-details" class="detail-list"></div>
+      <section class="panel panel-focus-select">
+        <label class="control">
+          <span data-i18n="focus.title">Focus Symbol</span>
+          <select id="focus-select">
+            <option value="" data-i18n="focus.auto">Auto</option>
+          </select>
+        </label>
+        <button type="button" class="ghost-button" id="focus-clear" hidden data-i18n="focus.clear">Clear Focus</button>
       </section>
 
-      <section class="panel panel-events">
-        <div class="panel-head">
-          <h2>Recent Events</h2>
-        </div>
-        <div id="events-list" class="stack-list"></div>
-      </section>
+      <div class="panel-grid">
+        <section class="panel">
+          <div class="panel-head">
+            <h2 data-i18n="focus.panel">Focus</h2>
+            <span class="panel-tag" id="focus-label">--</span>
+          </div>
+          <div class="detail-list" id="focus-details"></div>
+        </section>
 
-      <section class="panel panel-ticks">
-        <div class="panel-head">
-          <h2>Price Ticks</h2>
-        </div>
-        <div id="ticks-list" class="stack-list"></div>
-      </section>
+        <section class="panel">
+          <div class="panel-head">
+            <h2 data-i18n="bot.market">Market Overview</h2>
+            <span class="panel-tag" id="market-count">0</span>
+          </div>
+          <div class="table-scroll">
+            <table class="responsive-table">
+              <thead>
+                <tr>
+                  <th data-i18n="position.symbol">Symbol</th>
+                  <th class="num" data-i18n="market.price">Price</th>
+                  <th class="num" data-i18n="market.age">Age</th>
+                  <th data-i18n="market.tradable">Tradable</th>
+                  <th data-i18n="focus.approvals">Approvals</th>
+                  <th data-i18n="market.emaBands">EMA Bands</th>
+                </tr>
+              </thead>
+              <tbody id="market-body"></tbody>
+            </table>
+          </div>
+        </section>
 
-      <section class="panel panel-orders">
+        <section class="panel">
+          <div class="panel-head">
+            <h2 data-i18n="ticks.title">Price Ticks</h2>
+            <span class="panel-tag" id="ticks-count">0</span>
+          </div>
+          <div class="table-scroll">
+            <table class="responsive-table">
+              <thead>
+                <tr>
+                  <th data-i18n="position.symbol">Symbol</th>
+                  <th class="num" data-i18n="ticks.price">Price</th>
+                  <th class="num" data-i18n="ticks.age">Age</th>
+                </tr>
+              </thead>
+              <tbody id="ticks-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <div class="panel-grid">
+        <section class="panel">
+          <div class="panel-head">
+            <h2 data-i18n="bot.trailing">Trailing</h2>
+            <span class="panel-tag" id="trailing-count">0</span>
+          </div>
+          <div class="stack-list" id="trailing-list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2 data-i18n="bot.forager">Forager</h2>
+          </div>
+          <div class="detail-list" id="forager-details"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2 data-i18n="bot.unstuck">Unstuck</h2>
+          </div>
+          <div class="detail-list" id="unstuck-details"></div>
+        </section>
+      </div>
+
+      <section class="panel">
         <div class="panel-head">
-          <h2>Recent Orders</h2>
+          <h2 data-i18n="bot.recentEvents">Recent Events</h2>
+          <span class="panel-tag" id="events-count">0</span>
         </div>
-        <div id="orders-list" class="stack-list"></div>
+        <div class="stack-list" id="events-list"></div>
       </section>
-    </main>
-  </div>
+      </div>
+    </section>
+
+    <!-- ============================ Settings ============================ -->
+    <section class="view" id="view-settings" hidden>
+      <section class="hero">
+        <p class="eyebrow" data-i18n="nav.settings">Settings</p>
+        <h1 data-i18n="settings.preferences">Preferences</h1>
+      </section>
+      <section class="panel panel-settings">
+        <label class="control">
+          <span data-i18n="settings.language">Language</span>
+          <select id="language-select">
+            <option value="en">English</option>
+            <option value="zh-CN">简体中文</option>
+          </select>
+        </label>
+        <p class="muted-line">
+          <span>Passivbot Monitor</span>
+          <span class="mono" id="settings-origin">--</span>
+        </p>
+      </section>
+    </section>
+  </main>
 
   <template id="empty-state-template">
-    <div class="empty-state">No data yet.</div>
+    <div class="empty-state"></div>
   </template>
 
   <script src="/dashboard/assets/dashboard.js" defer></script>
