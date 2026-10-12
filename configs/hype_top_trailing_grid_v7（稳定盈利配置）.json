@@ -1,0 +1,314 @@
+{
+    "backtest": { // 回测模块配置
+        "balance_sample_divider": 60, // 余额采样间隔除数，用于在回测中模拟现实的不连续更新
+        "base_dir": "backtests", // 回测结果输出目录
+        "btc_collateral_cap": 0.7, // 比特币作为保证金时的最大使用比例（70%）
+        "btc_collateral_ltv_cap": null, // BTC抵押品的贷款价值比上限，null表示无限制
+        "coin_sources": {}, // 币种数据源，为空则使用默认交易所
+        "combine_ohlcvs": true, // 合并K线数据以提高回测速度
+        "compress_cache": true, // 压缩缓存数据以节省磁盘空间
+        "end_date": "now", // 回测结束日期，“now”表示运行至最新数据
+        "exchanges": ["binance","bybit"], // 用于获取历史数据的交易所列表
+        "filter_by_min_effective_cost": false, // 是否根据最小有效交易成本过滤币种
+        "gap_tolerance_ohlcvs_minutes": 120, // 允许的K线数据最大间断时间（分钟）
+        "maker_fee_override": "0.000375", // 覆盖默认的Maker手续费率（0.0375%）
+        "max_warmup_minutes": 0, // 策略“预热”所需的最大分钟数，0表示不预热
+        "start_date": "2021-01-01", // 回测开始日期
+        "starting_balance": 100000, // 初始本金（USDT）
+        "suite": { // 回测组合（套件）配置，用于同时测试多种参数场景
+            "aggregate": {"default":"mean"}, // 聚合多个场景结果的方法，默认为取平均值
+            "base_label": "base", // 基准场景的标签
+            "enabled": true, // 启用回测组合功能
+            "include_base_scenario": true, // 在结果中包含基准场景
+            "scenarios": [ // 定义不同的参数覆盖场景
+                {
+                    "label": "pure_trailing", // 场景1标签：纯追踪模式
+                    "overrides": { // 覆盖原配置的参数
+                        "bot.long.close_trailing_grid_ratio": 1, // 多头平仓完全使用追踪策略
+                        "bot.long.entry_trailing_grid_ratio": 1, // 多头开仓完全使用追踪策略
+                        "bot.short.close_trailing_grid_ratio": 1, // 空头平仓完全使用追踪策略
+                        "bot.short.entry_trailing_grid_ratio": 1 // 空头开仓完全使用追踪策略
+                    }
+                },
+                {
+                    "label": "pure_grid", // 场景2标签：纯网格模式
+                    "overrides": {
+                        "bot.long.close_trailing_grid_ratio": 0, // 多头平仓完全使用网格策略
+                        "bot.long.entry_trailing_grid_ratio": 0, // 多头开仓完全使用网格策略
+                        "bot.short.close_trailing_grid_ratio": 0, // 空头平仓完全使用网格策略
+                        "bot.short.entry_trailing_grid_ratio": 0 // 空头开仓完全使用网格策略
+                    }
+                },
+                {
+                    "label": "ltwel=2", // 场景3标签：总钱包风险暴露限制=2
+                    "overrides": {
+                      "bot.long.total_wallet_exposure_limit":2, // 多头最大仓位占钱包总资金比例
+                      "bot.short.total_wallet_exposure_limit":2 // 空头最大仓位占钱包总资金比例
+                    }
+                }
+            ]
+        }
+    },
+    "bot": { // 交易机器人核心策略参数
+        "long": { // 多头策略参数
+            "close_grid_markup_end": 0.00247, // 网格平仓的结束 markup（加价）率
+            "close_grid_markup_start": 0.00414, // 网格平仓的起始 markup（加价）率
+            "close_grid_qty_pct": 0.991, // 网格平仓订单数量占总仓位的百分比
+            "close_trailing_grid_ratio": 0.0451, // 平仓时，追踪策略与网格策略的混合比例
+            "close_trailing_qty_pct": 0.208, // 追踪平仓订单数量占总仓位的百分比
+            "close_trailing_retracement_pct": 0.000335, // 追踪平仓触发后，价格回撤多少百分比时下单
+            "close_trailing_threshold_pct": 0.00861, // 追踪平仓的触发阈值（盈利达到多少百分比后启动）
+            "ema_span_0": 1390.0, // 用于计算趋势的第一个EMA周期（快线）
+            "ema_span_1": 1170.0, // 用于计算趋势的第二个EMA周期（慢线）
+            "entry_grid_double_down_factor": 0.291, // 网格开仓时，价格反向移动后的加仓倍数因子
+            "entry_grid_spacing_pct": 0.0356, // 网格开仓订单之间的价格间距百分比
+            "entry_grid_spacing_volatility_weight": 19.9, // 波动率对网格间距影响的权重
+            "entry_grid_spacing_we_weight": 0.672, // 钱包风险暴露（WE）对网格间距影响的权重
+            "entry_initial_ema_dist": 0.000154, // 初始开仓时，价格与EMA的允许偏离距离
+            "entry_initial_qty_pct": 0.02, // 初始开仓订单数量占分配给该币种资金的百分比 
+            "entry_trailing_double_down_factor": 1.01, // 追踪开仓时的加仓倍数因子
+            "entry_trailing_grid_ratio": -0.37, // 开仓时，追踪策略与网格策略的混合比例（负值表示反向关系？）
+            "entry_trailing_retracement_pct": 0.0103, // 追踪开仓触发后，价格回撤多少百分比时下单
+            "entry_trailing_retracement_volatility_weight": 300.0, // 波动率对追踪开仓回撤值影响的权重
+            "entry_trailing_retracement_we_weight": 10.1, // 钱包风险暴露（WE）对追踪开仓回撤值影响的权重
+            "entry_trailing_threshold_pct": 0.0183, // 追踪开仓的触发阈值（价格从高点回撤多少百分比后启动）
+            "entry_trailing_threshold_volatility_weight": 264.0, // 波动率对追踪开仓阈值影响的权重
+            "entry_trailing_threshold_we_weight": 4.67, // 钱包风险暴露（WE）对追踪开仓阈值影响的权重
+            "entry_volatility_ema_span_hours": 1510.0, // 计算波动率所使用的EMA时间跨度（小时）
+            "filter_volatility_drop_pct": 0.0, // 基于波动率下降过滤币种的百分比（0表示禁用）
+            "filter_volatility_ema_span": 80.1, // 计算波动率过滤器的EMA周期
+            "filter_volume_drop_pct": 0.616, // 基于交易量下降过滤币种的百分比
+            "filter_volume_ema_span": 2670.0, // 计算交易量过滤器的EMA周期
+            "n_positions": 1.0, // 每个币种同时持有的最大仓位数量
+            "risk_twel_enforcer_threshold": 0.964, // 总钱包风险暴露限制（TWEL）执行器的阈值
+            "risk_we_excess_allowance_pct": 2.99, // 允许超过钱包风险暴露（WE）限制的百分比
+            "risk_wel_enforcer_threshold": 0.953, // 钱包风险暴露限制（WEL）执行器的阈值
+            "total_wallet_exposure_limit": 2.0, // 钱包总资金的风险暴露上限（即最大杠杆倍数）
+            "unstuck_close_pct": 0.00651, // “解套”策略中，平仓时的价格 markup 百分比
+            "unstuck_ema_dist": 0.00654, // “解套”策略中，价格与EMA的预期距离
+            "unstuck_loss_allowance_pct": 0.00512, // “解套”策略允许的最大亏损百分比
+            "unstuck_threshold": 0.414 // 触发“解套”策略的阈值
+        },
+        "short": { // 空头策略参数（大部分与多头策略含义对称，仅数值不同）
+            "close_grid_markup_end": 0.0162,
+            "close_grid_markup_start": 0.00174,
+            "close_grid_qty_pct": 0.577,
+            "close_trailing_grid_ratio": 0.322,
+            "close_trailing_qty_pct": 0.817,
+            "close_trailing_retracement_pct": 0.00872, //做空盈利触发追踪止盈后，价格需要回撤 0.872% 才会实际下单平仓,原值0.00872
+            "close_trailing_threshold_pct": 0.0109,
+            "ema_span_0": 1040.0,
+            "ema_span_1": 230.0,
+            "entry_grid_double_down_factor": 2.12,
+            "entry_grid_spacing_pct": 0.0151,
+            "entry_grid_spacing_volatility_weight": 137.0,
+            "entry_grid_spacing_we_weight": 2.28,
+            "entry_initial_ema_dist": 0.000258,
+            "entry_initial_qty_pct": 0.02,
+            "entry_trailing_double_down_factor": 1.48,
+            "entry_trailing_grid_ratio": -0.37,
+            "entry_trailing_retracement_pct": 0.000127,
+            "entry_trailing_retracement_volatility_weight": 42.1,
+            "entry_trailing_retracement_we_weight": 11.7,
+            "entry_trailing_threshold_pct": 0.0271,
+            "entry_trailing_threshold_volatility_weight": 118.0,
+            "entry_trailing_threshold_we_weight": 4.61,
+            "entry_volatility_ema_span_hours": 2590.0,
+            "filter_volatility_drop_pct": 0.0,
+            "filter_volatility_ema_span": 712.0,
+            "filter_volume_drop_pct": 0.846,
+            "filter_volume_ema_span": 2160.0,
+            "n_positions": 1.0,
+            "risk_twel_enforcer_threshold": 0.965,
+            "risk_we_excess_allowance_pct": 2.48,
+            "risk_wel_enforcer_threshold": 0.956,
+            "total_wallet_exposure_limit": 2,
+            "unstuck_close_pct": 0.0286,
+            "unstuck_ema_dist": -0.0532, // 负数可能意味着在EMA另一侧触发解套
+            "unstuck_loss_allowance_pct": 0.00384,
+            "unstuck_threshold": 0.706
+        }
+    },
+    "coin_overrides": {}, // 对特定币种的参数覆盖，为空表示使用通用参数
+    "live": { // 实盘交易运行配置
+        "approved_coins": {"long":["XMR"],"short":["XMR"]}, // 允许进行多头和空头交易的币种列表
+        "auto_gs": true, // 是否启用自动网格间距调整
+        "balance_hysteresis_snap_pct": 0.02, // 余额变化滞后捕捉百分比，避免频繁同步
+        "balance_override": null, // 手动覆盖账户余额，null表示使用交易所数据
+        "candle_lock_timeout_seconds": 10, // K线数据锁超时时间（秒），防止重复处理
+        "empty_means_all_approved": true, // 如果批准列表为空，是否批准所有币种
+        "execution_delay_seconds": 2, // 订单执行延迟（秒），用于限速
+        "filter_by_min_effective_cost": true, // 是否根据最小有效成本过滤交易对
+        "forced_mode_long": "", // 强制多头模式，空字符串表示不强制
+        "forced_mode_short": "", // 强制空头模式，空字符串表示不强制
+        "hedge_mode": true, // 是否启用对冲模式（可同时持有多空仓位）
+        "ignored_coins": {"long":[],"short":[]}, // 忽略（不交易）的币种列表
+        "inactive_coin_candle_ttl_minutes": 10, // 非活跃币种K线数据存活时间（分钟）
+        "leverage": 10, // 使用的杠杆倍数
+        "market_orders_allowed": false, // 是否允许市价单
+        "max_concurrent_api_requests": null, // 最大并发API请求数，null表示无限制
+        "max_disk_candles_per_symbol_per_tf": 2000000, // 每个交易对、每个时间框架最大存储K线条数
+        "max_memory_candles_per_symbol": 200000, // 每个交易对最大内存中缓存的K线条数
+        "max_n_cancellations_per_batch": 5, // 每批最多取消的订单数量
+        "max_n_creations_per_batch": 3, // 每批最多创建的订单数量
+        "max_n_restarts_per_day": 10, // 每天最大重启次数（应对API错误）
+        "max_warmup_minutes": 0, // 实盘运行时策略“预热”所需的最大分钟数
+        "minimum_coin_age_days": 180, // 币种最小上市天数（过滤新币）
+        "order_match_tolerance_pct": 0.0002, // 订单匹配容差百分比
+        "pnls_max_lookback_days": 30, // 计算盈亏时回溯的最大天数
+        "price_distance_threshold": 0.002, // 价格距离阈值，用于判断订单是否需要调整
+        "recv_window_ms": 5000, // API接收窗口时间（毫秒）
+        "time_in_force": "good_till_cancelled", // 订单有效期，“good_till_cancelled”表示直到取消
+        "user": "lighter_01", // 用户/账户标识符
+        "warmup_jitter_seconds": 30, // 预热阶段的随机延迟（秒），避免所有实例同时启动
+        "warmup_ratio": 0.3 // 预热阶段使用的历史数据比例
+    },
+    "logging": { // 日志配置
+        "level": 1, // 日志级别（1=INFO？通常数值越小越详细）
+        "memory_snapshot_interval_minutes": 30, // 内存快照记录间隔（分钟）
+        "volume_refresh_info_threshold_seconds": 30 // 交易量信息刷新阈值（秒）
+    },
+    "optimize": { // 参数优化模块配置（基于遗传算法）
+        "bounds": { // 定义每个参数在优化过程中的搜索范围
+            // 以下为多头参数范围，格式为 [最小值, 最大值] 或 [最小值, 最大值, 步长]
+            "long_close_grid_markup_end": [0.001,0.025],
+            "long_close_grid_markup_start": [0.001,0.025],
+            "long_close_grid_qty_pct": [0.05,1],
+            "long_close_trailing_grid_ratio": [-1,1],
+            "long_close_trailing_qty_pct": [0.05,1],
+            "long_close_trailing_retracement_pct": [0.0001,0.025],
+            "long_close_trailing_threshold_pct": [0.0001,0.035],
+            "long_ema_span_0": [200,1440,10], // EMA周期，步长为10
+            "long_ema_span_1": [200,1440,10],
+            "long_entry_grid_double_down_factor": [0.2,3],
+            "long_entry_grid_spacing_pct": [0.001,0.045],
+            "long_entry_grid_spacing_volatility_weight": [1,300],
+            "long_entry_grid_spacing_we_weight": [0.1,20],
+            "long_entry_initial_ema_dist": [-0.1,0.003],
+            "long_entry_initial_qty_pct": [0.004,0.05],
+            "long_entry_trailing_double_down_factor": [0.2,2],
+            "long_entry_trailing_grid_ratio": [-1,1],
+            "long_entry_trailing_retracement_pct": [0.0001,0.03],
+            "long_entry_trailing_retracement_volatility_weight": [1,300],
+            "long_entry_trailing_retracement_we_weight": [0,20],
+            "long_entry_trailing_threshold_pct": [0.0001,0.03],
+            "long_entry_trailing_threshold_volatility_weight": [1,300],
+            "long_entry_trailing_threshold_we_weight": [0,20],
+            "long_entry_volatility_ema_span_hours": [672,2688], // 672小时=4周，2688小时=16周
+            "long_filter_volatility_drop_pct": [0,0], // 固定为0，表示优化时不调整此参数
+            "long_filter_volatility_ema_span": [10,720],
+            "long_filter_volume_drop_pct": [0.5,1],
+            "long_filter_volume_ema_span": [360,2880],
+            "long_n_positions": [1,1,1], // 固定为1，优化时不调整
+            "long_risk_twel_enforcer_threshold": [0.95,0.99],
+            "long_risk_we_excess_allowance_pct": [0,3],
+            "long_risk_wel_enforcer_threshold": [0.95,0.99],
+            "long_total_wallet_exposure_limit": [1,1], // 固定为1，优化时不调整
+            "long_unstuck_close_pct": [0.001,0.05],
+            "long_unstuck_ema_dist": [-0.1,0.01],
+            "long_unstuck_loss_allowance_pct": [0.001,0.05],
+            "long_unstuck_threshold": [0.4,0.99],
+            // 以下为空头参数范围，与多头结构对称
+            "short_close_grid_markup_end": [0.001,0.025],
+            "short_close_grid_markup_start": [0.001,0.025],
+            "short_close_grid_qty_pct": [0.05,1],
+            "short_close_trailing_grid_ratio": [-1,1],
+            "short_close_trailing_qty_pct": [0.05,1],
+            "short_close_trailing_retracement_pct": [0.0001,0.025],
+            "short_close_trailing_threshold_pct": [0.0001,0.035],
+            "short_ema_span_0": [200,1440,10],
+            "short_ema_span_1": [200,1440,10],
+            "short_entry_grid_double_down_factor": [0.2,3],
+            "short_entry_grid_spacing_pct": [0.001,0.045],
+            "short_entry_grid_spacing_volatility_weight": [1,300],
+            "short_entry_grid_spacing_we_weight": [0.1,20],
+            "short_entry_initial_ema_dist": [-0.1,0.003],
+            "short_entry_initial_qty_pct": [0.004,0.05],
+            "short_entry_trailing_double_down_factor": [0.2,2],
+            "short_entry_trailing_grid_ratio": [-1,1],
+            "short_entry_trailing_retracement_pct": [0.0001,0.03],
+            "short_entry_trailing_retracement_volatility_weight": [1,300],
+            "short_entry_trailing_retracement_we_weight": [0,20],
+            "short_entry_trailing_threshold_pct": [0.0001,0.03],
+            "short_entry_trailing_threshold_volatility_weight": [1,300],
+            "short_entry_trailing_threshold_we_weight": [0,20],
+            "short_entry_volatility_ema_span_hours": [672,2688],
+            "short_filter_volatility_drop_pct": [0,0],
+            "short_filter_volatility_ema_span": [10,720],
+            "short_filter_volume_drop_pct": [0.5,1],
+            "short_filter_volume_ema_span": [360,2880],
+            "short_n_positions": [1,1,1],
+            "short_risk_twel_enforcer_threshold": [0.95,0.99],
+            "short_risk_we_excess_allowance_pct": [0,3],
+            "short_risk_wel_enforcer_threshold": [0.95,0.99],
+            "short_total_wallet_exposure_limit": [1,1],
+            "short_unstuck_close_pct": [0.001,0.05],
+            "short_unstuck_ema_dist": [-0.1,0.01],
+            "short_unstuck_loss_allowance_pct": [0.001,0.05],
+            "short_unstuck_threshold": [0.4,0.99]
+        },
+        "compress_results_file": true, // 是否压缩优化结果文件
+        "crossover_eta": 20, // 遗传算法交叉操作的 eta 参数（控制分布指数）
+        "crossover_probability": 0.64, // 交叉概率
+        "enable_overrides": [], // 启用覆盖的配置项列表，空数组表示无
+        "iters": 500000, // 遗传算法总迭代次数
+        "limits": [ // 优化过程中的硬性约束条件，违反将被惩罚
+            {
+                "metric": "drawdown_worst_btc", // 以BTC计的最大回撤
+                "penalize_if": "greater_than", // 当大于阈值时惩罚
+                "value": 0.9 // 阈值：90%
+            },
+            {
+                "metric": "drawdown_worst_usd", // 以USD计的最大回撤
+                "penalize_if": "greater_than",
+                "value": 0.9
+            },
+            {
+                "metric": "loss_profit_ratio", // 亏损盈利比
+                "penalize_if": "greater_than",
+                "value": 0.6 // 阈值：0.6
+            },
+            {
+                "metric": "adg_pnl", // 平均日收益（未加权）
+                "penalize_if": "less_than", // 当小于阈值时惩罚
+                "stat": "mean", // 使用平均值统计
+                "value": 0.0001 // 阈值：0.01%
+            },
+            {
+                "metric": "peak_recovery_hours_pnl", // 从峰值亏损恢复所需小时数（基于收益）
+                "penalize_if": "greater_than",
+                "value": 1344 // 阈值：56天
+            },
+            {
+                "metric": "position_held_hours_max", // 单次持仓最大时长（小时）
+                "penalize_if": "greater_than",
+                "value": 1344 // 阈值：56天
+            },
+            {
+                "metric": "position_unchanged_hours_max", // 仓位未发生变化的最大时长（小时）
+                "penalize_if": "greater_than",
+                "value": 840 // 阈值：35天
+            }
+        ],
+        "mutation_eta": 20, // 遗传算法变异操作的 eta 参数
+        "mutation_indpb": 0.05, // 每个基因的独立变异概率
+        "mutation_probability": 0.34, // 个体发生变异的概率
+        "n_cpus": 16, // 并行优化使用的CPU核心数
+        "offspring_multiplier": 1, // 每代产生的子代数量是种群大小的倍数
+        "pareto_max_size": 250, // 帕累托前沿保留的最大解数量
+        "population_size": 250, // 遗传算法每代的种群大小
+        "round_to_n_significant_digits": 3, // 优化结果保留的有效数字位数
+        "scoring": [ // 优化目标（评分）指标列表，算法将尝试最大化这些指标
+            "adg_pnl", // 平均日收益（未加权）
+            "adg_pnl_w", // 加权平均日收益
+            "mdg_pnl_w", // 加权中位数日收益
+            "loss_profit_ratio", // 亏损盈利比（越低越好，但已在上方limits约束）
+            "peak_recovery_hours_pnl", // 从峰值亏损恢复所需小时数（越短越好）
+            "position_held_hours_max", // 单次持仓最大时长（越短越好，流动性越高）
+            "position_unchanged_hours_max", // 仓位未发生变化的最大时长（越短越好，活性越高）
+            "volume_pct_per_day_avg_w", // 加权平均每日交易量占比
+            "entry_initial_balance_pct_long" // 初始开仓余额百分比（针对多头）
+        ],
+        "write_all_results": true // 是否写入所有优化结果（而不仅仅是帕累托前沿）
+    }
+}
