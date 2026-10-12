@@ -61,6 +61,7 @@
     "wsConnected": "WebSocket 已连接",
     "wsDisconnected": "WebSocket 已断开",
     "reconnecting": "重新连接中...",
+    "staleHint": "较长时间未收到更新",
     "lastUpdate": "最后更新",
     "relayStatus": "Relay 状态"
   },

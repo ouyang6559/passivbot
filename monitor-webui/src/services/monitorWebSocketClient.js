@@ -32,6 +32,7 @@ export class MonitorWebSocketClient {
     try {
       this.ws = new WebSocket(this.url)
     } catch (err) {
+      console.warn('[WS] Failed to create socket:', err)
       this.connectionState = 'disconnected'
       this.notifyListeners()
       this.scheduleReconnect()
@@ -78,6 +79,9 @@ export class MonitorWebSocketClient {
       if (this.handlers.onEvent) this.handlers.onEvent(msg)
     } else if (type === 'history') {
       if (this.handlers.onHistory) this.handlers.onHistory(msg)
+    } else if (type === 'resync_required') {
+      // relay 队列溢出时会丢弃消息并要求客户端重新拉取快照
+      if (this.handlers.onResyncRequired) this.handlers.onResyncRequired(msg)
     } else {
       if (this.handlers.onUnknown) this.handlers.onUnknown(msg)
     }
@@ -101,6 +105,30 @@ export class MonitorWebSocketClient {
     }, delay)
   }
 
+  // 手动重试：取消待执行的重连定时器并立即重建连接
+  reconnect() {
+    this.shouldReconnect = true
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+    const ws = this.ws
+    this.ws = null
+    if (ws) {
+      ws.onopen = null
+      ws.onmessage = null
+      ws.onclose = null
+      ws.onerror = null
+      try {
+        ws.close()
+      } catch {
+        // 忽略关闭异常，直接重建连接
+      }
+    }
+    this.reconnectAttempt = 0
+    this.connect()
+  }
+
   disconnect() {
     this.shouldReconnect = false
     if (this.reconnectTimer) {
@@ -108,6 +136,10 @@ export class MonitorWebSocketClient {
       this.reconnectTimer = null
     }
     if (this.ws) {
+      this.ws.onopen = null
+      this.ws.onmessage = null
+      this.ws.onclose = null
+      this.ws.onerror = null
       this.ws.close()
       this.ws = null
     }

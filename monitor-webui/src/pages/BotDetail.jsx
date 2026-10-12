@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { useMonitor } from '../context/MonitorContext'
+import { useMonitor } from '../context/monitorState'
 import PnLPanel from '../components/PnLPanel'
 import MarketOverview from '../components/MarketOverview'
 import FocusSymbolSelector from '../components/FocusSymbolSelector'
