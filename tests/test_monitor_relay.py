@@ -426,7 +426,8 @@ async def test_monitor_relay_dashboard_handler_serves_html(tmp_path):
 
     assert response.status == 200
     assert response.content_type == "text/html"
-    assert "Passivbot Monitor Dashboard" in response.text
+    assert "Passivbot Monitor" in response.text
+    assert 'id="view-overview"' in response.text
 
 
 @pytest.mark.asyncio
@@ -440,7 +441,7 @@ async def test_monitor_relay_dashboard_asset_handler_serves_static_assets(tmp_pa
 
     assert response.status == 200
     assert response.content_type == "application/javascript"
-    assert "const state" in response.text
+    assert "PassivbotMonitor" in response.text
 
 
 @pytest.mark.asyncio

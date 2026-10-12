@@ -6,6 +6,12 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Serve the monitor web dashboard as dependency-free static assets (HTML/CSS/JS) directly from
+  the relay at `/dashboard`, removing the SPA build toolchain and separate web server from the
+  deployment path. The page keeps its bot selector, URL-preserved search and status filters,
+  snapshot failure/retry handling, PnL statistics panel, and bilingual (English / Simplified
+  Chinese) interface.
+
 - Add a bot selector to the detail page so users can switch between monitored instances directly.
 
 - Preserve dashboard search and status filters in the URL when opening a bot and returning to

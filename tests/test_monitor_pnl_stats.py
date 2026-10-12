@@ -406,13 +406,15 @@ def test_dashboard_pnl_curve_helper_renders_in_node():
         Path(__file__).resolve().parents[1]
         / "src/monitor_dashboard_static/dashboard.js"
     ).read_text()
-    function = source[
-        source.index("  function buildPnlCurveSvg(") : source.index(
-            "  function renderNoBots("
-        )
-    ]
+    start = source.index("  function buildPnlCurveSvg(")
+    end = source.index("\n  function ", start)
+    function = source[start:end]
     script = function + """
 const assert = require('node:assert/strict');
+const isMissing = (value) => value === null || value === undefined || (typeof value === 'number' && !isFinite(value));
+const escapeHtml = (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const formatNumber = (value, digits) => Number(value).toFixed(digits === undefined ? 2 : digits);
+const t = (key) => ({'pnl.cumulative': 'Cumulative', 'common.noData': 'No data available'}[key] || key);
 const svg = buildPnlCurveSvg([
   {label: '2026-03-31', value: 99.5},
   {label: '2026-04-01', value: 49.1},
@@ -428,8 +430,8 @@ const negative = buildPnlCurveSvg([
 ]);
 assert.match(negative, /var\\(--bad\\)/);
 assert.match(negative, /<line [^>]*class="curve-zero"/);
-assert.match(buildPnlCurveSvg([{label: 'x', value: 1}]), /Not enough data/);
-assert.match(buildPnlCurveSvg([]), /Not enough data/);
-assert.match(buildPnlCurveSvg([{label: 'x', value: null}]), /Not enough data/);
+assert.match(buildPnlCurveSvg([{label: 'x', value: 1}]), /No data available/);
+assert.match(buildPnlCurveSvg([]), /No data available/);
+assert.match(buildPnlCurveSvg([{label: 'x', value: null}]), /No data available/);
 """
     subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
