@@ -2,6 +2,7 @@ import React from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useMonitor } from '../context/MonitorContext'
+import PnLPanel from '../components/PnLPanel'
 
 export default function BotDetail() {
   const { t } = useTranslation()
@@ -309,6 +310,11 @@ export default function BotDetail() {
             </table>
           </div>
         )}
+      </div>
+
+      {/* PnL Statistics */}
+      <div className="mb-6 animate-fade-in" style={{ animationDelay: '250ms' }}>
+        <PnLPanel exchange={meta.exchange} user={meta.user} />
       </div>
 
       {/* Strategy Panels */}
