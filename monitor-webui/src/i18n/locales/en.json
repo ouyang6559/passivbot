@@ -61,6 +61,7 @@
     "wsConnected": "WebSocket Connected",
     "wsDisconnected": "WebSocket Disconnected",
     "reconnecting": "Reconnecting...",
+    "staleHint": "No updates for a while",
     "lastUpdate": "Last Update",
     "relayStatus": "Relay Status"
   },

@@ -1,111 +1,65 @@
-import React, { createContext, useContext, useReducer, useEffect, useCallback } from 'react'
+import React, { useCallback, useEffect, useReducer, useRef } from 'react'
 import { httpClient } from '../services/monitorHttpClient'
 import { MonitorWebSocketClient } from '../services/monitorWebSocketClient'
-
-const MonitorContext = createContext(null)
-
-const initialState = {
-  bots: new Map(),
-  focusedBotKey: null,
-  connectionState: 'disconnected',
-  lastUpdateTs: null,
-  health: null,
-  error: null,
-}
-
-function reducer(state, action) {
-  switch (action.type) {
-    case 'SET_BOTS':
-      return { ...state, bots: new Map(action.payload) }
-    case 'UPDATE_BOT': {
-      const newBots = new Map(state.bots)
-      newBots.set(action.payload.key, action.payload.data)
-      return { ...state, bots: newBots }
-    }
-    case 'SET_FOCUSED_BOT':
-      return { ...state, focusedBotKey: action.payload }
-    case 'SET_CONNECTION_STATE':
-      return { ...state, connectionState: action.payload }
-    case 'SET_LAST_UPDATE':
-      return { ...state, lastUpdateTs: action.payload }
-    case 'SET_HEALTH':
-      return { ...state, health: action.payload }
-    case 'SET_ERROR':
-      return { ...state, error: action.payload }
-    default:
-      return state
-  }
-}
+import { initialState, MonitorContext, reducer } from './monitorState'
 
 export function MonitorProvider({ children }) {
   const [state, dispatch] = useReducer(reducer, initialState)
+  const wsClientRef = useRef(null)
 
-  const handleSnapshot = useCallback((msg) => {
-    if (msg.type === 'snapshot_bundle') {
-      const newBots = new Map()
-      for (const bot of msg.bots) {
-        const key = `${bot.exchange}/${bot.user}`
-        newBots.set(key, bot)
-      }
-      dispatch({ type: 'SET_BOTS', payload: newBots })
-    } else if (msg.type === 'snapshot') {
-      const key = `${msg.exchange}/${msg.user}`
-      dispatch({ type: 'UPDATE_BOT', payload: { key, data: msg } })
+  // 重新拉取全量快照：用于首次加载、重连成功与 resync_required
+  const refreshSnapshot = useCallback(async () => {
+    try {
+      const bundle = await httpClient.fetchSnapshot()
+      dispatch({ type: 'SNAPSHOT_BUNDLE', payload: bundle })
+    } catch (err) {
+      console.warn('[monitor] snapshot refresh failed:', err)
     }
-    dispatch({ type: 'SET_LAST_UPDATE', payload: Date.now() })
   }, [])
-
-  const handleEvent = useCallback((msg) => {
-    const key = `${msg.exchange}/${msg.user}`
-    const bot = state.bots.get(key)
-    if (bot) {
-      const events = bot.recentEvents || []
-      const newEvents = [msg, ...events].slice(0, 60)
-      dispatch({
-        type: 'UPDATE_BOT',
-        payload: { key, data: { ...bot, recentEvents: newEvents } }
-      })
-    }
-  }, [state.bots])
 
   useEffect(() => {
     const wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`
-    
+
     const wsClient = new MonitorWebSocketClient(wsUrl, {
-      onSnapshot: handleSnapshot,
-      onEvent: handleEvent,
-      onConnected: () => dispatch({ type: 'SET_CONNECTION_STATE', payload: 'connected' }),
-      onDisconnected: () => dispatch({ type: 'SET_CONNECTION_STATE', payload: 'disconnected' }),
+      onSnapshot: (message) => dispatch({
+        type: message.type === 'snapshot_bundle' ? 'SNAPSHOT_BUNDLE' : 'SNAPSHOT',
+        payload: message,
+      }),
+      onEvent: (message) => dispatch({ type: 'APPEND_EVENT', payload: message }),
+      onHistory: (message) => dispatch({ type: 'APPEND_EVENT', payload: message }),
+      // 队列溢出会丢失消息，必须重拉快照
+      onResyncRequired: () => refreshSnapshot(),
+      // 首次连接与每次重连成功后重新同步快照，补齐断线期间的状态变化
+      onConnected: () => refreshSnapshot(),
+      onUnknown: (message) => console.debug('[monitor] ignoring unknown message type:', message?.type),
+    })
+
+    wsClientRef.current = wsClient
+    const unsubscribe = wsClient.subscribe((connectionState) => {
+      dispatch({ type: 'SET_CONNECTION_STATE', payload: connectionState })
     })
 
     wsClient.connect()
+    refreshSnapshot()
 
-    httpClient.fetchHealth()
-      .then(health => dispatch({ type: 'SET_HEALTH', payload: health }))
-      .catch(err => dispatch({ type: 'SET_ERROR', payload: err.message }))
+    return () => {
+      unsubscribe()
+      wsClientRef.current = null
+      wsClient.disconnect()
+    }
+  }, [refreshSnapshot])
 
-    httpClient.fetchSnapshot()
-      .then(snapshot => handleSnapshot(snapshot))
-      .catch(err => dispatch({ type: 'SET_ERROR', payload: err.message }))
-
-    return () => wsClient.disconnect()
-  }, [handleSnapshot, handleEvent])
-
-  const setFocusedBot = useCallback((botKey) => {
-    dispatch({ type: 'SET_FOCUSED_BOT', payload: botKey })
-  }, [])
+  // 手动重试：立即重建 WebSocket 连接并刷新快照
+  const reconnect = useCallback(() => {
+    wsClientRef.current?.reconnect()
+    refreshSnapshot()
+  }, [refreshSnapshot])
 
   return (
-    <MonitorContext.Provider value={{ ...state, setFocusedBot }}>
+    <MonitorContext.Provider value={{ ...state, reconnect }}>
       {children}
     </MonitorContext.Provider>
   )
 }
 
-export function useMonitor() {
-  const context = useContext(MonitorContext)
-  if (!context) throw new Error('useMonitor must be used within MonitorProvider')
-  return context
-}
-
-export default MonitorContext
+export default MonitorProvider

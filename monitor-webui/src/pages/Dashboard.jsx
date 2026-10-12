@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useMonitor } from '../context/MonitorContext'
+import { useMonitor } from '../context/monitorState'
 import BotCard from '../components/BotCard'
 import { DashboardSkeleton } from '../components/Skeleton'
 
