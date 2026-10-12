@@ -6,6 +6,12 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Extend the monitor PnL statistics panel with trailing lookback windows (60D / 90D / 180D /
+  Year) anchored to the newest fill event, alongside the existing daily/weekly/monthly tables.
+  Every period and symbol row now shows its net PnL as a percentage of the total net PnL
+  (green when positive, red when negative), and the symbol breakdown for the selected period
+  also shows each coin's fee share consumed within that period.
+
 - Add a PnL statistics panel to the monitor web dashboard: summary cards with gross/fee/net
   splits, daily/weekly/monthly period tables with cumulative net PnL and return rate, a
   cumulative return curve, and per-symbol rankings. The relay computes it offline from the
