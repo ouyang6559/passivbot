@@ -53,7 +53,7 @@ export default function PnLPanel({ exchange, user }) {
     )
   }
 
-  const periods = [
+  const periodOptions = [
     { key: 'daily', label: t('pnl.daily', 'Daily') },
     { key: 'weekly', label: t('pnl.weekly', 'Weekly') },
     { key: 'monthly', label: t('pnl.monthly', 'Monthly') },
@@ -65,20 +65,25 @@ export default function PnLPanel({ exchange, user }) {
 
   const summary = pnlData.summary || {}
   const periodData = pnlData[period] || {}
-  const symbols = Array.isArray(periodData.symbols) ? periodData.symbols : []
+
+  // Handle different data structures: daily/weekly/monthly are arrays, trailing windows are objects
+  const dataPeriods = Array.isArray(periodData) ? periodData : [periodData]
+  const currentPeriod = dataPeriods[dataPeriods.length - 1] || {}
+  const symbols = Array.isArray(currentPeriod.symbols) ? currentPeriod.symbols : []
+
+  // Build cumulative data for chart
+  const cumulativeData = dataPeriods.map((p, idx) => ({
+    period: p.period,
+    cumulative_net: p.cum_net || 0,
+    net: p.net || 0,
+    index: idx
+  }))
 
   const formatPnL = (value) => {
     if (value === null || value === undefined) return '-'
     const num = Number(value)
     const sign = num >= 0 ? '+' : ''
     return `${sign}$${num.toFixed(2)}`
-  }
-
-  const formatPercent = (value) => {
-    if (value === null || value === undefined) return '-'
-    const num = Number(value)
-    const sign = num >= 0 ? '+' : ''
-    return `${sign}${num.toFixed(2)}%`
   }
 
   const getPnLColor = (value) => {
@@ -109,7 +114,7 @@ export default function PnLPanel({ exchange, user }) {
 
       {/* Period Selector */}
       <div className="flex flex-wrap gap-2 mb-6">
-        {periods.map((p) => (
+        {periodOptions.map((p) => (
           <button
             key={p.key}
             onClick={() => setPeriod(p.key)}
@@ -173,12 +178,12 @@ export default function PnLPanel({ exchange, user }) {
       </div>
 
       {/* PnL Curve */}
-      {periodData.cumulative && periodData.cumulative.length > 0 && (
+      {cumulativeData.length > 0 && (
         <div className="chart-container mb-6">
           <h3 className="text-lg font-semibold text-[var(--text-primary)] mb-4">
             {t('pnl.cumulativeCurve', 'Cumulative PnL Curve')}
           </h3>
-          <PnLCurve data={periodData.cumulative} />
+          <PnLCurve data={cumulativeData} />
         </div>
       )}
 
