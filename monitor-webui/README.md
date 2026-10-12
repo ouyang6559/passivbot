@@ -50,6 +50,13 @@ npm run build
 npm run preview
 ```
 
+### 测试与检查
+
+```bash
+npm test          # vitest 单测：状态判定、快照合并、WS 重连、i18n 回退、格式化
+npm run lint      # oxlint
+```
+
 ## 配置
 
 ### 开发环境代理
@@ -64,6 +71,10 @@ npm run preview
 
 1. WebSocket 连接（`/ws`）
 2. HTTP API 端点（`/snapshot`, `/health`, `/pnl_stats`）
+
+> 经反向代理访问时，relay 必须追加 `--allowed-origin https://<对外域名>`，否则请求会被
+> Host 白名单校验拒绝（403）。完整的访问控制、发布与回滚、排障步骤见
+> [Monitor 部署与安全说明](../docs/monitor-deployment-security.md)。
 
 示例 Nginx 配置：
 
@@ -117,6 +128,7 @@ monitor-webui/
 │   │   └── locales/         # 翻译资源
 │   │       ├── en.json      # 英文
 │   │       └── zh-CN.json   # 简体中文
+│   ├── utils/               # 格式化与状态判定纯函数
 │   ├── App.jsx              # 主应用组件
 │   ├── main.jsx             # 应用入口
 │   └── index.css            # 全局样式
@@ -184,4 +196,6 @@ monitor-webui/
 
 - [Passivbot 官方仓库](https://github.com/enarjord/passivbot)
 - [Passivbot 监控文档](https://github.com/enarjord/passivbot/blob/master/docs/monitor.md)
+- [监控接口契约](../docs/monitor-api-contract.md)
+- [部署与安全说明](../docs/monitor-deployment-security.md)
 - [PRD 需求文档](../docs/passivbot_v8_monitor_upgrade_prd.md)
