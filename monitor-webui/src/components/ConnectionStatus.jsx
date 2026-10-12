@@ -53,34 +53,61 @@ export default function ConnectionStatus() {
   const status = getStatusConfig()
 
   return (
-    <div className="bg-[var(--surface)] border-b border-[var(--border-light)]">
-      <div className="container-responsive">
+    <div className="bg-[var(--surface)]/80 backdrop-blur-sm border-b border-[var(--border-light)] relative overflow-hidden">
+      {/* Subtle gradient accent */}
+      <div 
+        className="absolute top-0 left-0 w-full h-0.5 opacity-60"
+        style={{ 
+          background: `linear-gradient(90deg, transparent 0%, ${status.color} 50%, transparent 100%)`
+        }}
+      />
+      
+      <div className="container-responsive relative">
         <div className="flex items-center justify-between py-2 md:py-3">
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2">
-              <div className="relative">
-                <div 
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: status.color }}
-                />
+              <div className="relative flex items-center justify-center">
+                {/* Outer glow ring */}
                 {status.pulse && (
                   <div 
-                    className="absolute inset-0 w-2 h-2 rounded-full animate-ping"
-                    style={{ backgroundColor: status.color, opacity: 0.75 }}
+                    className="absolute w-6 h-6 rounded-full animate-ping opacity-20"
+                    style={{ backgroundColor: status.color }}
                   />
                 )}
+                {/* Middle ring */}
+                <div 
+                  className="absolute w-4 h-4 rounded-full opacity-30"
+                  style={{ backgroundColor: status.color }}
+                />
+                {/* Core dot */}
+                <div 
+                  className="relative w-2 h-2 rounded-full shadow-sm"
+                  style={{ 
+                    backgroundColor: status.color,
+                    boxShadow: `0 0 8px ${status.color}40`
+                  }}
+                />
               </div>
               <span 
-                className="text-xs md:text-sm font-medium px-2 py-1 rounded-full"
-                style={{ backgroundColor: status.bgColor, color: status.color }}
+                className="text-xs md:text-sm font-medium px-3 py-1 rounded-full ring-1 ring-inset transition-all duration-300"
+                style={{ 
+                  backgroundColor: status.bgColor, 
+                  color: status.color,
+                  ringColor: `${status.color}30`
+                }}
               >
                 {status.text}
               </span>
             </div>
           </div>
           
-          <div className="text-xs md:text-sm text-[var(--text-tertiary)] font-mono">
-            {t('connection.lastUpdate')}: {formatLastUpdate()}
+          <div className="flex items-center gap-2 text-xs md:text-sm text-[var(--text-tertiary)]">
+            <svg className="w-3.5 h-3.5 opacity-60" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <span className="font-mono tabular-nums">
+              {t('connection.lastUpdate')}: {formatLastUpdate()}
+            </span>
           </div>
         </div>
       </div>

@@ -2,12 +2,18 @@ import React, { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMonitor } from '../context/MonitorContext'
 import BotCard from '../components/BotCard'
+import { DashboardSkeleton } from '../components/Skeleton'
 
 export default function Dashboard() {
   const { t } = useTranslation()
-  const { bots } = useMonitor()
+  const { bots, connectionState } = useMonitor()
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  
+  // Show skeleton while connecting
+  if (connectionState === 'connecting' && bots.size === 0) {
+    return <DashboardSkeleton />
+  }
 
   const botList = Array.from(bots.entries()).map(([key, data]) => ({
     key,
@@ -35,35 +41,58 @@ export default function Dashboard() {
   return (
     <main className="flex-1 container-responsive py-8 md:py-12">
       {/* Header Section */}
-      <div className="mb-8 md:mb-12">
-        <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-6">
-          <div>
-            <h1 className="text-3xl md:text-4xl lg:text-5xl text-[var(--text-primary)] mb-2">
+      <div className="mb-8 md:mb-12 relative">
+        {/* Decorative gradient orbs */}
+        <div className="absolute -top-20 -left-20 w-40 h-40 bg-gradient-to-br from-[var(--brand-primary)]/10 to-transparent rounded-full blur-3xl pointer-events-none"></div>
+        <div className="absolute -top-10 -right-10 w-32 h-32 bg-gradient-to-bl from-[var(--brand-accent)]/8 to-transparent rounded-full blur-2xl pointer-events-none"></div>
+        
+        <div className="relative flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-6">
+          <div className="animate-fade-in">
+            <h1 className="text-3xl md:text-4xl lg:text-5xl font-bold mb-2 bg-gradient-to-r from-[var(--text-primary)] via-[var(--brand-primary)] to-[var(--text-primary)] bg-clip-text text-transparent">
               {t('bot.overview')}
             </h1>
-            <p className="text-[var(--text-secondary)] text-base md:text-lg">
-              {filteredBots.length} {t('bot.overview')} · {statusCounts.active} {t('status.active')}
-            </p>
+            <div className="flex items-center gap-3 text-[var(--text-secondary)] text-base md:text-lg">
+              <div className="flex items-center gap-2">
+                <div className="w-2 h-2 rounded-full bg-[var(--success)] animate-pulse"></div>
+                <span className="font-medium">{statusCounts.active}</span>
+                <span>{t('status.active')}</span>
+              </div>
+              <span className="text-[var(--border-medium)]">·</span>
+              <span>{filteredBots.length} {t('bot.overview')}</span>
+            </div>
           </div>
           
           {/* Status Filter Pills */}
-          <div className="flex gap-2 overflow-x-auto pb-2 md:pb-0">
+          <div className="flex gap-2 overflow-x-auto pb-2 md:pb-0 animate-fade-in" style={{ animationDelay: '100ms' }}>
             {[
-              { value: 'all', label: 'All', count: statusCounts.all },
-              { value: 'active', label: t('status.active'), count: statusCounts.active },
-              { value: 'stale', label: t('status.stale'), count: statusCounts.stale },
-              { value: 'offline', label: t('status.offline'), count: statusCounts.offline },
+              { value: 'all', label: 'All', count: statusCounts.all, color: 'var(--text-primary)' },
+              { value: 'active', label: t('status.active'), count: statusCounts.active, color: 'var(--success)' },
+              { value: 'stale', label: t('status.stale'), count: statusCounts.stale, color: 'var(--warning)' },
+              { value: 'offline', label: t('status.offline'), count: statusCounts.offline, color: 'var(--error)' },
             ].map((filter) => (
               <button
                 key={filter.value}
                 onClick={() => setStatusFilter(filter.value)}
-                className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-all ${
+                className={`relative px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-all duration-300 overflow-hidden group ${
                   statusFilter === filter.value
-                    ? 'bg-[var(--brand-primary)] text-white shadow-[var(--shadow-md)]'
-                    : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] border border-[var(--border-light)]'
+                    ? 'bg-[var(--brand-primary)] text-white shadow-[var(--shadow-md)] scale-105'
+                    : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] border border-[var(--border-light)] hover:scale-105'
                 }`}
               >
-                {filter.label} ({filter.count})
+                {statusFilter === filter.value && (
+                  <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent animate-shimmer"></div>
+                )}
+                <span className="relative flex items-center gap-2">
+                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: statusFilter === filter.value ? 'white' : filter.color }}></span>
+                  {filter.label}
+                  <span className={`px-1.5 py-0.5 rounded text-xs ${
+                    statusFilter === filter.value
+                      ? 'bg-white/20'
+                      : 'bg-[var(--bg-secondary)]'
+                  }`}>
+                    {filter.count}
+                  </span>
+                </span>
               </button>
             ))}
           </div>
