@@ -1,6 +1,7 @@
 import React from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNow } from '../hooks/useNow'
+import { formatAgeMs, formatPrice } from '../utils/format'
 
 export default function PriceTicksPanel({ market, focusSymbol }) {
   const { t } = useTranslation()
@@ -24,19 +25,6 @@ export default function PriceTicksPanel({ market, focusSymbol }) {
       // Then sort by most recent
       return (b.timestamp || 0) - (a.timestamp || 0)
     })
-
-  const formatPrice = (price) => {
-    if (price === undefined || price === null) return '--'
-    return price < 1 ? price.toFixed(6) : price.toFixed(2)
-  }
-
-  const formatAge = (age) => {
-    if (age === null) return '--'
-    if (age < 1000) return `${age}ms`
-    if (age < 60000) return `${(age / 1000).toFixed(1)}s`
-    if (age < 3600000) return `${(age / 60000).toFixed(1)}m`
-    return `${(age / 3600000).toFixed(1)}h`
-  }
 
   const getAgeColor = (age) => {
     if (age === null) return 'text-[var(--text-tertiary)]'
@@ -105,7 +93,7 @@ export default function PriceTicksPanel({ market, focusSymbol }) {
                   {formatPrice(tick.price)}
                 </td>
                 <td className={`py-4 text-sm font-mono text-right tabular-nums ${getAgeColor(tick.age)}`}>
-                  {formatAge(tick.age)}
+                  {formatAgeMs(tick.age)}
                 </td>
               </tr>
             ))}

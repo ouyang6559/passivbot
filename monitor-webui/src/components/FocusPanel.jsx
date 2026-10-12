@@ -1,6 +1,7 @@
 import React from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNow } from '../hooks/useNow'
+import { formatAgeMs, formatNumber, formatPrice, formatRatioPercent, formatSize } from '../utils/format'
 
 export default function FocusPanel({ market, positions, focusSymbol }) {
   const { t } = useTranslation()
@@ -15,30 +16,7 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
   const longPos = positionData.long || {}
   const shortPos = positionData.short || {}
 
-  const formatPrice = (price) => {
-    if (price == null) return '--'
-    return price < 1 ? price.toFixed(6) : price.toFixed(2)
-  }
-
-  const formatAge = (ts) => {
-    if (!ts || !now) return '--'
-    const age = now - ts
-    if (age < 60000) return `${Math.floor(age / 1000)}s`
-    if (age < 3600000) return `${Math.floor(age / 60000)}m`
-    return `${Math.floor(age / 3600000)}h`
-  }
-
-  const formatSize = (size) => {
-    if (size == null) return '--'
-    return size.toFixed(6)
-  }
-
-  const formatPercent = (value) => {
-    if (value == null) return '--'
-    return `${(value * 100).toFixed(2)}%`
-  }
-
-  const formatNumber = (value) => (value == null ? '--' : value.toFixed(2))
+  const formatAge = (ts) => formatAgeMs(ts && now ? now - ts : null)
 
   return (
     <div className="surface-elevated p-4 md:p-6 mb-6 animate-fade-in">
@@ -96,7 +74,7 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
                 </span>
                 <div className="flex items-center gap-3 text-xs font-mono">
                   <span>{formatSize(longPos.size)} @ {formatPrice(longPos.price)}</span>
-                  <span className="text-[var(--text-tertiary)]">{t('position.walletExposure')} {formatPercent(longPos.wallet_exposure)}</span>
+                  <span className="text-[var(--text-tertiary)]">{t('position.walletExposure')} {formatRatioPercent(longPos.wallet_exposure)}</span>
                   <span className={longPos.upnl >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}>
                     {t('position.unrealizedPnl')} {formatNumber(longPos.upnl)}
                   </span>
@@ -110,7 +88,7 @@ export default function FocusPanel({ market, positions, focusSymbol }) {
                 </span>
                 <div className="flex items-center gap-3 text-xs font-mono">
                   <span>{formatSize(shortPos.size)} @ {formatPrice(shortPos.price)}</span>
-                  <span className="text-[var(--text-tertiary)]">{t('position.walletExposure')} {formatPercent(shortPos.wallet_exposure)}</span>
+                  <span className="text-[var(--text-tertiary)]">{t('position.walletExposure')} {formatRatioPercent(shortPos.wallet_exposure)}</span>
                   <span className={shortPos.upnl >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}>
                     {t('position.unrealizedPnl')} {formatNumber(shortPos.upnl)}
                   </span>
