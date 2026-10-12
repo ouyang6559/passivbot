@@ -45,6 +45,7 @@
     "none": "None"
   },
   "bot": {
+    "switchInstance": "Switch bot",
     "overview": "Bot Overview",
     "detail": "Bot Detail",
     "exchange": "Exchange",

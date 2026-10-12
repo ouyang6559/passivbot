@@ -8,6 +8,7 @@ import FocusSymbolSelector from '../components/FocusSymbolSelector'
 import FocusPanel from '../components/FocusPanel'
 import PriceTicksPanel from '../components/PriceTicksPanel'
 import { dashboardReturnTarget } from './dashboardNavigation'
+import { botDetailPath } from './botDetailNavigation'
 
 export default function BotDetail() {
   const { t, i18n } = useTranslation()
@@ -134,6 +135,28 @@ export default function BotDetail() {
               {meta.user || botKey}
             </h1>
           </div>
+          {bots.size > 1 && (
+            <label className="block w-full md:w-72">
+              <span className="block text-xs font-semibold text-[var(--text-tertiary)] mb-1.5">
+                {t('bot.switchInstance')}
+              </span>
+              <select
+                aria-label={t('bot.switchInstance')}
+                value={botKey}
+                onChange={(event) => navigate(botDetailPath(event.target.value), { replace: true })}
+                className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--border-light)] bg-[var(--surface)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]"
+              >
+                {[...bots.entries()].map(([key, item]) => {
+                  const itemMeta = item.payload?.meta || {}
+                  return (
+                    <option key={key} value={key}>
+                      {itemMeta.exchange || t('common.unknown')} / {itemMeta.user || key}
+                    </option>
+                  )
+                })}
+              </select>
+            </label>
+          )}
         </div>
 
         {/* Stats Grid */}

@@ -6,6 +6,8 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add a bot selector to the detail page so users can switch between monitored instances directly.
+
 - Preserve dashboard search and status filters in the URL when opening a bot and returning to
   the overview.
 
