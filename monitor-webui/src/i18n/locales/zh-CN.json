@@ -45,6 +45,7 @@
     "none": "无"
   },
   "bot": {
+    "switchInstance": "切换机器人",
     "overview": "机器人总览",
     "detail": "机器人详情",
     "exchange": "交易所",
