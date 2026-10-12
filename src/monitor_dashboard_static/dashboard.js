@@ -881,8 +881,41 @@
     return parts.join("");
   }
 
-  const PNL_ROW_LIMITS = { daily: 90, weekly: 52, monthly: 36 };
+  const PNL_ROW_LIMITS = {
+    daily: 90,
+    weekly: 52,
+    monthly: 36,
+    trailing_60d: 1,
+    trailing_90d: 1,
+    trailing_180d: 1,
+    trailing_365d: 1,
+  };
+  const PNL_TRAILING_PERIODS = new Set([
+    "trailing_60d",
+    "trailing_90d",
+    "trailing_180d",
+    "trailing_365d",
+  ]);
   const PNL_SYMBOL_LIMIT = 30;
+
+  // daily/weekly/monthly are arrays of period buckets; trailing windows are a
+  // single bucket. Normalize to an array of buckets for rendering.
+  function pnlPeriodBuckets(account, period) {
+    if (PNL_TRAILING_PERIODS.has(period)) {
+      const bucket = account && account[period];
+      return bucket ? [bucket] : [];
+    }
+    return Array.isArray(account && account[period]) ? account[period] : [];
+  }
+
+  // Symbols for the selected period: the newest bucket for calendar periods,
+  // or the single trailing bucket.
+  function pnlPeriodSymbolRows(account, period) {
+    const buckets = pnlPeriodBuckets(account, period);
+    if (!buckets.length) return [];
+    const bucket = buckets[buckets.length - 1];
+    return Array.isArray(bucket.symbols) ? bucket.symbols : [];
+  }
 
   function pnlAccountFor(key) {
     const data = state.pnl.data;
@@ -902,9 +935,8 @@
     els.pnlSummaryCards.appendChild(emptyNode());
     els.pnlCurve.innerHTML = "";
     els.pnlCurve.appendChild(emptyNode());
-    const row = `<tr><td colspan="7"><div class="empty-state">${escapeHtml(message)}</div></td></tr>`;
-    els.pnlPeriodBody.innerHTML = row;
-    els.pnlSymbolsBody.innerHTML = row;
+    els.pnlPeriodBody.innerHTML = `<tr><td colspan="8"><div class="empty-state">${escapeHtml(message)}</div></td></tr>`;
+    els.pnlSymbolsBody.innerHTML = `<tr><td colspan="9"><div class="empty-state">${escapeHtml(message)}</div></td></tr>`;
   }
 
   function renderPnlMeta(account) {
@@ -955,11 +987,11 @@
   }
 
   function renderPnlPeriodTable(account, period) {
-    const rows = Array.isArray(account[period]) ? account[period] : [];
+    const rows = pnlPeriodBuckets(account, period);
     const limit = PNL_ROW_LIMITS[period] || 60;
     const visible = rows.slice(-limit).reverse();
     if (!visible.length) {
-      els.pnlPeriodBody.innerHTML = `<tr><td colspan="7"><div class="empty-state">No realized PnL periods.</div></td></tr>`;
+      els.pnlPeriodBody.innerHTML = `<tr><td colspan="8"><div class="empty-state">No realized PnL periods.</div></td></tr>`;
       return;
     }
     els.pnlPeriodBody.innerHTML = visible
@@ -970,6 +1002,11 @@
         <td class="mono ${signedToneClass(row.gross)}">${escapeHtml(fmtSigned(row.gross, 2))}</td>
         <td class="mono">${escapeHtml(fmtSigned(row.fee, 2))}</td>
         <td class="mono ${signedToneClass(row.net)}">${escapeHtml(fmtSigned(row.net, 2))}</td>
+        <td class="mono ${signedToneClass(row.net_ratio)}">${escapeHtml(
+          row.net_ratio === null || row.net_ratio === undefined
+            ? "-"
+            : fmtPctRatio(row.net_ratio, 2)
+        )}</td>
         <td class="mono ${signedToneClass(row.cum_net)}">${escapeHtml(fmtSigned(row.cum_net, 2))}</td>
         <td class="mono ${signedToneClass(row.return_rate)}">${escapeHtml(
           row.return_rate === null || row.return_rate === undefined
@@ -982,12 +1019,10 @@
       .join("");
   }
 
-  function renderPnlSymbols(account) {
-    const rows = Array.isArray(account.symbols)
-      ? account.symbols.slice(0, PNL_SYMBOL_LIMIT)
-      : [];
+  function renderPnlSymbols(account, period) {
+    const rows = pnlPeriodSymbolRows(account, period).slice(0, PNL_SYMBOL_LIMIT);
     if (!rows.length) {
-      els.pnlSymbolsBody.innerHTML = `<tr><td colspan="7"><div class="empty-state">No symbol PnL yet.</div></td></tr>`;
+      els.pnlSymbolsBody.innerHTML = `<tr><td colspan="9"><div class="empty-state">No symbol PnL for selected period.</div></td></tr>`;
       return;
     }
     els.pnlSymbolsBody.innerHTML = rows
@@ -996,12 +1031,22 @@
           row.win_rate === null || row.win_rate === undefined
             ? "-"
             : `${(Number(row.win_rate) * 100).toFixed(1)}%`;
+        const netPct =
+          row.net_ratio === null || row.net_ratio === undefined
+            ? "-"
+            : fmtPctRatio(row.net_ratio, 2);
+        const feePct =
+          row.fee_ratio === null || row.fee_ratio === undefined
+            ? "-"
+            : `${(Number(row.fee_ratio) * 100).toFixed(2)}%`;
         return `
       <tr>
         <td>${escapeHtml(shortSymbol(row.symbol))}</td>
         <td class="mono ${signedToneClass(row.net)}">${escapeHtml(fmtSigned(row.net, 2))}</td>
+        <td class="mono ${signedToneClass(row.net_ratio)}">${escapeHtml(netPct)}</td>
         <td class="mono ${signedToneClass(row.gross)}">${escapeHtml(fmtSigned(row.gross, 2))}</td>
         <td class="mono">${escapeHtml(fmtSigned(row.fee, 2))}</td>
+        <td class="mono">${escapeHtml(feePct)}</td>
         <td class="mono">${escapeHtml(fmtCompact(row.trades, 0))}</td>
         <td class="mono">${escapeHtml(`${fmtCompact(row.wins, 0)} / ${fmtCompact(row.losses, 0)}`)}</td>
         <td class="mono">${escapeHtml(winRate)}</td>
@@ -1080,7 +1125,7 @@
       formatValue: (value) => fmtCompact(value, 2),
     });
     renderPnlPeriodTable(account, state.pnl.period);
-    renderPnlSymbols(account);
+    renderPnlSymbols(account, state.pnl.period);
   }
 
   function renderNoBots() {
@@ -1110,9 +1155,8 @@
     }
     els.positionsBody.innerHTML = `<tr><td colspan="8"><div class="empty-state">No active positions.</div></td></tr>`;
     els.positionsMeta.textContent = "-";
-    const pnlEmptyRow = `<tr><td colspan="7"><div class="empty-state">No data yet.</div></td></tr>`;
-    els.pnlPeriodBody.innerHTML = pnlEmptyRow;
-    els.pnlSymbolsBody.innerHTML = pnlEmptyRow;
+    els.pnlPeriodBody.innerHTML = `<tr><td colspan="8"><div class="empty-state">No data yet.</div></td></tr>`;
+    els.pnlSymbolsBody.innerHTML = `<tr><td colspan="9"><div class="empty-state">No data yet.</div></td></tr>`;
     els.pnlMeta.textContent = "-";
     els.pnlBaseline.textContent = "baseline -";
     els.focusLabel.textContent = "auto";
