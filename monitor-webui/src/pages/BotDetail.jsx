@@ -311,9 +311,259 @@ export default function BotDetail() {
         )}
       </div>
 
+      {/* Strategy Panels */}
+      <StrategyPanels payload={payload} />
+
       {/* Recent Events Section */}
       <RecentEventsPanel events={bot.recentEvents || []} />
     </main>
+  )
+}
+
+function StrategyPanels({ payload }) {
+  const { t } = useTranslation()
+  const trailing = payload.trailing || {}
+  const forager = payload.forager || {}
+  const unstuck = payload.unstuck || {}
+
+  const hasTrailing = Object.keys(trailing).length > 0
+  const hasForager = Object.keys(forager).length > 0
+  const hasUnstuck = Object.keys(unstuck).length > 0
+
+  if (!hasTrailing && !hasForager && !hasUnstuck) {
+    return null
+  }
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6 animate-fade-in" style={{ animationDelay: '300ms' }}>
+      {hasTrailing && <TrailingPanel trailing={trailing} />}
+      {hasForager && <ForagerPanel forager={forager} />}
+      {hasUnstuck && <UnstuckPanel unstuck={unstuck} />}
+    </div>
+  )
+}
+
+function TrailingPanel({ trailing }) {
+  const { t } = useTranslation()
+
+  const trailingItems = []
+  for (const [symbol, sides] of Object.entries(trailing)) {
+    for (const [pside, kinds] of Object.entries(sides || {})) {
+      for (const [kind, data] of Object.entries(kinds || {})) {
+        if (data && typeof data === 'object') {
+          trailingItems.push({ symbol, pside, kind, ...data })
+        }
+      }
+    }
+  }
+
+  return (
+    <div className="surface-elevated p-6">
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="text-xl font-bold text-[var(--text-primary)]">
+          {t('bot.trailing', 'Trailing')}
+        </h3>
+        <span className="px-2 py-1 rounded-full text-xs font-medium bg-[var(--bg-secondary)] text-[var(--text-secondary)]">
+          {trailingItems.length}
+        </span>
+      </div>
+      {trailingItems.length === 0 ? (
+        <div className="text-center py-8">
+          <p className="text-[var(--text-secondary)] text-sm">No trailing orders</p>
+        </div>
+      ) : (
+        <div className="space-y-3 max-h-80 overflow-y-auto">
+          {trailingItems.slice(0, 10).map((item, idx) => (
+            <div key={idx} className="p-3 rounded-lg bg-[var(--bg-secondary)]/30 hover:bg-[var(--bg-secondary)]/50 transition-colors">
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold text-[var(--text-primary)]">{item.symbol}</span>
+                  <span className={`text-xs px-2 py-0.5 rounded-full ${
+                    item.pside === 'long'
+                      ? 'bg-[rgba(46,106,69,0.1)] text-[var(--success)]'
+                      : 'bg-[rgba(159,47,33,0.1)] text-[var(--error)]'
+                  }`}>
+                    {item.pside}
+                  </span>
+                </div>
+                <span className="text-xs text-[var(--text-tertiary)]">{item.kind}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div>
+                  <span className="text-[var(--text-tertiary)]">Status: </span>
+                  <span className={`font-medium ${
+                    item.status === 'met' ? 'text-[var(--success)]' : 'text-[var(--warning)]'
+                  }`}>
+                    {item.status || 'waiting'}
+                  </span>
+                </div>
+                <div className="text-right">
+                  <span className="text-[var(--text-tertiary)]">Price: </span>
+                  <span className="font-mono text-[var(--text-primary)]">
+                    {item.current_price?.toFixed(2) || '--'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ForagerPanel({ forager }) {
+  const { t } = useTranslation()
+
+  return (
+    <div className="surface-elevated p-6">
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="text-xl font-bold text-[var(--text-primary)]">
+          {t('bot.forager', 'Forager')}
+        </h3>
+      </div>
+      <div className="space-y-4">
+        {['long', 'short'].map(pside => {
+          const data = forager[pside]
+          if (!data) return null
+
+          const slots = data.slots || {}
+          const enabled = data.enabled || false
+
+          return (
+            <div key={pside} className="p-3 rounded-lg bg-[var(--bg-secondary)]/30">
+              <div className="flex items-center justify-between mb-2">
+                <span className={`text-sm font-bold ${
+                  pside === 'long' ? 'text-[var(--success)]' : 'text-[var(--error)]'
+                }`}>
+                  {pside.toUpperCase()}
+                </span>
+                <span className={`text-xs px-2 py-0.5 rounded-full ${
+                  enabled
+                    ? 'bg-[rgba(46,106,69,0.1)] text-[var(--success)]'
+                    : 'bg-[var(--bg-secondary)] text-[var(--text-tertiary)]'
+                }`}>
+                  {enabled ? 'Enabled' : 'Disabled'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs mb-2">
+                <div>
+                  <div className="text-[var(--text-tertiary)]">Slots</div>
+                  <div className="font-mono font-medium text-[var(--text-primary)]">
+                    {slots.current || 0}/{slots.max || 0}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[var(--text-tertiary)]">Open</div>
+                  <div className="font-mono font-medium text-[var(--text-primary)]">
+                    {slots.open || 0}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[var(--text-tertiary)]">Next</div>
+                  <div className="font-mono font-medium text-[var(--text-primary)] truncate">
+                    {data.next_symbol || '--'}
+                  </div>
+                </div>
+              </div>
+              {data.ranking && (
+                <div className="pt-2 border-t border-[var(--border-light)]">
+                  <div className="text-xs text-[var(--text-tertiary)] mb-1">Top Rankings</div>
+                  <div className="flex flex-wrap gap-1">
+                    {data.ranking.top_total && (
+                      <span className="text-xs px-2 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)]">
+                        {data.ranking.top_total.symbol}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function UnstuckPanel({ unstuck }) {
+  const { t } = useTranslation()
+  const sides = unstuck.sides || {}
+
+  return (
+    <div className="surface-elevated p-6">
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="text-xl font-bold text-[var(--text-primary)]">
+          {t('bot.unstuck', 'Unstuck')}
+        </h3>
+        {unstuck.has_open_order && (
+          <span className="text-xs px-2 py-1 rounded-full bg-[rgba(164,107,8,0.1)] text-[var(--warning)]">
+            Order Open
+          </span>
+        )}
+      </div>
+      <div className="space-y-3">
+        {['long', 'short'].map(pside => {
+          const data = sides[pside]
+          if (!data) return null
+
+          const status = data.status || 'unknown'
+          const statusColor = status === 'ok' ? 'var(--success)' :
+                             status === 'disabled' ? 'var(--text-tertiary)' :
+                             'var(--warning)'
+
+          return (
+            <div key={pside} className="p-3 rounded-lg bg-[var(--bg-secondary)]/30">
+              <div className="flex items-center justify-between mb-2">
+                <span className={`text-sm font-bold ${
+                  pside === 'long' ? 'text-[var(--success)]' : 'text-[var(--error)]'
+                }`}>
+                  {pside.toUpperCase()}
+                </span>
+                <span className="text-xs px-2 py-0.5 rounded-full" style={{
+                  backgroundColor: `${statusColor}15`,
+                  color: statusColor
+                }}>
+                  {status}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs mb-2">
+                <div>
+                  <div className="text-[var(--text-tertiary)]">Allowance</div>
+                  <div className="font-mono font-medium text-[var(--text-primary)]">
+                    {data.allowance_live?.toFixed(4) || '0.0000'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[var(--text-tertiary)]">Next Symbol</div>
+                  <div className="font-mono font-medium text-[var(--text-primary)] truncate">
+                    {data.next_symbol || '--'}
+                  </div>
+                </div>
+              </div>
+              {data.next_target_price && (
+                <div className="pt-2 border-t border-[var(--border-light)] text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--text-tertiary)]">Target Price</span>
+                    <span className="font-mono text-[var(--text-primary)]">
+                      {data.next_target_price.toFixed(2)}
+                    </span>
+                  </div>
+                  {data.next_target_distance_ratio && (
+                    <div className="flex justify-between mt-1">
+                      <span className="text-[var(--text-tertiary)]">Distance</span>
+                      <span className="font-mono text-[var(--text-primary)]">
+                        {(data.next_target_distance_ratio * 100).toFixed(2)}%
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
   )
 }
 
