@@ -32,7 +32,17 @@
     "disconnected": "已断开",
     "waiting": "等待中",
     "met": "已满足",
-    "ok": "正常"
+    "ok": "正常",
+    "armed": "已就绪",
+    "triggered": "已触发",
+    "waiting_threshold": "等待阈值",
+    "waiting_retracement": "等待回撤",
+    "trailing": "移动止盈",
+    "grid": "网格",
+    "unstuck": "解套",
+    "auto_reduce": "自动减仓",
+    "panic": "紧急平仓",
+    "none": "无"
   },
   "bot": {
     "overview": "机器人总览",
