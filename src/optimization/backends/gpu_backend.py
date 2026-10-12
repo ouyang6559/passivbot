@@ -725,18 +725,28 @@ def _materialize_gpu_override_template(
     config: dict,
     overrides_list,
     *,
-    finalize_fn=None,
+    vector=None,
+    key_paths=None,
 ) -> dict:
-    """Apply exact runtime-finalization overrides to the proxy base config."""
+    """Apply exact candidate values and runtime overrides to the proxy base config."""
 
-    if not callable(finalize_fn):
-        from optimization.warmup import _finalize_optimizer_vector_config
-
-        finalize_fn = _finalize_optimizer_vector_config
-    proxy_config = finalize_fn(
-        deepcopy(config),
-        overrides_list=overrides_list,
+    from optimization.warmup import (
+        _finalize_optimizer_vector_config,
+        build_optimizer_vector_config,
     )
+
+    if vector is None:
+        proxy_config = _finalize_optimizer_vector_config(
+            deepcopy(config),
+            overrides_list=overrides_list,
+        )
+    else:
+        proxy_config = build_optimizer_vector_config(
+            vector,
+            config,
+            key_paths=key_paths,
+            overrides_list=overrides_list,
+        )
     source_strategy_kind = (
         str(config.get("live", {}).get("strategy_kind", "")).strip().lower()
     )
@@ -753,11 +763,18 @@ def _materialize_gpu_override_template(
 
 
 def materialize_gpu_preparation_config(config: dict) -> dict:
-    """Finalize the immutable GPU template while preserving its strategy-shape guard."""
+    """Use the bounds-clamped seed for GPU capability and side-topology checks."""
 
+    from optimize import config_to_individual
+    from optimization.shape import build_optimization_shape
+
+    shape = build_optimization_shape(config)
+    vector = config_to_individual(config, shape.bounds, optimization_shape=shape)
     return _materialize_gpu_override_template(
         config,
         config.get("optimize", {}).get("enable_overrides", []),
+        vector=vector,
+        key_paths=shape.key_paths,
     )
 
 
@@ -1106,7 +1123,7 @@ def _evaluate_gpu_suite_proxies(
 ) -> list[dict]:
     """Screen one candidate batch across suite scenarios with canonical reducers."""
 
-    from metrics_schema import build_scenario_metrics
+    from metrics_schema import MetricAggregationError, build_scenario_metrics
     from suite_runner import ScenarioResult, SuiteScenario
 
     if screening_scenarios:
@@ -1183,25 +1200,48 @@ def _evaluate_gpu_suite_proxies(
             offset += len(task_candidates)
     results = []
     for index in range(len(candidates)):
-        scenario_results = []
-        for ctx, exchange_rows in scenario_rows:
-            per_exchange = {exchange: rows[index] for exchange, rows in exchange_rows}
-            scenario_results.append(
-                ScenarioResult(
-                    scenario=SuiteScenario(
-                        label=ctx.label,
-                        start_date=None,
-                        end_date=None,
-                        coins=None,
-                        ignored_coins=None,
-                    ),
-                    per_exchange=per_exchange,
-                    metrics=build_scenario_metrics(per_exchange),
-                    elapsed_seconds=0.0,
-                    output_path=None,
+        try:
+            scenario_results = []
+            for ctx, exchange_rows in scenario_rows:
+                per_exchange = {exchange: rows[index] for exchange, rows in exchange_rows}
+                scenario_results.append(
+                    ScenarioResult(
+                        scenario=SuiteScenario(
+                            label=ctx.label,
+                            start_date=None,
+                            end_date=None,
+                            coins=None,
+                            ignored_coins=None,
+                        ),
+                        per_exchange=per_exchange,
+                        metrics=build_scenario_metrics(per_exchange),
+                        elapsed_seconds=0.0,
+                        output_path=None,
+                    )
                 )
+            scored = suite_evaluator.score_scenario_results(scenario_results)
+        except MetricAggregationError as exc:
+            # Match the CPU suite policy: reject this candidate, not the batch.
+            from optimize import _build_invalid_candidate_metrics
+
+            error = f"{exc.__class__.__name__}: {exc}"
+            logging.debug(
+                "GPU suite candidate invalid due to metric aggregation failure | index=%s | error=%s",
+                index,
+                error,
             )
-        scored = suite_evaluator.score_scenario_results(scenario_results)
+            objectives, violation, payload = _build_invalid_candidate_metrics(
+                suite_evaluator.base.config["optimize"]["scoring"],
+                error,
+                include_stats=False,
+                include_suite_metrics=True,
+            )
+            scored = {
+                "objectives": objectives,
+                "unpenalized_objectives": payload["unpenalized_objectives"],
+                "constraint_violation": violation,
+                "suite_metrics": payload["suite_metrics"],
+            }
         results.append(
             {
                 _GPU_SUITE_OBJECTIVES_KEY: tuple(scored["objectives"]),
@@ -3733,7 +3773,7 @@ def _checkpoint_signature(
             for name, index, bound in active
         ],
         "scoring": scoring,
-        "version": 7,  # Adaptive timing/RMS parameter layout and four-weight ranking.
+        "version": 8,  # Always-bounded allowance and opt-in coin HSL budget scaling.
     }
     if anchor_plan is not None:
         payload["anchor_plan"] = {
@@ -4194,18 +4234,6 @@ def _validate_directional_search_space(
             )
 
 
-def _validate_seed_side_match(config_enabled_sides, seed_enabled_sides) -> None:
-    config_enabled_sides = set(config_enabled_sides)
-    seed_enabled_sides = set(seed_enabled_sides)
-    if config_enabled_sides != seed_enabled_sides:
-        raise ValueError(
-            "GPU foundation does not allow optimizer bounds to activate or disable "
-            "a side relative to the input config; "
-            f"config={sorted(config_enabled_sides)}, "
-            f"bounds_clamped_seed={sorted(seed_enabled_sides)}"
-        )
-
-
 def _constraint_classification_mismatch(
     proxy_violation: float, exact_payload: dict
 ) -> bool:
@@ -4546,10 +4574,7 @@ def run_backend(
         MpsSingleCoinProxy,
         mps_requested_metric_features,
     )
-    from optimization.warmup import (
-        _finalize_optimizer_vector_config,
-        validate_optimizer_effective_configs,
-    )
+    from optimization.warmup import validate_optimizer_effective_configs
 
     interrupt_check = interrupt_check or no_interrupt_requested
     interrupt_check()
@@ -4599,7 +4624,8 @@ def run_backend(
     proxy_config = _materialize_gpu_override_template(
         config,
         overrides_list,
-        finalize_fn=_finalize_optimizer_vector_config,
+        vector=base_vector,
+        key_paths=key_paths,
     )
     suite_enabled = _gpu_suite_enabled(config, evaluator, evaluator_for_pool)
     suite_inputs = (
@@ -4764,9 +4790,7 @@ def run_backend(
         enabled_sides = {
             side for side in ("long", "short") if vector_side_enabled(side)
         }
-        if suite_multicoin_sides is None:
-            _validate_seed_side_match(config_enabled_sides, enabled_sides)
-        else:
+        if suite_multicoin_sides is not None:
             # CPU suite setup requires symmetric approved coin lists. Effective
             # scenario overrides establish the common side topology and
             # are validated below after shadowing candidate bounds.
