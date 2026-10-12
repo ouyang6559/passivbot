@@ -20,6 +20,8 @@ i18n
     },
     lng: savedLanguage || browserLanguage,
     fallbackLng: 'en',
+    // saveMissing 才会触发 missingKeyHandler，仅开发环境开启缺失文案告警
+    saveMissing: import.meta.env.DEV,
     missingKeyHandler,
     interpolation: {
       escapeValue: false,

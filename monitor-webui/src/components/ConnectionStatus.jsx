@@ -2,18 +2,15 @@ import React from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMonitor } from '../context/monitorState'
 import { useNow } from '../hooks/useNow'
-
-// 已连接但超过该时长未收到任何更新时，提示数据可能已过期
-const STALE_HINT_MS = 120000
+import { formatRelativeTime } from '../utils/format'
+import { isConnectionStale } from '../utils/status'
 
 export default function ConnectionStatus() {
   const { t } = useTranslation()
   const { connectionState, lastUpdateTs, reconnect } = useMonitor()
   const now = useNow()
 
-  const isStale = connectionState === 'connected'
-    && lastUpdateTs != null
-    && now - lastUpdateTs > STALE_HINT_MS
+  const isStale = isConnectionStale(connectionState, lastUpdateTs, now)
 
   const getStatusConfig = () => {
     switch (connectionState) {
@@ -57,15 +54,7 @@ export default function ConnectionStatus() {
     }
   }
 
-  const formatLastUpdate = () => {
-    if (lastUpdateTs == null) return t('common.noData')
-    const seconds = Math.floor((now - lastUpdateTs) / 1000)
-    if (seconds < 60) return t('time.justNow')
-    const minutes = Math.floor(seconds / 60)
-    if (minutes < 60) return t('time.minutesAgo', { count: minutes })
-    const hours = Math.floor(minutes / 60)
-    return t('time.hoursAgo', { count: hours })
-  }
+  const formatLastUpdate = () => formatRelativeTime(now, lastUpdateTs, t)
 
   const status = getStatusConfig()
 

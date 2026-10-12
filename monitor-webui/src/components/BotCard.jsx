@@ -1,6 +1,8 @@
 import React from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { formatClockTime, formatMoney, formatUptime as formatUptimeText } from '../utils/format'
+import { relayStatusOf } from '../utils/status'
 
 export default function BotCard({ bot, botKey }) {
   const { t, i18n } = useTranslation()
@@ -13,7 +15,7 @@ export default function BotCard({ bot, botKey }) {
   const positions = payload.positions || {}
   
   const positionCount = Object.keys(positions).length
-  const relayStatus = bot.relay?.status || 'unknown'
+  const relayStatus = relayStatusOf(bot.relay?.status)
   
   const statusConfig = {
     active: { 
@@ -50,27 +52,11 @@ export default function BotCard({ bot, botKey }) {
   
   const status = statusConfig[relayStatus] || statusConfig.offline
 
-  const formatEquity = () => {
-    const equity = account.equity ?? health.equity
-    if (equity == null) return '--'
-    return `$${equity.toLocaleString(i18n.language, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-  }
+  const formatEquity = () => formatMoney(account.equity ?? health.equity, i18n.language)
 
-  const formatUptime = () => {
-    const uptimeMs = health.uptime_ms
-    if (!uptimeMs) return '--'
-    const seconds = Math.floor(uptimeMs / 1000)
-    const days = Math.floor(seconds / 86400)
-    const hours = Math.floor((seconds % 86400) / 3600)
-    const minutes = Math.floor((seconds % 3600) / 60)
-    if (days > 0) return t('time.daysHours', { days, hours })
-    return t('time.hoursMinutes', { hours, minutes })
-  }
+  const formatUptime = () => formatUptimeText(health.uptime_ms, t)
 
-  const formatLastUpdate = () => {
-    if (!bot.ts) return '--'
-    return new Date(bot.ts).toLocaleTimeString(i18n.language)
-  }
+  const formatLastUpdate = () => formatClockTime(bot.ts, i18n.language)
 
   const handleClick = () => {
     navigate(`/bot/${encodeURIComponent(botKey)}`)
