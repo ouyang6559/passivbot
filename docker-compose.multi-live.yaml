@@ -1,0 +1,230 @@
+# docker-compose.multi-live.yaml
+# Passivbot 多 live 实例 + monitor relay 统一编排
+#
+# 同一套服务定义通过 profile 二选一镜像来源：
+#   local  本地构建（首次需先 build，arm64 主机会走 QEMU 模拟构建 amd64）
+#   hub    Docker Hub 已推送镜像（直接 pull）
+#
+# 镜像默认 ouyang6559/passivbot-live:feature-usdc-quote-support，
+# 可用环境变量 PB_LIVE_IMAGE 覆盖。
+#
+# ─── 用法 ───────────────────────────────────────────────────
+#
+# Docker Hub 镜像：
+#   docker compose -f docker-compose.multi-live.yaml --profile hub pull
+#   docker compose -f docker-compose.multi-live.yaml --profile hub up -d
+#
+# 本地构建：
+#   docker compose -f docker-compose.multi-live.yaml --profile local build
+#   docker compose -f docker-compose.multi-live.yaml --profile local up -d
+#
+# 仅启动 monitor（live 已在别处运行时）：
+#   docker compose -f docker-compose.multi-live.yaml --profile hub up -d passivbot-monitor
+#
+# 查看面板：  http://127.0.0.1:8765/dashboard
+#
+# ─── 环境变量 ───────────────────────────────────────────────
+#
+# 通用
+#   PB_LIVE_IMAGE       镜像名:标签  默认 ouyang6559/passivbot-live:feature-usdc-quote-support
+#   PB_BUILD_PLATFORM   构建平台      默认 linux/amd64（arm64 主机需 QEMU 模拟）
+#
+# live-01
+#   PB_USER_01          账号名（必填）            例如 binance_01
+#   PB_CONFIG_01        配置文件名（在 configs/ 下）  默认 live-01.json
+#   PB_API_KEYS_01      API 密钥文件名（仓库根）     默认 api-keys-01.json
+#
+# live-02
+#   PB_USER_02          账号名（必填）            例如 binance_02
+#   PB_CONFIG_02        配置文件名（在 configs/ 下）  默认 live-02.json
+#   PB_API_KEYS_02      API 密钥文件名（仓库根）     默认 api-keys-02.json
+#
+# monitor
+#   PB_MONITOR_PORT     面板端口  默认 8765
+#
+# 说明：
+#   1. live 容器镜像内不含 configs/。配置、密钥、日志、监控数据通过 volumes 挂载。
+#   2. 每个 live 实例写监控数据到共享的 ./monitor/{exchange}/{user}/ 下，
+#      relay 自动发现所有实例，无需额外配置。
+#   3. monitor relay 通过覆盖 entrypoint + 挂载 ./src/ 运行（live 镜像未装 full install）。
+
+# ─── 公共锚 ─────────────────────────────────────────────────
+
+x-live-defaults: &live-defaults
+  restart: unless-stopped
+  working_dir: /app
+  environment: &live-env
+    PB_LOG_DIR: /data/logs
+    PB_LOG_LEVEL: ${PB_LOG_LEVEL:-info}
+    PB_MONITOR_ROOT: /data/monitor
+    PB_MONITOR_ENABLED: "true"
+  volumes: &live-volumes
+    - ./configs/:/data/configs/:ro
+    - ./logs/:/data/logs/
+    - ./monitor/:/data/monitor/
+    - ./caches/fill_events/:/data/caches/fill_events/
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  # ═══════════════════════════════════════════════════════════
+  # live-01 — 第一个交易机器人实例
+  # ═══════════════════════════════════════════════════════════
+
+  passivbot-live-01-local:
+    <<: *live-defaults
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    container_name: passivbot-live-01
+    profiles: ["local"]
+    build:
+      context: .
+      dockerfile: Dockerfile_live
+      platforms:
+        - ${PB_BUILD_PLATFORM:-linux/amd64}
+    environment:
+      <<: *live-env
+      PB_USER: ${PB_USER_01:?PB_USER_01 is required}
+      PB_CONFIG_PATH: /data/configs/${PB_CONFIG_01:-live-01.json}
+      PB_API_KEYS_PATH: /data/api-keys-01.json
+    volumes:
+      - ./configs/:/data/configs/:ro
+      - ./api-keys-01.json:/data/api-keys-01.json:ro
+      - ./logs/:/data/logs/
+      - ./monitor/:/data/monitor/
+      - ./caches/fill_events/:/data/caches/fill_events/
+
+  passivbot-live-01-hub:
+    <<: *live-defaults
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    container_name: passivbot-live-01
+    profiles: ["hub"]
+    environment:
+      <<: *live-env
+      PB_USER: ${PB_USER_01:?PB_USER_01 is required}
+      PB_CONFIG_PATH: /data/configs/${PB_CONFIG_01:-live-01.json}
+      PB_API_KEYS_PATH: /data/api-keys-01.json
+    volumes:
+      - ./configs/:/data/configs/:ro
+      - ./api-keys-01.json:/data/api-keys-01.json:ro
+      - ./logs/:/data/logs/
+      - ./monitor/:/data/monitor/
+      - ./caches/fill_events/:/data/caches/fill_events/
+
+  # ═══════════════════════════════════════════════════════════
+  # live-02 — 第二个交易机器人实例
+  # ═══════════════════════════════════════════════════════════
+
+  passivbot-live-02-local:
+    <<: *live-defaults
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    container_name: passivbot-live-02
+    profiles: ["local"]
+    build:
+      context: .
+      dockerfile: Dockerfile_live
+      platforms:
+        - ${PB_BUILD_PLATFORM:-linux/amd64}
+    environment:
+      <<: *live-env
+      PB_USER: ${PB_USER_02:?PB_USER_02 is required}
+      PB_CONFIG_PATH: /data/configs/${PB_CONFIG_02:-live-02.json}
+      PB_API_KEYS_PATH: /data/api-keys-02.json
+    volumes:
+      - ./configs/:/data/configs/:ro
+      - ./api-keys-02.json:/data/api-keys-02.json:ro
+      - ./logs/:/data/logs/
+      - ./monitor/:/data/monitor/
+      - ./caches/fill_events/:/data/caches/fill_events/
+
+  passivbot-live-02-hub:
+    <<: *live-defaults
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    container_name: passivbot-live-02
+    profiles: ["hub"]
+    environment:
+      <<: *live-env
+      PB_USER: ${PB_USER_02:?PB_USER_02 is required}
+      PB_CONFIG_PATH: /data/configs/${PB_CONFIG_02:-live-02.json}
+      PB_API_KEYS_PATH: /data/api-keys-02.json
+    volumes:
+      - ./configs/:/data/configs/:ro
+      - ./api-keys-02.json:/data/api-keys-02.json:ro
+      - ./logs/:/data/logs/
+      - ./monitor/:/data/monitor/
+      - ./caches/fill_events/:/data/caches/fill_events/
+
+  # ═══════════════════════════════════════════════════════════
+  # monitor relay — 自动发现并监听所有 live 实例
+  #
+  # relay 读取共享的 ./monitor/ 目录，自动发现所有 {exchange}/{user}/
+  # 子目录中的监控数据。一个 relay 即可服务所有 live 实例。
+  # 面板地址： http://127.0.0.1:8765/dashboard
+  # ═══════════════════════════════════════════════════════════
+
+  passivbot-monitor-local:
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    container_name: passivbot-monitor
+    profiles: ["local"]
+    build:
+      context: .
+      dockerfile: Dockerfile_live
+      platforms:
+        - ${PB_BUILD_PLATFORM:-linux/amd64}
+    restart: unless-stopped
+    working_dir: /app/src
+    entrypoint: ["python", "-m", "tools.monitor_relay"]
+    command:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "${PB_MONITOR_PORT:-8765}"
+      - "--monitor-root"
+      - "/data/monitor"
+      - "--fill-cache-root"
+      - "/data/caches/fill_events"
+    environment:
+      PYTHONPATH: /app/src
+    volumes:
+      - ./src:/app/src:ro
+      - ./monitor/:/data/monitor/:ro
+      - ./caches/fill_events/:/data/caches/fill_events/:ro
+    ports:
+      - "127.0.0.1:${PB_MONITOR_PORT:-8765}:${PB_MONITOR_PORT:-8765}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  passivbot-monitor-hub:
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    container_name: passivbot-monitor
+    profiles: ["hub"]
+    restart: unless-stopped
+    working_dir: /app/src
+    entrypoint: ["python", "-m", "tools.monitor_relay"]
+    command:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "${PB_MONITOR_PORT:-8765}"
+      - "--monitor-root"
+      - "/data/monitor"
+      - "--fill-cache-root"
+      - "/data/caches/fill_events"
+    environment:
+      PYTHONPATH: /app/src
+    volumes:
+      - ./src:/app/src:ro
+      - ./monitor/:/data/monitor/:ro
+      - ./caches/fill_events/:/data/caches/fill_events/:ro
+    ports:
+      - "127.0.0.1:${PB_MONITOR_PORT:-8765}:${PB_MONITOR_PORT:-8765}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
