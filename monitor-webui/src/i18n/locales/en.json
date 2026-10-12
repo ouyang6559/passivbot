@@ -109,6 +109,8 @@
     "sell": "Sell"
   },
   "connection": {
+    "snapshotFailed": "Monitor data could not be loaded",
+    "snapshotFailedHint": "The relay may be unavailable or the request may be blocked. Check the connection and try again.",
     "wsConnected": "WebSocket Connected",
     "wsDisconnected": "WebSocket Disconnected",
     "reconnecting": "Reconnecting...",

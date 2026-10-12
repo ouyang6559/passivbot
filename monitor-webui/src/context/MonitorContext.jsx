@@ -14,6 +14,7 @@ export function MonitorProvider({ children }) {
       dispatch({ type: 'SNAPSHOT_BUNDLE', payload: bundle })
     } catch (err) {
       console.warn('[monitor] snapshot refresh failed:', err)
+      dispatch({ type: 'SNAPSHOT_FAILED' })
     }
   }, [])
 

@@ -8,6 +8,8 @@ export const initialState = {
   bots: new Map(),
   connectionState: 'connecting',
   lastUpdateTs: null,
+  snapshotLoading: true,
+  snapshotError: false,
 }
 
 export function botKeyOf(message) {
@@ -64,7 +66,7 @@ export function reducer(state, action) {
         if (!isNewerSnapshot(existing, bot)) continue
         nextBots.set(key, { ...bot, recentEvents: existing?.recentEvents || [] })
       }
-      return { ...state, bots: nextBots, lastUpdateTs: Date.now() }
+      return { ...state, bots: nextBots, lastUpdateTs: Date.now(), snapshotLoading: false, snapshotError: false }
     }
     case 'SNAPSHOT': {
       const bot = action.payload
@@ -73,7 +75,7 @@ export function reducer(state, action) {
       if (!isNewerSnapshot(existing, bot)) return state
       const nextBots = new Map(state.bots)
       nextBots.set(key, { ...bot, recentEvents: existing?.recentEvents || [] })
-      return { ...state, bots: nextBots, lastUpdateTs: Date.now() }
+      return { ...state, bots: nextBots, lastUpdateTs: Date.now(), snapshotLoading: false, snapshotError: false }
     }
     case 'APPEND_EVENT': {
       const message = action.payload
@@ -94,6 +96,8 @@ export function reducer(state, action) {
       return { ...state, connectionState: action.payload }
     case 'SET_LAST_UPDATE':
       return { ...state, lastUpdateTs: action.payload }
+    case 'SNAPSHOT_FAILED':
+      return { ...state, snapshotLoading: false, snapshotError: true }
     default:
       return state
   }

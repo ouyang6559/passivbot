@@ -144,4 +144,14 @@ describe('连接状态与未知动作', () => {
   it('未知动作原样返回 state', () => {
     expect(reducer(initialState, { type: 'NOPE' })).toBe(initialState)
   })
+
+  it('快照失败状态可见，成功快照会清除错误', () => {
+    const failed = reducer(initialState, { type: 'SNAPSHOT_FAILED' })
+    expect(failed.snapshotLoading).toBe(false)
+    expect(failed.snapshotError).toBe(true)
+
+    const recovered = reducer(failed, { type: 'SNAPSHOT', payload: bot() })
+    expect(recovered.snapshotError).toBe(false)
+    expect(recovered.snapshotLoading).toBe(false)
+  })
 })
