@@ -65,6 +65,17 @@ npm run lint      # oxlint
 
 如果你的 Relay 服务运行在不同地址，请修改 `vite.config.js` 中的代理配置。
 
+> **必须为 relay 放行开发服务器来源**：浏览器通过 `http://127.0.0.1:5173` 连接 WebSocket 时会带上
+> `Origin: http://127.0.0.1:5173`，而 relay 默认只接受自身端口推导出的来源，握手会被拒绝
+> （控制台报 403，页面停留在"重新连接中"）。开发时需追加该来源：
+>
+> ```bash
+> passivbot tool monitor-relay --monitor-root monitor --allowed-origin http://127.0.0.1:5173
+> ```
+>
+> 换成局域网/手机调试时同理，把实际访问地址（如 `http://192.168.1.10:5173`）加入 `--allowed-origin`
+> 才能在手机上看到实时数据；HTTP 快照接口不受影响，只有 WebSocket 会校验 `Origin`。
+
 ### 生产环境部署
 
 构建后的静态文件位于 `dist/` 目录，可以部署到任何静态文件服务器。需要配置反向代理以支持：
