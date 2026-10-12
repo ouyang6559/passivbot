@@ -100,20 +100,21 @@ export default function Dashboard() {
 
         {/* Search Bar */}
         <div className="relative group">
+          <div className="absolute inset-0 bg-gradient-to-r from-[var(--brand-primary)]/0 via-[var(--brand-primary)]/5 to-[var(--brand-primary)]/0 rounded-xl opacity-0 group-focus-within:opacity-100 transition-opacity duration-500 pointer-events-none" />
           <svg 
-            className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--text-tertiary)] group-focus-within:text-[var(--brand-primary)] transition-colors duration-200" 
+            className="absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--text-tertiary)] group-focus-within:text-[var(--brand-primary)] transition-all duration-300 group-focus-within:scale-110" 
             fill="none" 
             viewBox="0 0 24 24" 
             stroke="currentColor"
           >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
           </svg>
           <input
             type="text"
             placeholder={t('bot.searchPlaceholder')}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-12 pr-4 py-3 md:py-4 bg-[var(--surface)] border border-[var(--border-light)] rounded-xl text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)] focus:border-transparent transition-all duration-200 shadow-sm hover:shadow-md focus:shadow-md"
+            className="w-full pl-14 pr-4 py-4 md:py-5 bg-[var(--surface-elevated)] border-2 border-[var(--border-light)] rounded-xl text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none focus:border-[var(--brand-primary)] transition-all duration-300 shadow-sm hover:shadow-md focus:shadow-lg font-medium"
           />
         </div>
       </div>
