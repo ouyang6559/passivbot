@@ -17,7 +17,7 @@ PnL 计算见 `src/monitor_pnl_stats.py`。
 | `GET /snapshot` | 首帧、重连成功、`resync_required` 及 3 s 轮询重同步 | 无（聚合全部可见 bot） | 保留上一份状态并展示加载失败提示与重试入口 |
 | `GET /ws` | 实时数据面 | 无（聚合订阅） | 指数退避 + 抖动自动重连，界面显示连接状态 |
 | `GET /pnl_stats` | bot 详情页 PnL 面板 | `exchange`、`user` | 面板显示"盈亏数据不可用"，不显示零值 |
-| `GET /health` | 尚未接入任何视图 | — | — |
+| `GET /health` | 初次加载及每 15 s | 无 | 单独显示 Relay 可用/不可用；不影响 WebSocket 状态 |
 
 约定：
 
@@ -71,5 +71,5 @@ PnL 计算见 `src/monitor_pnl_stats.py`。
 2. relay 自身不做认证，仅做 `Host` 白名单校验，安全边界必须由部署层（VPN / 带认证的反向代理 / TLS）提供，见
    [monitor-deployment-security.md](./monitor-deployment-security.md)。
 3. `--fill-cache-root` 只接受单一根目录；多账号需共用同一缓存根下的 `{exchange}/{user}` 结构，否则部分账号的 PnL 面板不可用。
-4. 前端未消费 `GET /health`；relay 级健康信息目前仅通过 WS 首帧的 `relay` 字段与连接状态间接体现。
+4. `/health` 的健康判断只使用顶层 `status: "ok"`；bot presence 由 `/snapshot`/WebSocket 单独呈现。
 5. 本文档描述的是前端"已实现的消费方式"，不是对 relay 契约的扩展要求。

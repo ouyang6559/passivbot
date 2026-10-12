@@ -19,6 +19,7 @@
   var RECONNECT_MAX_DELAY_MS = 30000;
   var RECONNECT_JITTER_MS = 500;
   var SNAPSHOT_POLL_MS = 3000;
+  var HEALTH_POLL_MS = 15000;
   var MAX_MARKET_ROWS = 60;
   var MAX_EVENT_ROWS = 10;
   var MAX_TRAILING_ROWS = 12;
@@ -121,7 +122,10 @@
         wsDisconnected: "Disconnected",
         reconnecting: "Reconnecting...",
         staleHint: "No updates for a while",
-        lastUpdate: "Last update"
+        lastUpdate: "Last update",
+        relayChecking: "Relay: checking",
+        relayHealthy: "Relay: available",
+        relayUnavailable: "Relay: unavailable"
       },
       settings: {
         language: "Language",
@@ -288,7 +292,10 @@
         wsDisconnected: "已断开",
         reconnecting: "重新连接中...",
         staleHint: "较长时间未收到更新",
-        lastUpdate: "最后更新"
+        lastUpdate: "最后更新",
+        relayChecking: "Relay：检查中",
+        relayHealthy: "Relay：可用",
+        relayUnavailable: "Relay：不可用"
       },
       settings: {
         language: "语言",
@@ -457,10 +464,10 @@
     }
   }
 
-  function formatDateOnly(ts) {
+  function formatDateOnly(ts, locale) {
     if (isMissing(ts)) return PLACEHOLDER;
     try {
-      return new Date(Number(ts)).toISOString().slice(0, 10);
+      return new Date(Number(ts)).toLocaleDateString(locale);
     } catch (error) {
       return String(ts);
     }
@@ -508,6 +515,10 @@
   // relay 上报的 bot 状态映射：未知状态按 offline 处理，避免误报为活跃。
   function relayStatusOf(relayStatus) {
     return relayStatus === "active" || relayStatus === "stale" ? relayStatus : "offline";
+  }
+
+  function relayHealthAvailable(payload) {
+    return !!payload && payload.status === "ok";
   }
 
   function statusToneClass(status) {
@@ -806,6 +817,7 @@
     hslSummary: hslSummary,
     hslScopeStatus: hslScopeStatus,
     relayStatusOf: relayStatusOf,
+    relayHealthAvailable: relayHealthAvailable,
     isConnectionStale: isConnectionStale,
     botMatchesSearch: botMatchesSearch,
     filterBots: filterBots,
@@ -839,6 +851,9 @@
     reconnectTimer: null,
     reconnectAttempt: 0,
     snapshotTimer: null,
+    healthTimer: null,
+    healthInFlight: false,
+    relayAvailable: null,
     clockTimer: null,
     renderHandle: null,
     pnlPeriodsLanguage: null,
@@ -889,7 +904,7 @@
 
   function cacheElements() {
     var ids = [
-      "connection-bar", "connection-text", "connection-retry", "connection-update",
+      "connection-bar", "connection-relay", "connection-text", "connection-retry", "connection-update",
       "language-toggle", "language-select", "settings-origin",
       "view-overview", "view-detail", "view-settings",
       "overview-title", "overview-summary", "bot-search", "status-filters",
@@ -1007,6 +1022,12 @@
 
   function renderConnection() {
     var state = store.connectionState;
+    els.connectionRelay.textContent = store.relayAvailable === null
+      ? t("connection.relayChecking")
+      : t(store.relayAvailable ? "connection.relayHealthy" : "connection.relayUnavailable");
+    els.connectionRelay.dataset.state = store.relayAvailable === null
+      ? "connecting"
+      : (store.relayAvailable ? "connected" : "disconnected");
     var text;
     if (state === "connected") {
       var stale = isConnectionStale(state, store.lastUpdateTs, Date.now());
@@ -1667,7 +1688,7 @@
     var coverage = account.coverage || {};
     var parts = [t("pnl.fills", { count: formatNumber(account.events_loaded, 0) })];
     var coveredStart = Number(coverage.covered_start_ms || 0);
-    if (coveredStart) parts.push(t("pnl.since", { date: formatDateOnly(coveredStart) }));
+    if (coveredStart) parts.push(t("pnl.since", { date: formatDateOnly(coveredStart, store.language) }));
     var gaps = Number(coverage.total_gaps || 0);
     if (gaps) parts.push(t("pnl.knownGaps", { count: gaps }));
     if (coverage.history_scope && coverage.history_scope !== "all") {
@@ -1893,6 +1914,27 @@
       });
   }
 
+  function refreshHealth() {
+    if (store.healthInFlight) return Promise.resolve();
+    store.healthInFlight = true;
+    return global.fetch("/health", { cache: "no-store" })
+      .then(function (response) {
+        if (!response.ok) throw new Error("health HTTP " + response.status);
+        return response.json();
+      })
+      .then(function (payload) {
+        store.relayAvailable = relayHealthAvailable(payload);
+        requestRender();
+      })
+      .catch(function () {
+        store.relayAvailable = false;
+        requestRender();
+      })
+      .finally(function () {
+        store.healthInFlight = false;
+      });
+  }
+
   function handleMessage(message) {
     if (!message || typeof message !== "object") return;
     if (message.type === "snapshot" || message.type === "snapshot_bundle") {
@@ -2087,11 +2129,13 @@
     bindEvents();
     render();
     refreshSnapshot().catch(function () {});
+    refreshHealth();
     connectWs();
     // 快照轮询作为 WS 之外的兜底：合并时以更新者为准，不会覆盖更新的 WS 数据。
     store.snapshotTimer = global.setInterval(function () {
       refreshSnapshot().catch(function () {});
     }, SNAPSHOT_POLL_MS);
+    store.healthTimer = global.setInterval(refreshHealth, HEALTH_POLL_MS);
     store.clockTimer = global.setInterval(renderConnection, 5000);
   }
 
