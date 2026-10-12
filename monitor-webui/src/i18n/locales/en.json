@@ -1,0 +1,76 @@
+{
+  "common": {
+    "loading": "Loading...",
+    "error": "Error",
+    "retry": "Retry",
+    "close": "Close",
+    "save": "Save",
+    "cancel": "Cancel",
+    "confirm": "Confirm",
+    "search": "Search",
+    "filter": "Filter",
+    "noData": "No data available"
+  },
+  "nav": {
+    "dashboard": "Dashboard",
+    "bots": "Bots",
+    "settings": "Settings"
+  },
+  "status": {
+    "online": "Online",
+    "offline": "Offline",
+    "stale": "Stale",
+    "active": "Active",
+    "connecting": "Connecting",
+    "disconnected": "Disconnected"
+  },
+  "bot": {
+    "overview": "Bot Overview",
+    "detail": "Bot Detail",
+    "exchange": "Exchange",
+    "user": "User",
+    "equity": "Equity",
+    "balance": "Balance",
+    "positions": "Positions",
+    "orders": "Orders",
+    "pnl": "PnL",
+    "uptime": "Uptime",
+    "lastUpdate": "Last Update",
+    "viewDetails": "View Details",
+    "noBots": "No bots found",
+    "searchPlaceholder": "Search bots..."
+  },
+  "position": {
+    "symbol": "Symbol",
+    "side": "Side",
+    "size": "Size",
+    "price": "Price",
+    "entryPrice": "Entry Price",
+    "markPrice": "Mark Price",
+    "unrealizedPnl": "Unrealized PnL",
+    "realizedPnl": "Realized PnL",
+    "walletExposure": "Wallet Exposure",
+    "long": "Long",
+    "short": "Short"
+  },
+  "connection": {
+    "wsConnected": "WebSocket Connected",
+    "wsDisconnected": "WebSocket Disconnected",
+    "reconnecting": "Reconnecting...",
+    "lastUpdate": "Last Update",
+    "relayStatus": "Relay Status"
+  },
+  "settings": {
+    "language": "Language",
+    "theme": "Theme",
+    "light": "Light",
+    "dark": "Dark",
+    "preferences": "Preferences"
+  },
+  "time": {
+    "justNow": "Just now",
+    "minutesAgo": "{{count}} min ago",
+    "hoursAgo": "{{count}} hr ago",
+    "daysAgo": "{{count}} days ago"
+  }
+}

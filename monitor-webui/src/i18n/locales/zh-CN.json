@@ -1,0 +1,76 @@
+{
+  "common": {
+    "loading": "加载中...",
+    "error": "错误",
+    "retry": "重试",
+    "close": "关闭",
+    "save": "保存",
+    "cancel": "取消",
+    "confirm": "确认",
+    "search": "搜索",
+    "filter": "筛选",
+    "noData": "暂无数据"
+  },
+  "nav": {
+    "dashboard": "仪表盘",
+    "bots": "机器人",
+    "settings": "设置"
+  },
+  "status": {
+    "online": "在线",
+    "offline": "离线",
+    "stale": "数据陈旧",
+    "active": "活跃",
+    "connecting": "连接中",
+    "disconnected": "已断开"
+  },
+  "bot": {
+    "overview": "机器人总览",
+    "detail": "机器人详情",
+    "exchange": "交易所",
+    "user": "用户",
+    "equity": "权益",
+    "balance": "余额",
+    "positions": "持仓",
+    "orders": "订单",
+    "pnl": "盈亏",
+    "uptime": "运行时间",
+    "lastUpdate": "最后更新",
+    "viewDetails": "查看详情",
+    "noBots": "未找到机器人",
+    "searchPlaceholder": "搜索机器人..."
+  },
+  "position": {
+    "symbol": "币种",
+    "side": "方向",
+    "size": "数量",
+    "price": "价格",
+    "entryPrice": "开仓价格",
+    "markPrice": "标记价格",
+    "unrealizedPnl": "未实现盈亏",
+    "realizedPnl": "已实现盈亏",
+    "walletExposure": "仓位占比",
+    "long": "多头",
+    "short": "空头"
+  },
+  "connection": {
+    "wsConnected": "WebSocket 已连接",
+    "wsDisconnected": "WebSocket 已断开",
+    "reconnecting": "重新连接中...",
+    "lastUpdate": "最后更新",
+    "relayStatus": "Relay 状态"
+  },
+  "settings": {
+    "language": "语言",
+    "theme": "主题",
+    "light": "浅色",
+    "dark": "深色",
+    "preferences": "偏好设置"
+  },
+  "time": {
+    "justNow": "刚刚",
+    "minutesAgo": "{{count}} 分钟前",
+    "hoursAgo": "{{count}} 小时前",
+    "daysAgo": "{{count}} 天前"
+  }
+}
