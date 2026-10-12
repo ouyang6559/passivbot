@@ -258,7 +258,7 @@ export default function BotDetail() {
       </div>
 
       {/* Orders Section */}
-      <div className="surface-elevated p-6 md:p-8 animate-fade-in" style={{ animationDelay: '200ms' }}>
+      <div className="surface-elevated p-6 md:p-8 mb-6 animate-fade-in" style={{ animationDelay: '200ms' }}>
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-2xl font-bold text-[var(--text-primary)]">
             {t('bot.orders')}
@@ -310,6 +310,117 @@ export default function BotDetail() {
           </div>
         )}
       </div>
+
+      {/* Recent Events Section */}
+      <RecentEventsPanel events={bot.recentEvents || []} />
     </main>
+  )
+}
+
+function RecentEventsPanel({ events }) {
+  const { t } = useTranslation()
+  
+  const formatEventTime = (ts) => {
+    if (!ts) return '--'
+    const date = new Date(ts)
+    return date.toLocaleTimeString()
+  }
+
+  const getEventIcon = (kind) => {
+    if (kind?.includes('order')) {
+      return (
+        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 5" />
+        </svg>
+      )
+    }
+    if (kind?.includes('position')) {
+      return (
+        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+        </svg>
+      )
+    }
+    if (kind?.includes('fill')) {
+      return (
+        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+      )
+    }
+    return (
+      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+      </svg>
+    )
+  }
+
+  const getEventColor = (kind) => {
+    if (kind?.includes('order')) return 'var(--brand-primary)'
+    if (kind?.includes('position')) return 'var(--success)'
+    if (kind?.includes('fill')) return 'var(--warning)'
+    return 'var(--text-tertiary)'
+  }
+
+  return (
+    <div className="surface-elevated p-6 md:p-8 animate-fade-in" style={{ animationDelay: '300ms' }}>
+      <div className="flex items-center justify-between mb-6">
+        <h2 className="text-2xl font-bold text-[var(--text-primary)]">
+          {t('bot.recentEvents', 'Recent Events')}
+        </h2>
+        <span className="px-3 py-1 rounded-full text-sm font-medium bg-[var(--bg-secondary)] text-[var(--text-secondary)]">
+          {events.length}
+        </span>
+      </div>
+      {events.length === 0 ? (
+        <div className="text-center py-16">
+          <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-[var(--bg-secondary)] flex items-center justify-center">
+            <svg className="w-8 h-8 text-[var(--text-tertiary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+          </div>
+          <p className="text-[var(--text-secondary)] text-sm">No recent events</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {events.slice(0, 20).map((event, idx) => (
+            <div 
+              key={idx} 
+              className="flex items-start gap-3 p-3 rounded-lg hover:bg-[var(--bg-secondary)]/50 transition-colors group"
+            >
+              <div 
+                className="flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center"
+                style={{ 
+                  backgroundColor: `${getEventColor(event.kind)}15`,
+                  color: getEventColor(event.kind)
+                }}
+              >
+                {getEventIcon(event.kind)}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-sm font-semibold text-[var(--text-primary)]">
+                    {event.kind || 'event'}
+                  </span>
+                  {event.symbol && (
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--bg-secondary)] text-[var(--text-secondary)] font-medium">
+                      {event.symbol}
+                    </span>
+                  )}
+                </div>
+                {event.payload && (
+                  <div className="text-xs text-[var(--text-tertiary)] font-mono truncate">
+                    {JSON.stringify(event.payload).slice(0, 100)}
+                  </div>
+                )}
+              </div>
+              <div className="flex-shrink-0 text-xs text-[var(--text-tertiary)] font-mono tabular-nums">
+                {formatEventTime(event.ts)}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
