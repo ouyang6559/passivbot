@@ -114,6 +114,31 @@ assert.equal(P.relayStatusOf(undefined), 'offline');
 assert.equal(P.relayHealthAvailable({ status: 'ok' }), true);
 assert.equal(P.relayHealthAvailable({ status: 'degraded' }), false);
 assert.equal(P.relayHealthAvailable(null), false);
+const periodAccount = {
+  summary: { net_pnl: 18, last_event_ts: Date.UTC(2026, 1, 15, 12) },
+  daily: [
+    { period: '2025-12-17', net: 20, cum_net: 20 },
+    { period: '2025-12-18', net: 5, cum_net: 25 },
+    { period: '2026-02-15', net: 3, cum_net: 28 },
+  ],
+  weekly: [{ period: '2026-W07', net: 18, cum_net: 18 }],
+  monthly: [{ period: '2026-02', net: 18, cum_net: 18 }],
+  trailing_60d: {
+    gross: 13, fee: -1, net: 12, trades: 2, wins: 1, losses: 1,
+    pending_pnl_count: 1, synthetic_pnl_count: 0, unrecognized_pnl_count: 0,
+  },
+};
+assert.equal(P.pnlSummaryForPeriod(periodAccount, 'daily').net_pnl, 3);
+assert.equal(P.pnlSummaryForPeriod(periodAccount, 'trailing_60d').net_pnl, 12);
+assert.equal(P.pnlSummaryForPeriod(periodAccount, 'trailing_60d').win_rate, 0.5);
+assert.deepEqual(P.pnlCurvePointsForPeriod(periodAccount, 'weekly'), [
+  { label: '2026-W07', value: 18 },
+]);
+assert.deepEqual(P.pnlCurvePointsForPeriod(periodAccount, 'trailing_60d'), [
+  { label: '2025-12-17', value: 4 },
+  { label: '2025-12-18', value: 9 },
+  { label: '2026-02-15', value: 12 },
+]);
 assert.equal(P.isConnectionStale('connected', 1000, 200000, 120000), true);
 assert.equal(P.isConnectionStale('connecting', 1000, 200000, 120000), false);
 assert.equal(P.isConnectionStale('connected', null, 200000, 120000), false);

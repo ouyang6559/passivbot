@@ -9,6 +9,11 @@ since the latest release tag; these features may already be available when insta
 - Show Relay health separately from the WebSocket connection and refresh it periodically, so a
   disconnected stream or unavailable relay is visible without conflating the two states. Format
   PnL coverage dates using the selected interface language.
+- Fix misleading PnL labels: the cumulative chart now labels its first and last values, and
+  summary/row counts and profitability labels explicitly refer to fills. Summary cards and the
+  chart now follow the selected period; daily, weekly, and monthly views summarize their latest
+  bucket, while rolling windows use their exact selected range. Add per-symbol long/short net PnL
+  and contribution shares for the selected period.
 
 - Fix non-USDT live accounts (e.g. a USDC-settled Binance subaccount) dropping every approved
   coin at startup. The first-timestamp preload refreshed markets without the account quote,

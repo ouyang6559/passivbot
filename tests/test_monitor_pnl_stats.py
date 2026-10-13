@@ -29,6 +29,7 @@ def _event(
     fee_paid=-0.1,
     pnl_status="complete",
     pnl_source="authoritative",
+    position_side="long",
 ):
     return {
         "id": event_id,
@@ -45,7 +46,7 @@ def _event(
         "pnl_status": pnl_status,
         "pnl_source": pnl_source,
         "pb_order_type": "entry",
-        "position_side": "long",
+        "position_side": position_side,
         "client_order_id": "oid-1",
         "fees": None,
         "raw": [],
@@ -59,6 +60,7 @@ class _FakeEvent:
         self.timestamp = payload["timestamp"]
         self.symbol = payload["symbol"]
         self.side = payload["side"]
+        self.position_side = payload.get("position_side", "")
         self.pnl = payload["pnl"]
         self.fee_paid = payload["fee_paid"]
         self.pnl_status = payload.get("pnl_status", "complete")
@@ -190,7 +192,38 @@ def test_symbol_ranking_and_win_rate():
     assert eth["win_rate"] == pytest.approx(1.0)
 
 
-def test_pending_and_synthetic_rows_are_visible_but_excluded_from_totals():
+def test_period_symbol_long_short_contributions_use_period_net(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        monitor_pnl_stats,
+        "_load_fill_events_module",
+        lambda: SimpleNamespace(fill_event_net_pnl=lambda ev: ev.pnl + ev.fee_paid),
+    )
+    payloads = [
+        _event(TS_DAY3, event_id="long", symbol="BTC/USDT", pnl=12.0, fee_paid=-1.0,
+               position_side="long"),
+        _event(TS_DAY3, event_id="short", symbol="BTC/USDT", pnl=-2.0, fee_paid=0.0,
+               position_side="short"),
+    ]
+    stats = aggregate_events(_events(payloads), baseline_equity=1000.0)
+    bucket = stats["daily"][-1]
+    symbol = bucket["symbols"][0]
+    assert bucket["net"] == pytest.approx(9.0)
+    assert symbol["long_net"] == pytest.approx(11.0)
+    assert symbol["short_net"] == pytest.approx(-2.0)
+    assert symbol["long_net_ratio"] == pytest.approx(11.0 / 9.0)
+    assert symbol["short_net_ratio"] == pytest.approx(-2.0 / 9.0)
+
+
+def test_pending_and_synthetic_rows_are_visible_but_excluded_from_totals(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        monitor_pnl_stats,
+        "_load_fill_events_module",
+        lambda: SimpleNamespace(fill_event_net_pnl=lambda ev: ev.pnl + ev.fee_paid),
+    )
     payloads = _base_events() + [
         _event(
             TS_DAY2,
@@ -227,6 +260,10 @@ def test_pending_and_synthetic_rows_are_visible_but_excluded_from_totals():
     assert summary["unrecognized_pnl_count"] == 1
     assert summary["unrecognized_pnl_sum"] == pytest.approx(250.0)
     assert [row["trades"] for row in stats["daily"]] == [1, 1, 1]
+    assert stats["daily"][1]["pending_pnl_count"] == 1
+    assert stats["trailing_60d"]["pending_pnl_count"] == 1
+    assert stats["trailing_60d"]["synthetic_pnl_count"] == 1
+    assert stats["trailing_60d"]["unrecognized_pnl_count"] == 1
 
 
 def test_return_rate_unavailable_without_baseline():
@@ -423,6 +460,7 @@ const svg = buildPnlCurveSvg([
 assert.match(svg, /<polyline/);
 assert.match(svg, /var\\(--ok\\)/);
 assert.match(svg, /2026-03-31/);
+assert.match(svg, />99\\.50<.*>-?78\\.50</s);
 assert.ok(!svg.includes('NaN'));
 const negative = buildPnlCurveSvg([
   {label: 'a', value: 10},
@@ -430,7 +468,8 @@ const negative = buildPnlCurveSvg([
 ]);
 assert.match(negative, /var\\(--bad\\)/);
 assert.match(negative, /<line [^>]*class="curve-zero"/);
-assert.match(buildPnlCurveSvg([{label: 'x', value: 1}]), /No data available/);
+assert.match(negative, />10\\.00<.*>-5\\.00</s);
+assert.ok(buildPnlCurveSvg([{label: 'x', value: 1}]).includes('1.00'));
 assert.match(buildPnlCurveSvg([]), /No data available/);
 assert.match(buildPnlCurveSvg([{label: 'x', value: null}]), /No data available/);
 """
