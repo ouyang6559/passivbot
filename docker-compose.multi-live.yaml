@@ -5,7 +5,7 @@
 #   local  本地构建（首次需先 build，arm64 主机会走 QEMU 模拟构建 amd64）
 #   hub    Docker Hub 已推送镜像（直接 pull）
 #
-# 镜像默认 ouyang6559/passivbot-live:feature-usdc-quote-support，
+# 镜像默认 ouyang6559/passivbot-live:8.2.1.dev0，
 # 可用环境变量 PB_LIVE_IMAGE 覆盖。
 #
 # ─── 用法 ───────────────────────────────────────────────────
@@ -26,7 +26,7 @@
 # ─── 环境变量 ───────────────────────────────────────────────
 #
 # 通用
-#   PB_LIVE_IMAGE       镜像名:标签  默认 ouyang6559/passivbot-live:feature-usdc-quote-support
+#   PB_LIVE_IMAGE       镜像名:标签  默认 ouyang6559/passivbot-live:8.2.1.dev0
 #   PB_BUILD_PLATFORM   构建平台      默认 linux/amd64（arm64 主机需 QEMU 模拟）
 #
 # live-01
@@ -76,7 +76,7 @@ services:
 
   passivbot-live-01-local:
     <<: *live-defaults
-    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:8.2.1.dev0}
     container_name: passivbot-live-01
     profiles: ["local"]
     build:
@@ -98,7 +98,7 @@ services:
 
   passivbot-live-01-hub:
     <<: *live-defaults
-    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:8.2.1.dev0}
     container_name: passivbot-live-01
     profiles: ["hub"]
     environment:
@@ -119,7 +119,7 @@ services:
 
   passivbot-live-02-local:
     <<: *live-defaults
-    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:8.2.1.dev0}
     container_name: passivbot-live-02
     profiles: ["local"]
     build:
@@ -141,7 +141,7 @@ services:
 
   passivbot-live-02-hub:
     <<: *live-defaults
-    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:8.2.1.dev0}
     container_name: passivbot-live-02
     profiles: ["hub"]
     environment:
@@ -165,7 +165,7 @@ services:
   # ═══════════════════════════════════════════════════════════
 
   passivbot-monitor-local:
-    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:8.2.1.dev0}
     container_name: passivbot-monitor
     profiles: ["local"]
     build:
@@ -200,7 +200,7 @@ services:
         max-file: "3"
 
   passivbot-monitor-hub:
-    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:feature-usdc-quote-support}
+    image: ${PB_LIVE_IMAGE:-ouyang6559/passivbot-live:8.2.1.dev0}
     container_name: passivbot-monitor
     profiles: ["hub"]
     restart: unless-stopped
