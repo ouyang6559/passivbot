@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -11,10 +12,10 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
-from aiohttp import web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 import monitor_pnl_stats
-from monitor_auth import auth_middleware, login as _auth_login, logout as _auth_logout, status as _auth_status
+from monitor_auth import AUTH_ORIGINS_KEY, auth_middleware, login as _auth_login, logout as _auth_logout, status as _auth_status
 
 
 MonitorKey = tuple[str, str]
@@ -23,6 +24,9 @@ _DASHBOARD_ASSETS = {
     "dashboard.css": ("dashboard.css", "text/css"),
     "dashboard.js": ("dashboard.js", "application/javascript"),
 }
+_CMC_CACHE: tuple[float, list[dict[str, Any]]] | None = None
+_CMC_CACHE_TTL_SECONDS = 900
+_CMC_FETCH_LOCK = asyncio.Lock()
 
 
 @dataclass
@@ -734,6 +738,59 @@ async def _handle_health(request: web.Request) -> web.Response:
     return web.json_response(relay.build_health_payload())
 
 
+async def _handle_coin_candidates(request: web.Request) -> web.Response:
+    """Proxy a bounded CoinMarketCap listing without exposing its API key to browsers."""
+    global _CMC_CACHE
+    api_key = os.environ.get("PB_CMC_API_KEY", "").strip()
+    if not api_key:
+        raise web.HTTPServiceUnavailable(text="CoinMarketCap API key is not configured")
+    async with _CMC_FETCH_LOCK:
+        now = time.monotonic()
+        if _CMC_CACHE is None or now - _CMC_CACHE[0] >= _CMC_CACHE_TTL_SECONDS:
+            timeout = ClientTimeout(total=20)
+            try:
+                async with ClientSession(timeout=timeout) as session:
+                    async with session.get(
+                        "https://pro-api.coinmarketcap.com/v1/cryptocurrency/listings/latest",
+                        params={"convert": "USD", "limit": "500", "sort": "market_cap"},
+                        headers={"X-CMC_PRO_API_KEY": api_key},
+                    ) as response:
+                        if response.status != 200:
+                            logging.warning("[monitor-relay] CoinMarketCap returned HTTP %s", response.status)
+                            raise web.HTTPBadGateway(text="CoinMarketCap request failed")
+                        payload = await response.json()
+                rows = payload.get("data") if isinstance(payload, dict) else None
+                if not isinstance(rows, list):
+                    raise web.HTTPBadGateway(text="CoinMarketCap returned an invalid listing")
+                coins = []
+                for row in rows:
+                    if not isinstance(row, dict) or not row.get("symbol"):
+                        continue
+                    quote = (row.get("quote") or {}).get("USD") or {}
+                    coins.append({
+                        "id": row.get("id"),
+                        "symbol": str(row["symbol"]).upper(),
+                        "name": str(row.get("name") or row["symbol"]),
+                        "rank": row.get("cmc_rank"),
+                        "price_usd": quote.get("price"),
+                        "market_cap_usd": quote.get("market_cap"),
+                        "volume_24h_usd": quote.get("volume_24h"),
+                    })
+                _CMC_CACHE = (time.monotonic(), coins)
+            except web.HTTPException:
+                raise
+            except (ClientError, TimeoutError, ValueError, TypeError) as exc:
+                logging.warning("[monitor-relay] CoinMarketCap listing unavailable: %s", type(exc).__name__)
+                raise web.HTTPBadGateway(text="CoinMarketCap is temporarily unavailable") from exc
+    query = request.query.get("q", "").strip().casefold()[:80]
+    coins = _CMC_CACHE[1]
+    if query:
+        coins = [coin for coin in coins if query in coin["name"].casefold() or query in coin["symbol"].casefold()]
+    response = web.json_response({"provider": "CoinMarketCap", "coins": coins, "cached": time.monotonic() - _CMC_CACHE[0] > 1})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 async def _handle_snapshot(request: web.Request) -> web.Response:
     relay = _relay_from_app(request.app)
     exchange = request.query.get("exchange")
@@ -870,8 +927,10 @@ def create_monitor_relay_app(
         raise ValueError("at least one monitor origin must be allowed")
     app = web.Application(middlewares=[auth_middleware, _validate_monitor_host])
     app[ORIGINS_APP_KEY] = origins
+    app[AUTH_ORIGINS_KEY] = origins
     app[RELAY_APP_KEY] = relay
     app.router.add_get("/health", _handle_health)
+    app.router.add_get("/coin-candidates", _handle_coin_candidates)
     app.router.add_get("/auth/status", _auth_status)
     app.router.add_post("/auth/login", _auth_login)
     app.router.add_post("/auth/logout", _auth_logout)

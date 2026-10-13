@@ -88,6 +88,15 @@ body {
 .login-card input { min-height: 44px; width: 100%; padding: .6rem; border: 1px solid var(--line-strong); border-radius: .65rem; font: inherit; }
 .login-error { margin: 0; color: var(--bad); }
 
+.coin-picker { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.coin-picker-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
+.coin-picker-controls .search-field { flex: 1 1 16rem; }
+.coin-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr)); gap: .5rem; margin: .8rem 0; }
+.coin-picker-item { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 44px; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--surface); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.coin-picker-item:hover, .coin-picker-item[aria-pressed="true"] { border-color: var(--brand); background: rgba(196, 100, 45, .12); }
+.coin-picker-rank { color: var(--muted); font: .78rem var(--mono); white-space: nowrap; }
+.coin-picker h3 { margin: 1rem 0 .3rem; font-size: 1rem; }
+
 .mono {
   font-family: var(--mono);
 }

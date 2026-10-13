@@ -32,6 +32,11 @@ set, authentication remains disabled for backwards compatibility. Do not expose 
 relay to an untrusted network. For TLS-terminating reverse proxies set
 `PB_MONITOR_COOKIE_SECURE=1` in the relay environment so the session cookie is Secure.
 
+The Settings page also has a CoinMarketCap picker. Set `PB_CMC_API_KEY` on the relay; the key
+stays server-side and the relay caches the latest 500 USD listings for 15 minutes. Chosen symbols
+are saved only in that browser and can be copied for review. This read-only dashboard does not
+write a selected list into a bot configuration.
+
 The relay is intended to be a single long-running process per repo checkout:
 
 1. Start it before or after any bot.

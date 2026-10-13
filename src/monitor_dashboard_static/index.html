@@ -311,6 +311,24 @@
           <span>Passivbot Monitor</span>
           <span class="mono" id="settings-origin">--</span>
         </p>
+        <div class="coin-picker">
+          <div class="panel-head">
+            <h2 data-i18n="coins.title">CoinMarketCap coin picker</h2>
+            <span class="panel-tag" id="coin-picker-count">0</span>
+          </div>
+          <div class="coin-picker-controls">
+            <label class="search-field">
+              <span class="visually-hidden" data-i18n="common.search">Search</span>
+              <input id="coin-search" type="search" autocomplete="off" data-i18n-placeholder="coins.search" placeholder="Search coins">
+            </label>
+            <button type="button" class="primary-button" id="coin-load" data-i18n="coins.load">Load listings</button>
+            <button type="button" class="ghost-button" id="coin-copy" data-i18n="coins.copy">Copy selected</button>
+          </div>
+          <p class="muted-line" id="coin-picker-status" aria-live="polite"></p>
+          <div class="coin-picker-grid" id="coin-picker-results"></div>
+          <h3 data-i18n="coins.selected">Selected coins</h3>
+          <div class="coin-picker-grid" id="coin-picker-selected"></div>
+        </div>
       </section>
     </section>
   </main>

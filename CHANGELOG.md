@@ -9,6 +9,9 @@ since the latest release tag; these features may already be available when insta
 - Add optional monitor dashboard login with an expiring HttpOnly session cookie. Configure
   `PB_MONITOR_USERNAME` and `PB_MONITOR_PASSWORD`; remote access still requires HTTPS and an
   explicitly allowed origin.
+- Add an authenticated CoinMarketCap coin picker to monitor settings. It uses a server-side
+  `PB_CMC_API_KEY`, caches bounded listing results, and keeps selected symbols in browser-local
+  preferences for review or copying; it does not edit a bot configuration.
 - Bump the development package and live-container image version to `8.2.1.dev0`.
 - Show Relay health separately from the WebSocket connection and refresh it periodically, so a
   disconnected stream or unavailable relay is visible without conflating the two states. Format
