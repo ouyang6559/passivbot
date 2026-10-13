@@ -214,6 +214,12 @@ def test_period_symbol_long_short_contributions_use_period_net(monkeypatch):
     assert symbol["short_net"] == pytest.approx(-2.0)
     assert symbol["long_net_ratio"] == pytest.approx(11.0 / 9.0)
     assert symbol["short_net_ratio"] == pytest.approx(-2.0 / 9.0)
+    assert symbol["long_gross"] == pytest.approx(12.0)
+    assert symbol["short_gross"] == pytest.approx(-2.0)
+    assert symbol["long_fee"] == pytest.approx(-1.0)
+    assert symbol["short_fee"] == pytest.approx(0.0)
+    assert symbol["long_fee_ratio"] == pytest.approx(1.0)
+    assert symbol["short_fee_ratio"] == pytest.approx(0.0)
 
 
 def test_pending_and_synthetic_rows_are_visible_but_excluded_from_totals(monkeypatch):

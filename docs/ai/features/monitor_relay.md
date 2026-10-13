@@ -22,6 +22,10 @@
 9. `/pnl_stats` selects accounts from discovered monitor roots with `active_only=False`, so offline bots keep statistics. The return-rate baseline comes from the bot's persisted `state.latest.json` equity; a missing or malformed equity yields `baseline_equity: null` and `return_rate: null`.
 10. PnL-stats payloads are cached per key with a short TTL (default 10 s, `pnl_stats_ttl_ms`); the cache is bounded and evicts expired entries first. The relay never creates fill-cache directories: a missing cache is reported, not initialized.
 11. A new dashboard asset file must be added to the `_DASHBOARD_ASSETS` allowlist or it 404s.
+12. Per-symbol long/short net PnL and fee breakdowns use the selected period. Net contribution
+    shares use that period's total net PnL as the denominator; long/short fee shares use the
+    absolute period fee total. Side values are attributed only from the fill's explicit
+    `position_side`; unknown sides remain in symbol/account totals without inferred attribution.
 
 ## Validation
 
@@ -34,6 +38,8 @@
 7. `/pnl_stats` should work without binding sockets: filtered and unfiltered bundles, both-filters-required errors, unknown-root 404, missing-cache unavailability without directory creation, and baseline equity from the persisted snapshot.
 8. PnL aggregation tests should cover period buckets, symbol ranking, fee/net splits, pending/synthetic exclusion, null-baseline return rates, and legacy-contract cache rejection.
 9. The dashboard PnL curve helper should stay a self-contained function exercisable by the node slice smoke.
+10. Period symbol rows should reconcile long/short gross PnL and fees to explicit position-side
+    fills, and their displayed shares should use the selected period totals.
 
 ## Key Code
 
