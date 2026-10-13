@@ -85,6 +85,10 @@ def _empty_symbol_bucket(symbol: str) -> Dict[str, Any]:
         "trades": 0,
         "wins": 0,
         "losses": 0,
+        "long_net": 0.0,
+        "short_net": 0.0,
+        "long_trades": 0,
+        "short_trades": 0,
     }
 
 
@@ -95,6 +99,11 @@ def _empty_bucket(period: str) -> Dict[str, Any]:
         "fee": 0.0,
         "net": 0.0,
         "trades": 0,
+        "wins": 0,
+        "losses": 0,
+        "pending_pnl_count": 0,
+        "synthetic_pnl_count": 0,
+        "unrecognized_pnl_count": 0,
         "symbols": {},
     }
 
@@ -107,6 +116,7 @@ def _accumulate_symbol(
     fee: float,
     net: float,
     side: str,
+    position_side: str,
 ) -> None:
     sb = bucket["symbols"].setdefault(symbol, _empty_symbol_bucket(symbol))
     sb["gross"] = float(sb["gross"] + gross)
@@ -117,6 +127,12 @@ def _accumulate_symbol(
         sb["wins"] += 1
     elif net < 0.0:
         sb["losses"] += 1
+    if position_side == "long":
+        sb["long_net"] = float(sb["long_net"] + net)
+        sb["long_trades"] += 1
+    elif position_side == "short":
+        sb["short_net"] = float(sb["short_net"] + net)
+        sb["short_trades"] += 1
 
 
 def _finalize_symbol_rows(
@@ -131,6 +147,8 @@ def _finalize_symbol_rows(
         sb["win_rate"] = sb["wins"] / decided if decided else None
         # Net contribution of this symbol relative to the period's total net.
         sb["net_ratio"] = sb["net"] / period_net if period_net else None
+        sb["long_net_ratio"] = sb["long_net"] / period_net if period_net else None
+        sb["short_net_ratio"] = sb["short_net"] / period_net if period_net else None
         # Fee share consumed by this symbol within the period.
         sb["fee_ratio"] = abs(sb["fee"]) / abs(period_fee) if period_fee else None
         rows.append(sb)
@@ -254,12 +272,24 @@ def aggregate_events(
             else:
                 unrecognized_count += 1
                 unrecognized_sum = float(unrecognized_sum + net)
+            for buckets, key in (
+                (daily, _day_key(ts)),
+                (weekly, _iso_week_key(ts)),
+                (monthly, _month_key(ts)),
+            ):
+                buckets.setdefault(key, _empty_bucket(key))[kind + "_pnl_count"] += 1
+            if last_ts is not None:
+                for key, days, _label in TRAILING_WINDOWS:
+                    if ts >= last_ts - days * _MS_PER_DAY:
+                        field = kind + "_pnl_count"
+                        trailing[key][field] += 1
             continue
 
         gross = float(getattr(ev, "pnl", 0.0) or 0.0)
         fee = float(getattr(ev, "fee_paid", 0.0) or 0.0)
         symbol = str(getattr(ev, "symbol", "") or "")
         side = str(getattr(ev, "side", "") or "").lower()
+        position_side = str(getattr(ev, "position_side", "") or "").lower()
 
         gross_total = float(gross_total + gross)
         fee_total = float(fee_total + fee)
@@ -284,8 +314,13 @@ def aggregate_events(
             bucket["fee"] = float(bucket["fee"] + fee)
             bucket["net"] = float(bucket["net"] + net)
             bucket["trades"] += 1
+            if net > 0.0:
+                bucket["wins"] += 1
+            elif net < 0.0:
+                bucket["losses"] += 1
             _accumulate_symbol(
-                bucket, symbol=symbol, gross=gross, fee=fee, net=net, side=side
+                bucket, symbol=symbol, gross=gross, fee=fee, net=net, side=side,
+                position_side=position_side,
             )
 
         for key, days, _label in TRAILING_WINDOWS:
@@ -295,8 +330,13 @@ def aggregate_events(
                 tb["fee"] = float(tb["fee"] + fee)
                 tb["net"] = float(tb["net"] + net)
                 tb["trades"] += 1
+                if net > 0.0:
+                    tb["wins"] += 1
+                elif net < 0.0:
+                    tb["losses"] += 1
                 _accumulate_symbol(
-                    tb, symbol=symbol, gross=gross, fee=fee, net=net, side=side
+                    tb, symbol=symbol, gross=gross, fee=fee, net=net, side=side,
+                    position_side=position_side,
                 )
 
         symbol_bucket = symbols.setdefault(

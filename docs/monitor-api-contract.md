@@ -64,6 +64,10 @@ PnL 计算见 `src/monitor_pnl_stats.py`。
 - `pnl_stats` 中 `available: false`（无缓存、旧契约缓存或文件不可读）时展示"盈亏数据不可用"及原因，不展示统计值。
 - 累计收益曲线跳过 `cum_net` 缺失的点，不做插值补零。
 - `return_rate` 为 `null` 时显示 `--`（baseline 不可得时 relay 也不臆造数值）。
+- `summary.trades` / period 和 symbol 行的 `trades` 是已纳入统计的 authoritative fill-event 行数，不是完整开平仓交易轮次；胜率按正/负净 PnL 的成交行计算，零 PnL 成交不计入胜负分母。
+- 日/周/月汇总卡片、单点净盈亏图和币种明细统一取所选粒度中最新的一个 bucket；滚动窗口使用窗口精确汇总。币种净占比以及多/空占比的分母均为所选 bucket 的总净盈亏；多/空净盈亏按成交记录的 `position_side` 归属，缺失方向不做推断。
+- `trailing_{60,90,180,365}d` buckets add `pending_pnl_count`、`synthetic_pnl_count` 和 `unrecognized_pnl_count` for the exact same timestamp window; those rows remain excluded from PnL totals.
+- 累计曲线左右端标签分别对应首日和末日累计值；不得把序列极值误标为时间端点值。
 
 ## 5. 已知兼容性限制
 

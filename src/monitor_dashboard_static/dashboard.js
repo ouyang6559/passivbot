@@ -20,6 +20,7 @@
   var RECONNECT_JITTER_MS = 500;
   var SNAPSHOT_POLL_MS = 3000;
   var HEALTH_POLL_MS = 15000;
+  var MS_PER_DAY = 86400000;
   var MAX_MARKET_ROWS = 60;
   var MAX_EVENT_ROWS = 10;
   var MAX_TRAILING_ROWS = 12;
@@ -152,14 +153,18 @@
         netPnl: "Net PnL",
         grossPnl: "Gross PnL",
         fees: "Fees",
-        trades: "Trades",
-        winRate: "Win Rate",
+        trades: "Fills",
+        winRate: "Profitable fills",
         period: "Period",
         netShare: "Net %",
+        longContribution: "Long PnL",
+        longShare: "Long %",
+        shortContribution: "Short PnL",
+        shortShare: "Short %",
         cumulative: "Cumulative",
         returnRate: "Return",
         feeShare: "Fee %",
-        winLoss: "W / L",
+        winLoss: "Profit / loss fills",
         baseline: "baseline",
         fills_one: "{{count}} fill",
         fills_other: "{{count}} fills",
@@ -320,14 +325,18 @@
         netPnl: "净盈亏",
         grossPnl: "毛盈亏",
         fees: "手续费",
-        trades: "交易次数",
-        winRate: "胜率",
+        trades: "成交笔数",
+        winRate: "盈利成交占比",
         period: "周期",
         netShare: "净占比",
+        longContribution: "多头净盈亏",
+        longShare: "多头占比",
+        shortContribution: "空头净盈亏",
+        shortShare: "空头占比",
         cumulative: "累计",
         returnRate: "收益率",
         feeShare: "手续费占比",
-        winLoss: "盈 / 亏",
+        winLoss: "盈利 / 亏损成交",
         baseline: "基准",
         fills_other: "{{count}} 笔成交",
         since: "起始 {{date}}",
@@ -530,6 +539,75 @@
   function isConnectionStale(connectionState, lastUpdateTs, nowMs, thresholdMs) {
     var threshold = thresholdMs === undefined ? STALE_HINT_MS : thresholdMs;
     return connectionState === "connected" && !isMissing(lastUpdateTs) && Number(nowMs) - Number(lastUpdateTs) > threshold;
+  }
+
+  var TRAILING_PNL_DAYS = {
+    trailing_60d: 60,
+    trailing_90d: 90,
+    trailing_180d: 180,
+    trailing_365d: 365
+  };
+
+  function pnlSummaryForPeriod(account, period) {
+    var summary = (account && account.summary) || {};
+    var days = TRAILING_PNL_DAYS[period];
+    var bucket;
+    if (days) {
+      bucket = (account && account[period]) || {};
+    } else {
+      var rows = account && Array.isArray(account[period]) ? account[period] : [];
+      bucket = rows.length ? rows[rows.length - 1] : {};
+    }
+    var wins = Number(bucket.wins || 0);
+    var losses = Number(bucket.losses || 0);
+    var decided = wins + losses;
+    return Object.assign({}, summary, {
+      gross_pnl: bucket.gross,
+      fee_paid: bucket.fee,
+      net_pnl: bucket.net,
+      trades: bucket.trades,
+      wins: wins,
+      losses: losses,
+      win_rate: decided ? wins / decided : null,
+      pending_pnl_count: bucket.pending_pnl_count || 0,
+      synthetic_pnl_count: bucket.synthetic_pnl_count || 0,
+      unrecognized_pnl_count: bucket.unrecognized_pnl_count || 0
+    });
+  }
+
+  function pnlCurvePointsForPeriod(account, period) {
+    if (!account) return [];
+    if (!TRAILING_PNL_DAYS[period]) {
+      var periodRows = Array.isArray(account[period]) ? account[period] : [];
+      if (!periodRows.length) return [];
+      var latest = periodRows[periodRows.length - 1];
+      return [{ label: latest.period, value: latest.net }];
+    }
+    var bucket = account[period] || {};
+    var lastTs = Number((account.summary || {}).last_event_ts);
+    if (!isFinite(lastTs)) return [];
+    var cutoff = lastTs - TRAILING_PNL_DAYS[period] * MS_PER_DAY;
+    var rows = (Array.isArray(account.daily) ? account.daily : []).filter(function (row) {
+      var dayStart = Date.parse(String(row.period || "") + "T00:00:00Z");
+      return isFinite(dayStart) && dayStart + MS_PER_DAY > cutoff && dayStart <= lastTs;
+    }).slice().sort(function (a, b) {
+      return String(a.period).localeCompare(String(b.period));
+    });
+    if (!rows.length) return [];
+
+    // Daily buckets are complete UTC days. Reconcile the first (possibly partial)
+    // day to the exact trailing-window total produced from fill timestamps.
+    var laterNet = rows.slice(1).reduce(function (sum, row) {
+      return sum + Number(row.net || 0);
+    }, 0);
+    var cumulative = 0;
+    return rows.map(function (row, index) {
+      var net = index === 0
+        ? Number(bucket.net || 0) - laterNet
+        : Number(row.net || 0);
+      cumulative += net;
+      return { label: row.period, value: cumulative };
+    });
   }
 
   var SEARCHABLE_FIELDS = ["positions", "open_orders", "market", "trailing", "forager", "unstuck"];
@@ -819,6 +897,8 @@
     relayStatusOf: relayStatusOf,
     relayHealthAvailable: relayHealthAvailable,
     isConnectionStale: isConnectionStale,
+    pnlSummaryForPeriod: pnlSummaryForPeriod,
+    pnlCurvePointsForPeriod: pnlCurvePointsForPeriod,
     botMatchesSearch: botMatchesSearch,
     filterBots: filterBots,
     countBotsByStatus: countBotsByStatus,
@@ -1681,12 +1761,30 @@
     els.pnlCurve.innerHTML = "";
     els.pnlCurve.appendChild(emptyNode(message));
     els.pnlPeriodBody.innerHTML = rowEmpty(8, message);
-    els.pnlSymbolsBody.innerHTML = rowEmpty(9, message);
+    els.pnlSymbolsBody.innerHTML = rowEmpty(13, message);
   }
 
   function renderPnlMeta(account) {
     var coverage = account.coverage || {};
-    var parts = [t("pnl.fills", { count: formatNumber(account.events_loaded, 0) })];
+    var eventCount = account.events_loaded;
+    var selectedPeriod = "";
+    if (TRAILING_PNL_DAYS[store.pnl.period]) {
+      var bucket = account[store.pnl.period] || {};
+      eventCount = Number(bucket.trades || 0)
+        + Number(bucket.pending_pnl_count || 0)
+        + Number(bucket.synthetic_pnl_count || 0)
+        + Number(bucket.unrecognized_pnl_count || 0);
+    } else {
+      var periodRows = Array.isArray(account[store.pnl.period]) ? account[store.pnl.period] : [];
+      var latest = periodRows.length ? periodRows[periodRows.length - 1] : null;
+      eventCount = latest ? Number(latest.trades || 0)
+        + Number(latest.pending_pnl_count || 0)
+        + Number(latest.synthetic_pnl_count || 0)
+        + Number(latest.unrecognized_pnl_count || 0) : 0;
+      if (latest) selectedPeriod = latest.period || "";
+    }
+    var parts = [t("pnl.fills", { count: formatNumber(eventCount, 0) })];
+    if (selectedPeriod) parts.push(selectedPeriod);
     var coveredStart = Number(coverage.covered_start_ms || 0);
     if (coveredStart) parts.push(t("pnl.since", { date: formatDateOnly(coveredStart, store.language) }));
     var gaps = Number(coverage.total_gaps || 0);
@@ -1698,7 +1796,7 @@
   }
 
   function renderPnlSummaryCards(account) {
-    var summary = account.summary || {};
+    var summary = pnlSummaryForPeriod(account, store.pnl.period);
     var rows = [
       [t("pnl.netPnl"), formatSigned(summary.net_pnl, 2), signedToneClass(summary.net_pnl)],
       [t("pnl.grossPnl"), formatSigned(summary.gross_pnl, 2), signedToneClass(summary.gross_pnl)],
@@ -1745,7 +1843,7 @@
   function renderPnlSymbols(account) {
     var rows = pnlPeriodSymbolRows(account, store.pnl.period).slice(0, PNL_SYMBOL_LIMIT);
     if (!rows.length) {
-      els.pnlSymbolsBody.innerHTML = rowEmpty(9, t("pnl.emptySymbols"));
+      els.pnlSymbolsBody.innerHTML = rowEmpty(13, t("pnl.emptySymbols"));
       return;
     }
     els.pnlSymbolsBody.innerHTML = rows.map(function (row) {
@@ -1753,6 +1851,10 @@
         + cellHtml(t("position.symbol"), shortSymbol(row.symbol))
         + cellHtml(t("pnl.netPnl"), formatSigned(row.net, 2), "num " + signedToneClass(row.net))
         + cellHtml(t("pnl.netShare"), isMissing(row.net_ratio) ? PLACEHOLDER : formatRatioPercent(row.net_ratio, 2), "num " + signedToneClass(row.net_ratio))
+        + cellHtml(t("pnl.longContribution"), formatSigned(row.long_net, 2), "num " + signedToneClass(row.long_net))
+        + cellHtml(t("pnl.longShare"), isMissing(row.long_net_ratio) ? PLACEHOLDER : formatRatioPercent(row.long_net_ratio, 2), "num " + signedToneClass(row.long_net_ratio))
+        + cellHtml(t("pnl.shortContribution"), formatSigned(row.short_net, 2), "num " + signedToneClass(row.short_net))
+        + cellHtml(t("pnl.shortShare"), isMissing(row.short_net_ratio) ? PLACEHOLDER : formatRatioPercent(row.short_net_ratio, 2), "num " + signedToneClass(row.short_net_ratio))
         + cellHtml(t("pnl.grossPnl"), formatSigned(row.gross, 2), "num " + signedToneClass(row.gross))
         + cellHtml(t("pnl.fees"), formatSigned(row.fee, 2), "num")
         + cellHtml(t("pnl.feeShare"), isMissing(row.fee_ratio) ? PLACEHOLDER : formatRatioPercent(row.fee_ratio, 2), "num")
@@ -1771,11 +1873,17 @@
       return point && !isMissing(point.value);
     });
     var svgAttrs = "viewBox=\"0 0 " + width + " " + height + "\" role=\"img\" aria-label=\"" + escapeHtml(t("pnl.cumulative")) + "\"";
-    if (rows.length < 2) {
+    if (rows.length === 0) {
       return "<svg " + svgAttrs + "><text x=\"" + pad + "\" y=\"" + Math.round(height / 2)
         + "\" class=\"curve-label\">" + escapeHtml(t("common.noData")) + "</text></svg>";
     }
     var values = rows.map(function (point) { return Number(point.value); });
+    if (rows.length === 1) {
+      return "<svg " + svgAttrs + "><text x=\"" + Math.round(width / 2) + "\" y=\"" + Math.round(height / 2)
+        + "\" text-anchor=\"middle\" class=\"curve-label\">" + escapeHtml(formatNumber(values[0], 2))
+        + "</text><text x=\"" + Math.round(width / 2) + "\" y=\"" + (height - 3)
+        + "\" text-anchor=\"middle\" class=\"curve-label\">" + escapeHtml(rows[0].label || "") + "</text></svg>";
+    }
     var min = Math.min.apply(null, values.concat([0]));
     var max = Math.max.apply(null, values.concat([0]));
     var span = max - min || 1;
@@ -1796,9 +1904,9 @@
     parts.push("<text x=\"" + (width - pad) + "\" y=\"" + (height - 3)
       + "\" text-anchor=\"end\" class=\"curve-label\">" + escapeHtml(rows[rows.length - 1].label || "") + "</text>");
     parts.push("<text x=\"" + pad + "\" y=\"12\" class=\"curve-label\">"
-      + escapeHtml(formatNumber(Math.max.apply(null, values), 2)) + "</text>");
+      + escapeHtml(formatNumber(values[0], 2)) + "</text>");
     parts.push("<text x=\"" + (width - pad) + "\" y=\"12\" text-anchor=\"end\" class=\"curve-label\">"
-      + escapeHtml(formatNumber(Math.min.apply(null, values), 2)) + "</text>");
+      + escapeHtml(formatNumber(values[values.length - 1], 2)) + "</text>");
     parts.push("</svg>");
     return parts.join("");
   }
@@ -1876,9 +1984,7 @@
     els.pnlBaseline.textContent = t("pnl.baseline") + " "
       + (isMissing(account.baseline_equity) ? PLACEHOLDER : formatNumber(account.baseline_equity, 2));
     renderPnlSummaryCards(account);
-    var curveRows = (Array.isArray(account.daily) ? account.daily : []).map(function (row) {
-      return { label: row.period, value: row.cum_net };
-    });
+    var curveRows = pnlCurvePointsForPeriod(account, store.pnl.period);
     els.pnlCurve.innerHTML = buildPnlCurveSvg(curveRows);
     renderPnlPeriodTable(account);
     renderPnlSymbols(account);
