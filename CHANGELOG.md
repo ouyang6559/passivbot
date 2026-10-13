@@ -6,6 +6,9 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add optional monitor dashboard login with an expiring HttpOnly session cookie. Configure
+  `PB_MONITOR_USERNAME` and `PB_MONITOR_PASSWORD`; remote access still requires HTTPS and an
+  explicitly allowed origin.
 - Bump the development package and live-container image version to `8.2.1.dev0`.
 - Show Relay health separately from the WebSocket connection and refresh it periodically, so a
   disconnected stream or unavailable relay is visible without conflating the two states. Format

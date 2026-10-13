@@ -64,6 +64,30 @@ body {
   border: 0;
 }
 
+.login-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(25, 20, 15, 0.64);
+}
+.login-gate[hidden] { display: none; }
+.login-card {
+  display: grid;
+  gap: 1rem;
+  width: min(100%, 26rem);
+  padding: 1.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel-strong);
+  box-shadow: var(--shadow);
+}
+.login-card h1 { margin: 0; font-size: 1.4rem; }
+.login-card input { min-height: 44px; width: 100%; padding: .6rem; border: 1px solid var(--line-strong); border-radius: .65rem; font: inherit; }
+.login-error { margin: 0; color: var(--bad); }
+
 .mono {
   font-family: var(--mono);
 }
