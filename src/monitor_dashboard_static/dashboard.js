@@ -133,8 +133,9 @@
         language: "Language",
         preferences: "Preferences"
       },
-      auth: { title: "Sign in to Passivbot Monitor", username: "Username", password: "Password", login: "Log in", logout: "Log out", invalid: "Invalid username or password.", unconfigured: "Login is not configured on this server.", unavailable: "Authentication service is unavailable." },
+      auth: { title: "Sign in to Passivbot Monitor", username: "Username", password: "Password", login: "Log in", logout: "Log out", invalid: "Invalid username or password.", throttled: "Too many login attempts. Try again shortly.", unconfigured: "Login is not configured on this server.", unavailable: "Authentication service is unavailable." },
       coins: { title: "CoinMarketCap coin picker", search: "Search by name or symbol", load: "Load listings", copy: "Copy selected", selected: "Selected coins", loading: "Loading CoinMarketCap listings...", loaded: "{{count}} coins loaded from CoinMarketCap.", unavailable: "CoinMarketCap is unavailable or its API key is not configured.", copied: "Selected symbols copied.", copyUnavailable: "Clipboard access is unavailable in this browser." },
+      containers: { title: "Local Passivbot containers", disabled: "Container control is disabled.", loading: "Loading container status...", unavailable: "Docker status is unavailable.", notCreated: "Not created", start: "Start", stop: "Stop", working: "Sending container action...", started: "Container started.", stopped: "Container stopped.", failed: "Container action failed." },
       time: {
         justNow: "Just now",
         minutesAgo_one: "{{count}} min ago",
@@ -309,8 +310,9 @@
         language: "语言",
         preferences: "偏好设置"
       },
-      auth: { title: "登录 Passivbot 监控", username: "用户名", password: "密码", login: "登录", logout: "退出登录", invalid: "用户名或密码错误。", unconfigured: "服务器尚未配置登录账户。", unavailable: "认证服务不可用。" },
+      auth: { title: "登录 Passivbot 监控", username: "用户名", password: "密码", login: "登录", logout: "退出登录", invalid: "用户名或密码错误。", throttled: "登录尝试过多，请稍后再试。", unconfigured: "服务器尚未配置登录账户。", unavailable: "认证服务不可用。" },
       coins: { title: "CoinMarketCap 选币", search: "按名称或代码搜索", load: "加载币种", copy: "复制所选", selected: "已选币种", loading: "正在加载 CoinMarketCap 币种...", loaded: "已加载 {{count}} 个 CoinMarketCap 币种。", unavailable: "CoinMarketCap 不可用或尚未配置 API 密钥。", copied: "所选代码已复制。", copyUnavailable: "此浏览器无法访问剪贴板。" },
+      containers: { title: "本机 Passivbot 容器", disabled: "容器控制已关闭。", loading: "正在读取容器状态...", unavailable: "无法读取 Docker 状态。", notCreated: "尚未创建", start: "启动", stop: "停止", working: "正在执行容器操作...", started: "容器已启动。", stopped: "容器已停止。", failed: "容器操作失败。" },
       time: {
         justNow: "刚刚",
         minutesAgo_other: "{{count}} 分钟前",
@@ -993,6 +995,7 @@
       "language-toggle", "language-select", "settings-origin",
       "login-gate", "login-form", "login-username", "login-password", "login-error", "logout-button", "login-submit",
       "coin-search", "coin-load", "coin-copy", "coin-picker-status", "coin-picker-results", "coin-picker-selected", "coin-picker-count",
+      "container-manager-status", "container-manager-message", "container-list",
       "view-overview", "view-detail", "view-settings",
       "overview-title", "overview-summary", "bot-search", "status-filters",
       "overview-error", "bot-grid", "overview-empty", "overview-empty-title", "overview-empty-hint",
@@ -2003,6 +2006,79 @@
     if (els.languageSelect.value !== store.language) els.languageSelect.value = store.language;
     els.settingsOrigin.textContent = global.location.origin;
     renderSelectedCoins();
+    refreshContainerStatusIfDue();
+  }
+
+  var containerState = { fetchedAt: 0, inFlight: false, rows: [], enabled: null };
+
+  function renderContainers() {
+    els.containerList.replaceChildren();
+    if (containerState.enabled === false) {
+      els.containerManagerStatus.textContent = "Off";
+      els.containerManagerMessage.textContent = t("containers.disabled");
+      return;
+    }
+    containerState.rows.forEach(function (row) {
+      var item = global.document.createElement("div");
+      item.className = "container-row";
+      var label = global.document.createElement("div");
+      label.className = "container-row-name";
+      var name = global.document.createElement("strong");
+      name.textContent = row.name;
+      var status = global.document.createElement("span");
+      status.className = "container-row-status";
+      status.textContent = row.exists ? row.state + (row.status ? " · " + row.status : "") : t("containers.notCreated");
+      label.appendChild(name);
+      label.appendChild(status);
+      item.appendChild(label);
+      if (row.exists) {
+        var action = global.document.createElement("button");
+        action.type = "button";
+        action.className = row.state === "running" ? "ghost-button" : "primary-button";
+        action.textContent = t(row.state === "running" ? "containers.stop" : "containers.start");
+        action.setAttribute("data-container-service", row.service);
+        action.setAttribute("data-container-action", row.state === "running" ? "stop" : "start");
+        item.appendChild(action);
+      }
+      els.containerList.appendChild(item);
+    });
+  }
+
+  function refreshContainerStatusIfDue() {
+    if (containerState.inFlight || Date.now() - containerState.fetchedAt < 15000) return;
+    containerState.inFlight = true;
+    els.containerManagerStatus.textContent = "…";
+    els.containerManagerMessage.textContent = t("containers.loading");
+    global.fetch("/containers", { cache: "no-store" }).then(function (response) {
+      if (!response.ok) throw new Error("status unavailable");
+      return response.json();
+    }).then(function (payload) {
+      containerState.enabled = !!payload.enabled;
+      containerState.rows = Array.isArray(payload.containers) ? payload.containers : [];
+      containerState.fetchedAt = Date.now();
+      els.containerManagerStatus.textContent = containerState.enabled ? String(containerState.rows.length) : "Off";
+      els.containerManagerMessage.textContent = "";
+      renderContainers();
+    }).catch(function () {
+      containerState.fetchedAt = Date.now();
+      els.containerManagerStatus.textContent = "--";
+      els.containerManagerMessage.textContent = t("containers.unavailable");
+    }).finally(function () { containerState.inFlight = false; });
+  }
+
+  function operateContainer(service, action, button) {
+    button.disabled = true;
+    els.containerManagerMessage.textContent = t("containers.working");
+    global.fetch("/containers/" + encodeURIComponent(service) + "/" + encodeURIComponent(action), { method: "POST" })
+      .then(function (response) {
+        if (!response.ok) throw new Error("action failed");
+        els.containerManagerMessage.textContent = t(action === "start" ? "containers.started" : "containers.stopped");
+        containerState.fetchedAt = 0;
+        refreshContainerStatusIfDue();
+      }).catch(function () {
+        els.containerManagerMessage.textContent = t("containers.failed");
+        button.disabled = false;
+      });
   }
 
   function readSelectedCoins() {
@@ -2255,7 +2331,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username: els.loginUsername.value, password: els.loginPassword.value })
       }).then(function (response) {
-        if (!response.ok) throw new Error(response.status === 503 ? t("auth.unconfigured") : t("auth.invalid"));
+        if (!response.ok) throw new Error(response.status === 503 ? t("auth.unconfigured") : response.status === 429 ? t("auth.throttled") : t("auth.invalid"));
         els.loginPassword.value = "";
         els.loginGate.hidden = true;
         els.logoutButton.hidden = false;
@@ -2278,6 +2354,10 @@
     els.coinPickerSelected.addEventListener("click", function (event) {
       var button = event.target.closest ? event.target.closest("[data-coin-remove]") : null;
       if (button) updateCoinSelection(button.getAttribute("data-coin-remove"), false);
+    });
+    els.containerList.addEventListener("click", function (event) {
+      var button = event.target.closest ? event.target.closest("[data-container-service]") : null;
+      if (button) operateContainer(button.getAttribute("data-container-service"), button.getAttribute("data-container-action"), button);
     });
     els.coinCopy.addEventListener("click", function () {
       var selected = readSelectedCoins().join(",");

@@ -12,6 +12,8 @@ since the latest release tag; these features may already be available when insta
 - Add an authenticated CoinMarketCap coin picker to monitor settings. It uses a server-side
   `PB_CMC_API_KEY`, caches bounded listing results, and keeps selected symbols in browser-local
   preferences for review or copying; it does not edit a bot configuration.
+- Add opt-in Docker lifecycle controls for existing Compose-managed live containers. They remain
+  disabled unless explicitly enabled with an authenticated monitor account and Docker socket.
 - Bump the development package and live-container image version to `8.2.1.dev0`.
 - Show Relay health separately from the WebSocket connection and refresh it periodically, so a
   disconnected stream or unavailable relay is visible without conflating the two states. Format

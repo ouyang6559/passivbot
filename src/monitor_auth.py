@@ -8,9 +8,11 @@ import hmac
 import json
 import os
 import time
+from urllib.parse import urlsplit
 from aiohttp import web
 
 COOKIE_NAME = "pb_monitor_session"
+AUTH_ORIGINS_KEY = web.AppKey("monitor_auth_allowed_origins", frozenset)
 SESSION_SECONDS = 8 * 60 * 60
 _PUBLIC_PATHS = {
     "/dashboard", "/dashboard/assets/dashboard.css", "/dashboard/assets/dashboard.js",
@@ -19,6 +21,25 @@ _PUBLIC_PATHS = {
 _login_failures: dict[str, list[float]] = {}
 _LOGIN_WINDOW_SECONDS = 60.0
 _LOGIN_ATTEMPTS = 5
+
+
+def _same_origin_request(request: web.Request) -> bool:
+    origin_value = request.headers.get("Origin", "")
+    try:
+        origin = urlsplit(origin_value)
+        if origin.scheme not in {"http", "https"} or not origin.hostname or origin.path or origin.query or origin.fragment:
+            return False
+        port = origin.port or (443 if origin.scheme == "https" else 80)
+        origin_key = (origin.scheme, origin.hostname.lower(), port)
+        request_host = urlsplit("//" + request.host)
+        request_port = request_host.port or (443 if origin.scheme == "https" else 80)
+        return (
+            origin_key in request.app[AUTH_ORIGINS_KEY]
+            and origin.hostname.lower() == (request_host.hostname or "").lower()
+            and port == request_port
+        )
+    except (ValueError, KeyError):
+        return False
 
 
 def _credentials() -> tuple[str, str]:
@@ -70,7 +91,9 @@ async def auth_middleware(request: web.Request, handler):
 
 
 async def status(request: web.Request) -> web.Response:
-    return web.json_response({"required": auth_enabled(), "authenticated": authenticated(request)})
+    response = web.json_response({"required": auth_enabled(), "authenticated": authenticated(request)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 async def login(request: web.Request) -> web.Response:
@@ -78,10 +101,9 @@ async def login(request: web.Request) -> web.Response:
     if not username or not password:
         raise web.HTTPServiceUnavailable(text="Monitor login is not configured")
     try:
-        origin = request.headers.get("Origin", "")
-        expected_origin = f"{request.scheme}://{request.host}"
-        if origin != expected_origin:
+        if not _same_origin_request(request):
             raise web.HTTPForbidden(text="Login must come from this monitor origin")
+        origin_scheme = urlsplit(request.headers["Origin"]).scheme
         payload = await request.json()
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise web.HTTPBadRequest(text="Invalid login request")
@@ -97,6 +119,9 @@ async def login(request: web.Request) -> web.Response:
     ):
         failures.append(now)
         _login_failures[client] = failures
+        if len(_login_failures) > 4096:
+            oldest_client = min(_login_failures, key=lambda key: _login_failures[key][-1])
+            _login_failures.pop(oldest_client, None)
         raise web.HTTPUnauthorized(text="Invalid username or password")
     _login_failures.pop(client, None)
     response = web.json_response({"ok": True})
@@ -105,7 +130,8 @@ async def login(request: web.Request) -> web.Response:
         _encode({"sub": username, "exp": int(time.time()) + SESSION_SECONDS}),
         max_age=SESSION_SECONDS,
         httponly=True,
-        secure=request.scheme == "https" or os.environ.get("PB_MONITOR_COOKIE_SECURE", "0").lower() in {"1", "true", "yes"},
+        secure=origin_scheme == "https"
+        or os.environ.get("PB_MONITOR_COOKIE_SECURE", "0").lower() in {"1", "true", "yes"},
         samesite="Strict",
         path="/",
     )
@@ -114,9 +140,17 @@ async def login(request: web.Request) -> web.Response:
 
 
 async def logout(request: web.Request) -> web.Response:
-    if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
+    if not _same_origin_request(request):
         raise web.HTTPForbidden(text="Logout must come from this monitor origin")
     response = web.json_response({"ok": True})
-    response.del_cookie(COOKIE_NAME, path="/", httponly=True, secure=request.scheme == "https", samesite="Strict")
+    origin_scheme = urlsplit(request.headers["Origin"]).scheme
+    response.del_cookie(
+        COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=origin_scheme == "https"
+        or os.environ.get("PB_MONITOR_COOKIE_SECURE", "0").lower() in {"1", "true", "yes"},
+        samesite="Strict",
+    )
     response.headers["Cache-Control"] = "no-store"
     return response
