@@ -187,6 +187,9 @@ services:
       - "/data/caches/fill_events"
     environment:
       PYTHONPATH: /app/src
+      PB_MONITOR_USERNAME: ${PB_MONITOR_USERNAME:-}
+      PB_MONITOR_PASSWORD: ${PB_MONITOR_PASSWORD:-}
+      PB_MONITOR_COOKIE_SECURE: ${PB_MONITOR_COOKIE_SECURE:-0}
     volumes:
       - ./src:/app/src:ro
       - ./monitor/:/data/monitor/:ro
@@ -217,6 +220,9 @@ services:
       - "/data/caches/fill_events"
     environment:
       PYTHONPATH: /app/src
+      PB_MONITOR_USERNAME: ${PB_MONITOR_USERNAME:-}
+      PB_MONITOR_PASSWORD: ${PB_MONITOR_PASSWORD:-}
+      PB_MONITOR_COOKIE_SECURE: ${PB_MONITOR_COOKIE_SECURE:-0}
     volumes:
       - ./src:/app/src:ro
       - ./monitor/:/data/monitor/:ro

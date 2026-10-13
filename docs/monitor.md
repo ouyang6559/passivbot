@@ -25,7 +25,12 @@ For an authenticated HTTPS reverse proxy, add `--allowed-origin https://monitor.
 and preserve the public `Host` header. Repeat this option for additional public origins.
 Forwarded headers do not grant trust. HTTP requests also require an allowed host to prevent
 DNS rebinding. Native clients without an `Origin` header remain supported on allowed hosts.
-The relay does not authenticate clients; keep it on a trusted interface or behind authenticated access.
+The relay can require a single local dashboard account when `PB_MONITOR_USERNAME` and
+`PB_MONITOR_PASSWORD` are both set. The browser receives an expiring HttpOnly, SameSite=Strict
+cookie; credentials are sent only in the same-origin login request body. If neither variable is
+set, authentication remains disabled for backwards compatibility. Do not expose an unconfigured
+relay to an untrusted network. For TLS-terminating reverse proxies set
+`PB_MONITOR_COOKIE_SECURE=1` in the relay environment so the session cookie is Secure.
 
 The relay is intended to be a single long-running process per repo checkout:
 

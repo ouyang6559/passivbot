@@ -23,6 +23,7 @@
       </nav>
       <div class="topbar-actions">
         <button type="button" id="language-toggle" class="ghost-button" data-i18n-aria-label="nav.toggleLanguage">EN</button>
+        <button type="button" id="logout-button" class="ghost-button" hidden data-i18n="auth.logout">Log out</button>
       </div>
     </div>
   </header>
@@ -313,6 +314,16 @@
       </section>
     </section>
   </main>
+
+  <section class="login-gate" id="login-gate" hidden aria-modal="true" role="dialog" aria-labelledby="login-title">
+    <form class="login-card" id="login-form">
+      <h1 id="login-title" data-i18n="auth.title">Sign in</h1>
+      <label class="control"><span data-i18n="auth.username">Username</span><input id="login-username" name="username" autocomplete="username" required></label>
+      <label class="control"><span data-i18n="auth.password">Password</span><input id="login-password" name="password" type="password" autocomplete="current-password" required></label>
+      <p class="login-error" id="login-error" role="alert" hidden></p>
+      <button class="primary-button" id="login-submit" type="submit" data-i18n="auth.login">Log in</button>
+    </form>
+  </section>
 
   <template id="empty-state-template">
     <div class="empty-state"></div>

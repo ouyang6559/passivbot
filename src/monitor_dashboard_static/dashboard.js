@@ -132,6 +132,7 @@
         language: "Language",
         preferences: "Preferences"
       },
+      auth: { title: "Sign in to Passivbot Monitor", username: "Username", password: "Password", login: "Log in", logout: "Log out", invalid: "Invalid username or password.", unconfigured: "Login is not configured on this server.", unavailable: "Authentication service is unavailable." },
       time: {
         justNow: "Just now",
         minutesAgo_one: "{{count}} min ago",
@@ -306,6 +307,7 @@
         language: "语言",
         preferences: "偏好设置"
       },
+      auth: { title: "登录 Passivbot 监控", username: "用户名", password: "密码", login: "登录", logout: "退出登录", invalid: "用户名或密码错误。", unconfigured: "服务器尚未配置登录账户。", unavailable: "认证服务不可用。" },
       time: {
         justNow: "刚刚",
         minutesAgo_other: "{{count}} 分钟前",
@@ -986,6 +988,7 @@
     var ids = [
       "connection-bar", "connection-relay", "connection-text", "connection-retry", "connection-update",
       "language-toggle", "language-select", "settings-origin",
+      "login-gate", "login-form", "login-username", "login-password", "login-error", "logout-button", "login-submit",
       "view-overview", "view-detail", "view-settings",
       "overview-title", "overview-summary", "bot-search", "status-filters",
       "overview-error", "bot-grid", "overview-empty", "overview-empty-title", "overview-empty-hint",
@@ -2169,6 +2172,28 @@
       setLanguage(els.languageSelect.value);
     });
     els.connectionRetry.addEventListener("click", manualReconnect);
+    els.loginForm.addEventListener("submit", function (event) {
+      event.preventDefault();
+      els.loginError.hidden = true;
+      els.loginSubmit.disabled = true;
+      global.fetch("/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: els.loginUsername.value, password: els.loginPassword.value })
+      }).then(function (response) {
+        if (!response.ok) throw new Error(response.status === 503 ? t("auth.unconfigured") : t("auth.invalid"));
+        els.loginPassword.value = "";
+        els.loginGate.hidden = true;
+        els.logoutButton.hidden = false;
+        startMonitorData();
+      }).catch(function (error) {
+        els.loginError.textContent = error.message;
+        els.loginError.hidden = false;
+      }).finally(function () { els.loginSubmit.disabled = false; });
+    });
+    els.logoutButton.addEventListener("click", function () {
+      global.fetch("/auth/logout", { method: "POST" }).finally(function () { global.location.reload(); });
+    });
 
     els.botSearch.addEventListener("input", function () {
       setRoute({ searchTerm: els.botSearch.value }, "replace");
@@ -2229,20 +2254,42 @@
     });
   }
 
-  function start() {
-    cacheElements();
-    store.language = resolveLanguage(readStoredLanguage(), global.navigator && global.navigator.language);
-    bindEvents();
-    render();
+  var monitorDataStarted = false;
+  function startMonitorData() {
+    if (monitorDataStarted) return;
+    monitorDataStarted = true;
     refreshSnapshot().catch(function () {});
     refreshHealth();
     connectWs();
-    // 快照轮询作为 WS 之外的兜底：合并时以更新者为准，不会覆盖更新的 WS 数据。
     store.snapshotTimer = global.setInterval(function () {
       refreshSnapshot().catch(function () {});
     }, SNAPSHOT_POLL_MS);
     store.healthTimer = global.setInterval(refreshHealth, HEALTH_POLL_MS);
     store.clockTimer = global.setInterval(renderConnection, 5000);
+  }
+
+  function start() {
+    cacheElements();
+    store.language = resolveLanguage(readStoredLanguage(), global.navigator && global.navigator.language);
+    bindEvents();
+    render();
+    global.fetch("/auth/status", { cache: "no-store" }).then(function (response) {
+      if (!response.ok) throw new Error("auth status unavailable");
+      return response.json();
+    }).then(function (auth) {
+      if (auth.required && !auth.authenticated) {
+        els.loginGate.hidden = false;
+        els.logoutButton.hidden = true;
+        els.loginUsername.focus();
+        return;
+      }
+      els.logoutButton.hidden = !auth.required;
+      startMonitorData();
+    }).catch(function () {
+      els.loginGate.hidden = false;
+      els.loginError.textContent = t("auth.unavailable");
+      els.loginError.hidden = false;
+    });
   }
 
   start();

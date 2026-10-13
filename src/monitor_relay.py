@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 import monitor_pnl_stats
+from monitor_auth import auth_middleware, login as _auth_login, logout as _auth_logout, status as _auth_status
 
 
 MonitorKey = tuple[str, str]
@@ -867,10 +868,13 @@ def create_monitor_relay_app(
     origins = frozenset(_monitor_origin(origin) for origin in allowed_origins)
     if not origins:
         raise ValueError("at least one monitor origin must be allowed")
-    app = web.Application(middlewares=[_validate_monitor_host])
+    app = web.Application(middlewares=[auth_middleware, _validate_monitor_host])
     app[ORIGINS_APP_KEY] = origins
     app[RELAY_APP_KEY] = relay
     app.router.add_get("/health", _handle_health)
+    app.router.add_get("/auth/status", _auth_status)
+    app.router.add_post("/auth/login", _auth_login)
+    app.router.add_post("/auth/logout", _auth_logout)
     app.router.add_get("/snapshot", _handle_snapshot)
     app.router.add_get("/pnl_stats", _handle_pnl_stats)
     app.router.add_get("/dashboard", _handle_dashboard)
