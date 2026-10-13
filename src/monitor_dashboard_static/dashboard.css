@@ -96,6 +96,11 @@ body {
 .coin-picker-item:hover, .coin-picker-item[aria-pressed="true"] { border-color: var(--brand); background: rgba(196, 100, 45, .12); }
 .coin-picker-rank { color: var(--muted); font: .78rem var(--mono); white-space: nowrap; }
 .coin-picker h3 { margin: 1rem 0 .3rem; font-size: 1rem; }
+.container-manager { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.container-list { display: grid; gap: .5rem; }
+.container-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .65rem .75rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--surface); }
+.container-row-name { display: grid; gap: .2rem; min-width: 0; overflow-wrap: anywhere; }
+.container-row-status { color: var(--muted); font: .8rem var(--mono); }
 
 .mono {
   font-family: var(--mono);

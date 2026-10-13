@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 import monitor_pnl_stats
+from monitor_container_control import list_containers as _list_containers, operate_container as _operate_container
 from monitor_auth import AUTH_ORIGINS_KEY, auth_middleware, login as _auth_login, logout as _auth_logout, status as _auth_status
 
 
@@ -931,6 +932,8 @@ def create_monitor_relay_app(
     app[RELAY_APP_KEY] = relay
     app.router.add_get("/health", _handle_health)
     app.router.add_get("/coin-candidates", _handle_coin_candidates)
+    app.router.add_get("/containers", _list_containers)
+    app.router.add_post("/containers/{service}/{action}", _operate_container)
     app.router.add_get("/auth/status", _auth_status)
     app.router.add_post("/auth/login", _auth_login)
     app.router.add_post("/auth/logout", _auth_logout)

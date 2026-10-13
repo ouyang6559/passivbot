@@ -37,6 +37,15 @@ stays server-side and the relay caches the latest 500 USD listings for 15 minute
 are saved only in that browser and can be copied for review. This read-only dashboard does not
 write a selected list into a bot configuration.
 
+The Settings page can also manage existing `passivbot-live-01` and `passivbot-live-02` Compose
+containers. This is disabled by default. To enable it, configure monitor login and set
+`PB_MONITOR_DOCKER_CONTROL=1` plus `PB_DOCKER_SOCKET_BIND=/var/run/docker.sock:/run/docker.sock:ro`
+for the monitor service. Only the four declared live Compose service names are accepted; the
+control cannot create missing containers. Stopping a running container stops its bot process.
+Access to the Docker socket grants broad control over the host Docker daemon, so enable this only
+on a trusted machine and network. This feature does not change bot configuration or issue exchange
+requests.
+
 The relay is intended to be a single long-running process per repo checkout:
 
 1. Start it before or after any bot.
