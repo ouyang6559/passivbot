@@ -190,6 +190,7 @@ services:
       PB_MONITOR_USERNAME: ${PB_MONITOR_USERNAME:-}
       PB_MONITOR_PASSWORD: ${PB_MONITOR_PASSWORD:-}
       PB_MONITOR_COOKIE_SECURE: ${PB_MONITOR_COOKIE_SECURE:-0}
+      PB_CMC_API_KEY: ${PB_CMC_API_KEY:-}
     volumes:
       - ./src:/app/src:ro
       - ./monitor/:/data/monitor/:ro
@@ -223,6 +224,7 @@ services:
       PB_MONITOR_USERNAME: ${PB_MONITOR_USERNAME:-}
       PB_MONITOR_PASSWORD: ${PB_MONITOR_PASSWORD:-}
       PB_MONITOR_COOKIE_SECURE: ${PB_MONITOR_COOKIE_SECURE:-0}
+      PB_CMC_API_KEY: ${PB_CMC_API_KEY:-}
     volumes:
       - ./src:/app/src:ro
       - ./monitor/:/data/monitor/:ro

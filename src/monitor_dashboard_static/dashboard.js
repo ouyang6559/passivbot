@@ -13,6 +13,7 @@
   // 已连接但超过该时长没有收到任何更新时，视为数据可能已过期
   var STALE_HINT_MS = 120000;
   var LANGUAGE_STORAGE_KEY = "passivbot-monitor-language";
+  var COIN_SELECTION_STORAGE_KEY = "passivbot-monitor-cmc-selection";
   var FALLBACK_LANGUAGE = "en";
   var VALID_STATUSES = ["all", "active", "stale", "offline"];
   var RECONNECT_BASE_DELAY_MS = 1000;
@@ -133,6 +134,7 @@
         preferences: "Preferences"
       },
       auth: { title: "Sign in to Passivbot Monitor", username: "Username", password: "Password", login: "Log in", logout: "Log out", invalid: "Invalid username or password.", unconfigured: "Login is not configured on this server.", unavailable: "Authentication service is unavailable." },
+      coins: { title: "CoinMarketCap coin picker", search: "Search by name or symbol", load: "Load listings", copy: "Copy selected", selected: "Selected coins", loading: "Loading CoinMarketCap listings...", loaded: "{{count}} coins loaded from CoinMarketCap.", unavailable: "CoinMarketCap is unavailable or its API key is not configured.", copied: "Selected symbols copied.", copyUnavailable: "Clipboard access is unavailable in this browser." },
       time: {
         justNow: "Just now",
         minutesAgo_one: "{{count}} min ago",
@@ -308,6 +310,7 @@
         preferences: "偏好设置"
       },
       auth: { title: "登录 Passivbot 监控", username: "用户名", password: "密码", login: "登录", logout: "退出登录", invalid: "用户名或密码错误。", unconfigured: "服务器尚未配置登录账户。", unavailable: "认证服务不可用。" },
+      coins: { title: "CoinMarketCap 选币", search: "按名称或代码搜索", load: "加载币种", copy: "复制所选", selected: "已选币种", loading: "正在加载 CoinMarketCap 币种...", loaded: "已加载 {{count}} 个 CoinMarketCap 币种。", unavailable: "CoinMarketCap 不可用或尚未配置 API 密钥。", copied: "所选代码已复制。", copyUnavailable: "此浏览器无法访问剪贴板。" },
       time: {
         justNow: "刚刚",
         minutesAgo_other: "{{count}} 分钟前",
@@ -989,6 +992,7 @@
       "connection-bar", "connection-relay", "connection-text", "connection-retry", "connection-update",
       "language-toggle", "language-select", "settings-origin",
       "login-gate", "login-form", "login-username", "login-password", "login-error", "logout-button", "login-submit",
+      "coin-search", "coin-load", "coin-copy", "coin-picker-status", "coin-picker-results", "coin-picker-selected", "coin-picker-count",
       "view-overview", "view-detail", "view-settings",
       "overview-title", "overview-summary", "bot-search", "status-filters",
       "overview-error", "bot-grid", "overview-empty", "overview-empty-title", "overview-empty-hint",
@@ -1998,6 +2002,76 @@
   function renderSettings() {
     if (els.languageSelect.value !== store.language) els.languageSelect.value = store.language;
     els.settingsOrigin.textContent = global.location.origin;
+    renderSelectedCoins();
+  }
+
+  function readSelectedCoins() {
+    try {
+      var values = JSON.parse(global.localStorage.getItem(COIN_SELECTION_STORAGE_KEY) || "[]");
+      return Array.isArray(values) ? Array.from(new Set(values.filter(function (value) { return /^[A-Z0-9.-]{1,20}$/.test(value); }))) : [];
+    } catch (error) { return []; }
+  }
+
+  function renderSelectedCoins() {
+    var selected = readSelectedCoins();
+    els.coinPickerCount.textContent = String(selected.length);
+    els.coinPickerSelected.replaceChildren();
+    selected.forEach(function (symbol) {
+      var button = global.document.createElement("button");
+      button.type = "button";
+      button.className = "coin-picker-item";
+      button.setAttribute("data-coin-remove", symbol);
+      button.setAttribute("aria-label", t("coins.selected") + ": " + symbol + " (remove)");
+      button.textContent = symbol + " ×";
+      els.coinPickerSelected.appendChild(button);
+    });
+  }
+
+  function renderCoinCandidates(coins) {
+    els.coinPickerResults.replaceChildren();
+    coins.forEach(function (coin) {
+      var button = global.document.createElement("button");
+      button.type = "button";
+      button.className = "coin-picker-item";
+      button.setAttribute("data-coin-symbol", coin.symbol);
+      button.setAttribute("aria-pressed", String(readSelectedCoins().indexOf(coin.symbol) >= 0));
+      var label = global.document.createElement("span");
+      label.textContent = coin.name + " (" + coin.symbol + ")";
+      var rank = global.document.createElement("span");
+      rank.className = "coin-picker-rank";
+      rank.textContent = coin.rank ? "#" + coin.rank : "";
+      button.appendChild(label);
+      button.appendChild(rank);
+      els.coinPickerResults.appendChild(button);
+    });
+  }
+
+  function loadCoinCandidates() {
+    els.coinLoad.disabled = true;
+    els.coinPickerStatus.textContent = t("coins.loading");
+    var query = els.coinSearch.value.trim();
+    var url = "/coin-candidates" + (query ? "?q=" + encodeURIComponent(query) : "");
+    global.fetch(url, { cache: "no-store" }).then(function (response) {
+      if (!response.ok) throw new Error("listing unavailable");
+      return response.json();
+    }).then(function (payload) {
+      var coins = Array.isArray(payload.coins) ? payload.coins : [];
+      renderCoinCandidates(coins);
+      els.coinPickerStatus.textContent = t("coins.loaded", { count: coins.length });
+    }).catch(function () {
+      els.coinPickerStatus.textContent = t("coins.unavailable");
+      els.coinPickerResults.replaceChildren();
+    }).finally(function () { els.coinLoad.disabled = false; });
+  }
+
+  function updateCoinSelection(symbol, add) {
+    var selected = readSelectedCoins().filter(function (value) { return value !== symbol; });
+    if (add) selected.push(symbol);
+    try { global.localStorage.setItem(COIN_SELECTION_STORAGE_KEY, JSON.stringify(selected)); } catch (error) {}
+    renderSelectedCoins();
+    Array.prototype.forEach.call(els.coinPickerResults.querySelectorAll("[data-coin-symbol]"), function (button) {
+      button.setAttribute("aria-pressed", String(readSelectedCoins().indexOf(button.getAttribute("data-coin-symbol")) >= 0));
+    });
   }
 
   /* ------------------------- 数据流与事件绑定 ------------------------- */
@@ -2193,6 +2267,28 @@
     });
     els.logoutButton.addEventListener("click", function () {
       global.fetch("/auth/logout", { method: "POST" }).finally(function () { global.location.reload(); });
+    });
+    els.coinLoad.addEventListener("click", loadCoinCandidates);
+    els.coinSearch.addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); loadCoinCandidates(); } });
+    els.coinPickerResults.addEventListener("click", function (event) {
+      var button = event.target.closest ? event.target.closest("[data-coin-symbol]") : null;
+      if (!button) return;
+      updateCoinSelection(button.getAttribute("data-coin-symbol"), button.getAttribute("aria-pressed") !== "true");
+    });
+    els.coinPickerSelected.addEventListener("click", function (event) {
+      var button = event.target.closest ? event.target.closest("[data-coin-remove]") : null;
+      if (button) updateCoinSelection(button.getAttribute("data-coin-remove"), false);
+    });
+    els.coinCopy.addEventListener("click", function () {
+      var selected = readSelectedCoins().join(",");
+      if (!selected) return;
+      if (!global.navigator.clipboard || !global.navigator.clipboard.writeText) {
+        els.coinPickerStatus.textContent = t("coins.copyUnavailable");
+        return;
+      }
+      global.navigator.clipboard.writeText(selected).then(function () {
+        els.coinPickerStatus.textContent = t("coins.copied");
+      }).catch(function () { els.coinPickerStatus.textContent = t("coins.copyUnavailable"); });
     });
 
     els.botSearch.addEventListener("input", function () {
