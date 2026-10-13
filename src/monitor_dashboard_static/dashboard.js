@@ -163,8 +163,12 @@
         netShare: "Net %",
         longContribution: "Long PnL",
         longShare: "Long %",
+        longFees: "Long fees",
+        longFeeShare: "Long fee %",
         shortContribution: "Short PnL",
         shortShare: "Short %",
+        shortFees: "Short fees",
+        shortFeeShare: "Short fee %",
         cumulative: "Cumulative",
         returnRate: "Return",
         feeShare: "Fee %",
@@ -338,8 +342,12 @@
         netShare: "净占比",
         longContribution: "多头净盈亏",
         longShare: "多头占比",
+        longFees: "多头手续费",
+        longFeeShare: "多头手续费占比",
         shortContribution: "空头净盈亏",
         shortShare: "空头占比",
+        shortFees: "空头手续费",
+        shortFeeShare: "空头手续费占比",
         cumulative: "累计",
         returnRate: "收益率",
         feeShare: "手续费占比",
@@ -1771,7 +1779,7 @@
     els.pnlCurve.innerHTML = "";
     els.pnlCurve.appendChild(emptyNode(message));
     els.pnlPeriodBody.innerHTML = rowEmpty(8, message);
-    els.pnlSymbolsBody.innerHTML = rowEmpty(13, message);
+    els.pnlSymbolsBody.innerHTML = rowEmpty(17, message);
   }
 
   function renderPnlMeta(account) {
@@ -1853,7 +1861,7 @@
   function renderPnlSymbols(account) {
     var rows = pnlPeriodSymbolRows(account, store.pnl.period).slice(0, PNL_SYMBOL_LIMIT);
     if (!rows.length) {
-      els.pnlSymbolsBody.innerHTML = rowEmpty(13, t("pnl.emptySymbols"));
+      els.pnlSymbolsBody.innerHTML = rowEmpty(17, t("pnl.emptySymbols"));
       return;
     }
     els.pnlSymbolsBody.innerHTML = rows.map(function (row) {
@@ -1863,8 +1871,12 @@
         + cellHtml(t("pnl.netShare"), isMissing(row.net_ratio) ? PLACEHOLDER : formatRatioPercent(row.net_ratio, 2), "num " + signedToneClass(row.net_ratio))
         + cellHtml(t("pnl.longContribution"), formatSigned(row.long_net, 2), "num " + signedToneClass(row.long_net))
         + cellHtml(t("pnl.longShare"), isMissing(row.long_net_ratio) ? PLACEHOLDER : formatRatioPercent(row.long_net_ratio, 2), "num " + signedToneClass(row.long_net_ratio))
+        + cellHtml(t("pnl.longFees"), formatSigned(row.long_fee, 2), "num")
+        + cellHtml(t("pnl.longFeeShare"), isMissing(row.long_fee_ratio) ? PLACEHOLDER : formatRatioPercent(row.long_fee_ratio, 2), "num")
         + cellHtml(t("pnl.shortContribution"), formatSigned(row.short_net, 2), "num " + signedToneClass(row.short_net))
         + cellHtml(t("pnl.shortShare"), isMissing(row.short_net_ratio) ? PLACEHOLDER : formatRatioPercent(row.short_net_ratio, 2), "num " + signedToneClass(row.short_net_ratio))
+        + cellHtml(t("pnl.shortFees"), formatSigned(row.short_fee, 2), "num")
+        + cellHtml(t("pnl.shortFeeShare"), isMissing(row.short_fee_ratio) ? PLACEHOLDER : formatRatioPercent(row.short_fee_ratio, 2), "num")
         + cellHtml(t("pnl.grossPnl"), formatSigned(row.gross, 2), "num " + signedToneClass(row.gross))
         + cellHtml(t("pnl.fees"), formatSigned(row.fee, 2), "num")
         + cellHtml(t("pnl.feeShare"), isMissing(row.fee_ratio) ? PLACEHOLDER : formatRatioPercent(row.fee_ratio, 2), "num")

@@ -87,6 +87,10 @@ def _empty_symbol_bucket(symbol: str) -> Dict[str, Any]:
         "losses": 0,
         "long_net": 0.0,
         "short_net": 0.0,
+        "long_gross": 0.0,
+        "short_gross": 0.0,
+        "long_fee": 0.0,
+        "short_fee": 0.0,
         "long_trades": 0,
         "short_trades": 0,
     }
@@ -129,9 +133,13 @@ def _accumulate_symbol(
         sb["losses"] += 1
     if position_side == "long":
         sb["long_net"] = float(sb["long_net"] + net)
+        sb["long_gross"] = float(sb["long_gross"] + gross)
+        sb["long_fee"] = float(sb["long_fee"] + fee)
         sb["long_trades"] += 1
     elif position_side == "short":
         sb["short_net"] = float(sb["short_net"] + net)
+        sb["short_gross"] = float(sb["short_gross"] + gross)
+        sb["short_fee"] = float(sb["short_fee"] + fee)
         sb["short_trades"] += 1
 
 
@@ -149,6 +157,8 @@ def _finalize_symbol_rows(
         sb["net_ratio"] = sb["net"] / period_net if period_net else None
         sb["long_net_ratio"] = sb["long_net"] / period_net if period_net else None
         sb["short_net_ratio"] = sb["short_net"] / period_net if period_net else None
+        sb["long_fee_ratio"] = abs(sb["long_fee"]) / abs(period_fee) if period_fee else None
+        sb["short_fee_ratio"] = abs(sb["short_fee"]) / abs(period_fee) if period_fee else None
         # Fee share consumed by this symbol within the period.
         sb["fee_ratio"] = abs(sb["fee"]) / abs(period_fee) if period_fee else None
         rows.append(sb)
