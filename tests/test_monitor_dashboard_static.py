@@ -134,6 +134,11 @@ assert.equal(P.pnlSummaryForPeriod(periodAccount, 'trailing_60d').win_rate, 0.5)
 assert.deepEqual(P.pnlCurvePointsForPeriod(periodAccount, 'weekly'), [
   { label: '2026-W07', value: 18 },
 ]);
+assert.deepEqual(P.pnlCurvePointsForPeriod(periodAccount, 'daily'), [
+  { label: '2025-12-17', value: 20 },
+  { label: '2025-12-18', value: 25 },
+  { label: '2026-02-15', value: 28 },
+]);
 assert.deepEqual(P.pnlCurvePointsForPeriod(periodAccount, 'trailing_60d'), [
   { label: '2025-12-17', value: 4 },
   { label: '2025-12-18', value: 9 },

@@ -22,9 +22,10 @@ since the latest release tag; these features may already be available when insta
   PnL coverage dates using the selected interface language.
 - Fix misleading PnL labels: the cumulative chart now labels its first and last values, and
   summary/row counts and profitability labels explicitly refer to fills. Summary cards and the
-  chart now follow the selected period; daily, weekly, and monthly views summarize their latest
-  bucket, while rolling windows use their exact selected range. Add per-symbol long/short net PnL
-  and contribution shares for the selected period.
+  chart now follow the selected period; summary cards summarize the latest daily, weekly, or
+  monthly bucket (rolling windows use their exact selected range), while the chart plots the
+  cumulative net PnL curve across that period's buckets. Add per-symbol long/short net PnL and
+  contribution shares for the selected period.
 
 - Fix non-USDT live accounts (e.g. a USDC-settled Binance subaccount) dropping every approved
   coin at startup. The first-timestamp preload refreshed markets without the account quote,
