@@ -32,7 +32,8 @@ COPY passivbot-rust/src passivbot-rust/src
 
 # Install build requirements and build the wheel without dependency resolution
 RUN pip install --no-cache-dir -r requirements-rust.txt setuptools-rust wheel \
-    && python -m pip wheel . --no-deps --no-build-isolation -w /tmp/wheels
+    && python -m pip wheel . --no-deps --no-build-isolation -w /tmp/wheels \
+    && python -m pip wheel --no-deps psutil==5.9.8 -w /tmp/wheels
 
 # Stage 2: Final minimal image
 FROM python:3.12-slim-bookworm
@@ -50,7 +51,7 @@ COPY container container
 COPY --from=builder /tmp/wheels/*.whl /tmp/wheels/
 
 # Install the live package and make the entrypoint executable
-RUN pip install --no-cache-dir /tmp/wheels/passivbot-*.whl \
+RUN pip install --no-cache-dir /tmp/wheels/passivbot-*.whl /tmp/wheels/psutil-*.whl \
     && chmod +x /app/container/entrypoint.sh \
     && rm -rf /tmp/* ~/.cache/pip
 
