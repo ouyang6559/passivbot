@@ -594,9 +594,16 @@
     if (!account) return [];
     if (!TRAILING_PNL_DAYS[period]) {
       var periodRows = Array.isArray(account[period]) ? account[period] : [];
-      if (!periodRows.length) return [];
-      var latest = periodRows[periodRows.length - 1];
-      return [{ label: latest.period, value: latest.net }];
+      return periodRows
+        .filter(function (row) {
+          return row && !isMissing(row.cum_net);
+        })
+        .sort(function (a, b) {
+          return String(a.period).localeCompare(String(b.period));
+        })
+        .map(function (row) {
+          return { label: row.period, value: Number(row.cum_net) };
+        });
     }
     var bucket = account[period] || {};
     var lastTs = Number((account.summary || {}).last_event_ts);
