@@ -24,6 +24,14 @@ since the latest release tag; these features may already be available when insta
 - Show Relay health separately from the WebSocket connection and refresh it periodically, so a
   disconnected stream or unavailable relay is visible without conflating the two states. Format
   PnL coverage dates using the selected interface language.
+- Add long/short profit and loss fill columns to the PnL period table. They split each
+  side's fills by the sign of net PnL and are labeled as profit/loss fills rather than
+  stop-loss reductions, because the split does not inspect order types.
+- Treat zero, negative and non-finite PnL return-rate baselines as unavailable, so the
+  dashboard shows `--` instead of a sign-flipped or non-JSON return rate.
+- Clarify the PnL return-rate baseline: it divides cumulative net PnL by the latest monitor
+  equity and is not a return on initial capital. The dashboard tag now labels it as the
+  current equity, matching the relay contract and existing tests.
 - Fix misleading PnL labels: the cumulative chart now labels its first and last values, and
   summary/row counts and profitability labels explicitly refer to fills. Summary cards and the
   chart now follow the selected period; summary cards summarize the latest daily, weekly, or
@@ -66,9 +74,57 @@ since the latest release tag; these features may already be available when insta
   (`--fill-cache-root`, default `caches/fill_events`); authoritative PnL only counts toward
   totals, and missing or legacy caches report explicit unavailability instead of zeros.
 
+- Authorize routine, evidence-backed replies in existing PR review threads for assigned
+  implementation and review work without per-reply approval, preserving explicit user restrictions,
+  privacy boundaries and disputed-thread resolution requirements.
+
+- Distinguish runtime crashes from startup failures, report recovery only after ordinary execution resumes, and show the last bounded failure context when the restart budget is exhausted. Retry limits and terminal-stop behavior are unchanged.
+
+- Build one contiguous timestamp index per synchronous unknown-gap coverage check instead of repeatedly copying the retained candle history for each gap. Preserve full missing-span widths, synthetic-candle exclusion and exact candle/EMA results; never reuse the index across mutable reads.
+
+- Index owned historical candle-gap metadata by range and mutation revision, avoiding full-history normalization and candle copies on unrelated recent reads and warm EMA projection hits. Preserve overlapping coverage, retry clocks, legacy timestamp defaults and external-writer invalidation.
+
+- Reuse unchanged parsed candle shards with bounded memory and file-identity invalidation, and avoid sorting the full retained history when overlapping source rows are identical. Partial reads that lose either a legacy shard or its primary overlay remain retryable. Native Windows keeps ordinary disk reads because its file creation clock cannot safely invalidate in-place corrections. Corrections, strict audits, mutable consumer arrays and restart reconstruction retain their existing behavior.
+- Avoid a second HSL history reconstruction when a complete native minute grid lacks only the non-minute current endpoint. Preserve current-fact validation, decisions, lifecycle events and estimator diagnostics in live and simulator evaluation.
+
+- Initialize every member of a fresh GPU optimizer population randomly, matching the CPU backends, instead of implicitly inserting the input bot as the first candidate. Explicit `--start` configs and checkpoint resume remain supported.
+
+- Preserve valid minimum-sized close remainders through EMA Anchor sizing and final
+  order trimming. Validate venue-step counts for each order before repairing
+  subtraction or close-wave sum noise; genuinely undersized remainders still close
+  in full.
+
 - Stop candle pagination when an exchange repeats or regresses its response tail, avoiding repeated sparse-page requests while holding the fetch lock. Keep already fetched rows and leave unresolved tails unavailable.
 
+- Preserve venue-aligned trailing-martingale entry/close prices and reentry quantities
+  without snapping genuinely off-grid or below-half values. Use fused relative-price
+  expressions, checked decimal boundary arithmetic, unique unit-count recovery and
+  direct decimal count conversion. Keep threshold/retracement operands separate through
+  compound alignment proofs so their subtraction cannot lose a valid authored tick. GPU replay preserves original factors and static
+  distances through candidate and coin-override packing; price proofs require a known
+  passive initial-fill tick. Unsupported proofs retain physical arithmetic. Partial
+  initial top-ups preserve recoverable quantity steps, including power-of-two boundaries.
+
+- Bound whole-history multicoin Metal dispatch groups by the candidate batch and
+  pipeline execution width, preventing zeroed replay results on large coin-state layouts.
+
+- Exclude newly reconstructed historical HSL breaches from observed stop/restart
+  counts when the current permission is GREEN; retain same-time lifecycle events.
+
+- Replay multicoin GPU trailing-martingale passive entry and close ladders when
+  market orders are disabled. Market permission governs execution promotion;
+  reachable passive recursive fills remain part of the strategy. Preserve an
+  unfilled gated entry until Forager applies incumbent score hysteresis.
+
+- Reduce GPU trailing-martingale entry quantities at strict exposure-cap boundaries
+  without losing an extra venue step to binary rounding. Above float32's exact unit-count
+  range, retain a representably smaller quantity so the reduction cannot round away.
+  Recheck the final strict-cap cost after clipping; a bounded search handles
+  cases where one quantity decrement still rounds onto the exposure cap.
+
 - Keep runtime config fingerprints stable across restarts with identical config content by excluding the timestamped loader transformation audit trail. Existing runtime manifests retain their original hashes.
+
+- Add opt-in Binance Portfolio Margin support for debt-free USDT collateral and USDT-settled UM perpetuals. Preserve wallet balance separately from unrealized PnL, validate unsupported collateral and COIN-M exposure, route native positions and income through PAPI, and retain Binance broker attribution with REST order polling. See [the PM guide](docs/exchanges/binance_portfolio_margin.md).
 
 - Fix historical candle-resolution seams when retained 1m history begins inside a higher-timeframe bucket. A straddling coarse bucket may now reconstruct the missing pre-boundary minutes when the overlapping exact 1m interval is complete, preserving extrema known to belong to the missing prefix and leaving exact rows unchanged. Genuine internal 1m gaps remain unavailable.
 

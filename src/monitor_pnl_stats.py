@@ -15,6 +15,7 @@ statistics are invented.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -76,6 +77,22 @@ def _month_key(ts_ms: int) -> str:
     )
 
 
+def _valid_baseline_equity(value: Any) -> Optional[float]:
+    """Return the value only when it is a usable return-rate denominator.
+
+    Zero, negative and non-finite equity cannot serve as a baseline; treating
+    them as unavailable keeps ``return_rate`` ``null`` instead of emitting a
+    sign-flipped or non-JSON value.
+    """
+    try:
+        baseline = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(baseline) or baseline <= 0.0:
+        return None
+    return baseline
+
+
 def _empty_symbol_bucket(symbol: str) -> Dict[str, Any]:
     return {
         "symbol": symbol,
@@ -108,8 +125,29 @@ def _empty_bucket(period: str) -> Dict[str, Any]:
         "pending_pnl_count": 0,
         "synthetic_pnl_count": 0,
         "unrecognized_pnl_count": 0,
+        # Side-attributed net PnL split by the sign of each fill's net PnL.
+        # These are sign-split fill sums, not order-type stop-loss detection.
+        "long_profit": 0.0,
+        "short_profit": 0.0,
+        "long_loss": 0.0,
+        "short_loss": 0.0,
         "symbols": {},
     }
+
+
+def _accumulate_side_split(
+    bucket: Dict[str, Any], *, net: float, position_side: str
+) -> None:
+    """Split one fill's net PnL into long/short profit or loss sums."""
+    if position_side not in ("long", "short"):
+        return
+    if net > 0.0:
+        key = position_side + "_profit"
+    elif net < 0.0:
+        key = position_side + "_loss"
+    else:
+        return
+    bucket[key] = float(bucket[key] + net)
 
 
 def _accumulate_symbol(
@@ -220,12 +258,14 @@ def aggregate_events(
 ) -> Dict[str, Any]:
     """Aggregate fill events into period buckets, symbol stats and a summary.
 
-    Pure over already-loaded events; ``baseline_equity`` (current monitor
-    equity) turns cumulative net PnL into a best-effort return rate. It is
-    derived as ``current equity - cumulative net PnL since cache coverage``,
-    so deposits or withdrawals inside the coverage window distort the rate.
-    When it is unavailable, ``return_rate`` stays ``null``.
+    Pure over already-loaded events; ``baseline_equity`` is the latest
+    monitor equity and serves as the return-rate denominator, so
+    ``return_rate`` is cumulative net PnL divided by current equity, not a
+    return on initial capital. Deposits or withdrawals inside the coverage
+    window distort the rate. When it is unavailable, ``return_rate`` stays
+    ``null``.
     """
+    baseline_equity = _valid_baseline_equity(baseline_equity)
     fem = _load_fill_events_module()
     net_of = fem.fill_event_net_pnl
 
@@ -328,6 +368,9 @@ def aggregate_events(
                 bucket["wins"] += 1
             elif net < 0.0:
                 bucket["losses"] += 1
+            _accumulate_side_split(
+                bucket, net=net, position_side=position_side
+            )
             _accumulate_symbol(
                 bucket, symbol=symbol, gross=gross, fee=fee, net=net, side=side,
                 position_side=position_side,
@@ -344,6 +387,9 @@ def aggregate_events(
                     tb["wins"] += 1
                 elif net < 0.0:
                     tb["losses"] += 1
+                _accumulate_side_split(
+                    tb, net=net, position_side=position_side
+                )
                 _accumulate_symbol(
                     tb, symbol=symbol, gross=gross, fee=fee, net=net, side=side,
                     position_side=position_side,
@@ -468,6 +514,7 @@ def build_account_pnl_stats(
     unreadable files surface as ``available: false`` with a bounded reason;
     legacy rows are never mixed into current-contract totals.
     """
+    baseline_equity = _valid_baseline_equity(baseline_equity)
     root = Path(fill_cache_root) / exchange / user
     if not root.is_dir():
         return _unavailable(

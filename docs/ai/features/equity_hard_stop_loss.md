@@ -83,6 +83,11 @@ meaning; optimization over removed controls is rejected. Unified policy is never
 from a side or hidden template. Legacy optimizer fitness and checkpoints are not evidence
 for new signal semantics; reevaluate configurations.
 
+Backtest stop counts describe observed current permissions and same-capture
+lifecycle transitions. A newly reconstructed historical breach cannot add a stop
+or restart when the current permission is GREEN. Same-time execution sequences
+remain observable even when their elapsed RED duration is zero.
+
 ## Code and validation
 
 - `passivbot-rust/src/hsl_*`: factual reconciliation, signal and current controller.
@@ -97,3 +102,16 @@ HSL-disabled trace parity. GPU values are screening estimates; exact Rust valida
 retained candidates. Cache loss/rebuild must preserve intent. Performance acceptance compares
 trading traces before timings and includes disabled HSL. Live trials require separate approval;
 offline tests do not establish exchange execution correctness.
+
+### Evaluation-local minute-prefix reuse
+
+A complete minute-aligned source grid may omit only the non-minute current cut.
+The reconciler already appends that cut using the current observed position and
+mark. After ordinary snapshot validation, evaluation may reuse this call's
+prepared history if every selected pair has the exact dense positive minute
+prefix at the current observation cut. Preserve the full normalizer's endpoint
+diagnostic. Empty, sparse, off-grid, invalid or differently observed price inputs
+retain full normalization. No result is reused across evaluations; current
+balance, fills, positions, marks, policies and admission checks remain authority.
+Regression coverage compares full outputs and simulator cursors against forced
+normalization and reconstruction.
