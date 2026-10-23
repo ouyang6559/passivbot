@@ -189,6 +189,7 @@ services:
       PYTHONPATH: /app/src
       PB_MONITOR_USERNAME: ${PB_MONITOR_USERNAME:-}
       PB_MONITOR_PASSWORD: ${PB_MONITOR_PASSWORD:-}
+      PB_MONITOR_USERS_FILE: ${PB_MONITOR_USERS_FILE:-}
       PB_MONITOR_COOKIE_SECURE: ${PB_MONITOR_COOKIE_SECURE:-0}
       PB_CMC_API_KEY: ${PB_CMC_API_KEY:-}
       PB_MONITOR_DOCKER_CONTROL: ${PB_MONITOR_DOCKER_CONTROL:-0}
@@ -198,6 +199,7 @@ services:
       - ./monitor/:/data/monitor/:ro
       - ./caches/fill_events/:/data/caches/fill_events/:ro
       - ${PB_DOCKER_SOCKET_BIND:-/dev/null:/run/docker.sock:ro}
+      - ${PB_MONITOR_AUTH_BIND:-/dev/null:/data/monitor-auth:ro}
     ports:
       - "127.0.0.1:${PB_MONITOR_PORT:-8765}:${PB_MONITOR_PORT:-8765}"
     logging:
@@ -226,6 +228,7 @@ services:
       PYTHONPATH: /app/src
       PB_MONITOR_USERNAME: ${PB_MONITOR_USERNAME:-}
       PB_MONITOR_PASSWORD: ${PB_MONITOR_PASSWORD:-}
+      PB_MONITOR_USERS_FILE: ${PB_MONITOR_USERS_FILE:-}
       PB_MONITOR_COOKIE_SECURE: ${PB_MONITOR_COOKIE_SECURE:-0}
       PB_CMC_API_KEY: ${PB_CMC_API_KEY:-}
       PB_MONITOR_DOCKER_CONTROL: ${PB_MONITOR_DOCKER_CONTROL:-0}
@@ -235,6 +238,7 @@ services:
       - ./monitor/:/data/monitor/:ro
       - ./caches/fill_events/:/data/caches/fill_events/:ro
       - ${PB_DOCKER_SOCKET_BIND:-/dev/null:/run/docker.sock:ro}
+      - ${PB_MONITOR_AUTH_BIND:-/dev/null:/data/monitor-auth:ro}
     ports:
       - "127.0.0.1:${PB_MONITOR_PORT:-8765}:${PB_MONITOR_PORT:-8765}"
     logging:

@@ -209,6 +209,9 @@ TOOL_COMMANDS: dict[str, CommandSpec] = {
         "serve monitor snapshots and live streams (requires full install)",
         requires_full=True,
     ),
+    "monitor-users": CommandSpec(
+        "tools.monitor_users", "manage independent monitor login accounts offline"
+    ),
     "monitor-dev": CommandSpec(
         "tools.monitor_dev",
         "launch relay if needed and attach the terminal monitor (requires full install)",

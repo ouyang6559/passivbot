@@ -32,6 +32,46 @@ set, authentication remains disabled for backwards compatibility. Do not expose 
 relay to an untrusted network. For TLS-terminating reverse proxies set
 `PB_MONITOR_COOKIE_SECURE=1` in the relay environment so the session cookie is Secure.
 
+### Multiple Dashboard Logins
+
+For independent logins, use a private password file instead of the single-account environment
+variables. Create accounts locally with the offline tool; passwords are prompted twice and stored
+as salted PBKDF2-SHA256 hashes, not plaintext. Keep the file outside the repository.
+
+```bash
+passivbot tool monitor-users set alice
+passivbot tool monitor-users set bob
+passivbot tool monitor-users list
+export PB_MONITOR_USERS_FILE="$HOME/.config/passivbot/monitor-users.json"
+```
+
+The tool and relay both accept `PB_MONITOR_USERS_FILE`; the tool also accepts `--file PATH` before
+the subcommand. Run `set alice` again to reset Alice's password, or `delete alice` to remove her
+login. Updates are read without restarting the relay. Resetting or deleting one account invalidates
+its existing cookies without logging out other users; open streams stop before another live message
+is sent, or within 10 seconds when idle. An empty account list still requires authentication.
+
+When `PB_MONITOR_USERS_FILE` is set, it takes precedence over `PB_MONITOR_USERNAME` and
+`PB_MONITOR_PASSWORD`. A missing or malformed file makes protected data unavailable; it never
+falls back to anonymous access or the legacy account. The existing single-account configuration
+continues to work when no password-file path is configured.
+
+These are shared-access dashboard accounts: every login can see the same bots and use the same
+enabled features, including container controls if configured. Login usernames are separate from
+the exchange account names in monitor paths. This does not add roles or tenant data isolation.
+
+For `docker-compose.multi-live.yaml`, create the file on the host, then configure the monitor's
+environment and read-only directory mount:
+
+```bash
+export PB_MONITOR_USERS_FILE=/data/monitor-auth/monitor-users.json
+export PB_MONITOR_AUTH_BIND="$HOME/.config/passivbot:/data/monitor-auth:ro"
+```
+
+Manage that file on the host with `monitor-users --file "$HOME/.config/passivbot/monitor-users.json"`.
+Mount its parent directory rather than a single file so atomic password-file replacements become
+visible in the container. The directory must be readable by the monitor's container user.
+
 The Settings page also has a CoinMarketCap picker. Set `PB_CMC_API_KEY` on the relay; the key
 stays server-side and the relay caches the latest 500 USD listings for 15 minutes. Chosen symbols
 are saved only in that browser and can be copied for review. This read-only dashboard does not
