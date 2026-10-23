@@ -4,10 +4,10 @@ This guide collects all steps (and common pitfalls) for setting up Passivbot on 
 
 ## 1. Prerequisites
 
-- **Python 3.12 or 3.14** – Earlier versions and Python 3.13 are not supported. On Debian/Ubuntu
-  systems whose default interpreter is a supported version, install it and its build headers with
-  `sudo apt install python3 python3-venv python3-dev`. Otherwise install a supported newer
-  interpreter and note its executable name, such as `python3.14`.
+- **Python 3.12.x** – This fork uses one Python version for development, CI and containers,
+  matching the [upstream v8.1.0 live image](https://github.com/enarjord/passivbot/blob/v8.1.0/Dockerfile_live).
+  Other minor versions, including 3.13 and 3.14, are not supported. Install Python 3.12 and its
+  matching venv/build headers for your platform. Use the system `python3` only if it reports 3.12.
 - **Rust toolchain** – Passivbot’s hot paths live in Rust. Install via [rustup](https://rustup.rs/) if `rustc --version` is not available.
 - **C build tools** – Ubuntu/Debian: `sudo apt install build-essential`. macOS: Xcode command-line tools (`xcode-select --install`).
 - **Virtual environment** – Strongly recommended so dependencies do not leak into the system interpreter.
@@ -22,8 +22,8 @@ This guide collects all steps (and common pitfalls) for setting up Passivbot on 
 # Optional: choose a tagged release instead of master (see releases.md).
 # git switch --detach v8.1.0
 
-# Select the supported interpreter you installed. Use python3 only if it is 3.12 or 3.14.
- PYTHON_BIN=python3.14
+# Select Python 3.12, matching .python-version and the container images.
+ PYTHON_BIN=python3.12
  "$PYTHON_BIN" --version
 
 # Create + activate the venv with that exact interpreter (inside repo root)
@@ -35,8 +35,9 @@ This guide collects all steps (and common pitfalls) for setting up Passivbot on 
 A clone defaults to `master`, including changes since the latest tag. See [Releases](releases.md)
 to choose a fixed release and match its documentation.
 
-Replace `python3.14` with `python3.12` as needed. Do not assume the system `python3` changed when
-a versioned interpreter was installed alongside it.
+Do not assume the system `python3` changed when Python 3.12 was installed alongside it.
+If an existing venv uses another minor version, create a new venv with Python 3.12 and reinstall
+the project there; changing the selector file does not upgrade or replace an existing venv.
 
 ## 3. Install Passivbot
 
@@ -63,10 +64,11 @@ source venv/bin/activate
 maturin develop --release
 ```
 
-The Rust crate's default features include `abi3-py312`, so one extension build
-targets the stable Python 3.12 ABI and remains loadable by newer supported
-interpreters, including Python 3.14. Do not use `--no-default-features` to test
-the supported installation path: that disables the ABI3 compatibility feature.
+The Rust crate's default features include `abi3-py312`, targeting the stable Python 3.12 ABI.
+Keep that feature enabled and use Python 3.12 for this project's installation and runtime.
+Binary ABI compatibility does not expand the Python versions supported by the package and its
+dependencies. Do not use `--no-default-features` to test the supported installation path:
+that disables the ABI3 compatibility feature.
 
 Common errors:
 
@@ -140,7 +142,7 @@ If you see linker errors after an OS update (e.g. new glibc), rebuild the extens
 | `feature edition2024 is required` during the Rust build | Update Rust with `rustup update stable`, then retry `python3 -m pip install -e ".[full]"`. |
 | `python3 -m pip install … failed due to SSL` | Update `certifi` or set `PIP_CERT` if corporate proxies intercept TLS. |
 | `maturin develop` can’t find Python | Ensure you run it inside the venv (`which python` should point to `venv/bin/python`). |
-| `TypeError: unsupported operand type(s) for |: ...` | You are running an unsupported Python version; install Python 3.12 or 3.14 and recreate the venv with that interpreter. |
+| `TypeError: unsupported operand type(s) for |: ...` | You are running an unsupported Python version; install Python 3.12 and recreate the venv with that interpreter. |
 
 For more detail, see [docs/troubleshooting.md](troubleshooting.md).
 
