@@ -24,6 +24,8 @@ since the latest release tag; these features may already be available when insta
 - Show Relay health separately from the WebSocket connection and refresh it periodically, so a
   disconnected stream or unavailable relay is visible without conflating the two states. Format
   PnL coverage dates using the selected interface language.
+- Honor `PB_PNL_TIMEZONE` when bucketing daily, weekly and monthly PnL stats, so the
+  dashboard matches the operator's local calendar; invalid values fall back to UTC.
 - Add long/short profit and loss fill columns to the PnL period table. They split each
   side's fills by the sign of net PnL and are labeled as profit/loss fills rather than
   stop-loss reductions, because the split does not inspect order types.

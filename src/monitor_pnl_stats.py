@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import datetime, timezone
+import os
+from datetime import datetime, timezone, tzinfo
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
@@ -60,19 +63,38 @@ def _event_class(ev: Any) -> str:
     return "unrecognized"
 
 
+@lru_cache(maxsize=1)
+def _period_timezone() -> tzinfo:
+    """Timezone used to split daily, weekly and monthly PnL buckets.
+
+    Defaults to UTC. Set ``PB_PNL_TIMEZONE`` to an IANA name (for example
+    ``Asia/Shanghai``) to bucket periods in a local timezone instead.
+    """
+    name = os.getenv("PB_PNL_TIMEZONE", "").strip()
+    if not name:
+        return timezone.utc
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        logger.warning("invalid PB_PNL_TIMEZONE=%r; falling back to UTC", name)
+        return timezone.utc
+
+
 def _day_key(ts_ms: int) -> str:
-    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime(
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=_period_timezone()).strftime(
         "%Y-%m-%d"
     )
 
 
 def _iso_week_key(ts_ms: int) -> str:
-    iso = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isocalendar()
+    iso = datetime.fromtimestamp(
+        ts_ms / 1000.0, tz=_period_timezone()
+    ).isocalendar()
     return f"{iso.year}-W{int(iso.week):02d}"
 
 
 def _month_key(ts_ms: int) -> str:
-    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime(
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=_period_timezone()).strftime(
         "%Y-%m"
     )
 
