@@ -115,6 +115,18 @@ strategy inputs; HSL still uses the Rust best-effort reconciler independently.
     effective per-coin HSL policy and cooldown. Recompute both coverage and PnL
     requirements after fetching so delayed fills cannot be accepted under the
     earlier boundary and older discarded episodes cannot remain PnL blockers.
+13. `FillEventsManager.prune_events` is the operator-initiated cleanup for
+    explicitly selected legacy fill rows (for example raw-symbol rows without
+    `side`/`position_side`): exact symbol match plus optional inclusive
+    timestamp bounds, dry-run by default. Applying it backs the cache up,
+    rewrites only the affected day files, removes emptied day files, and
+    recomputes `oldest_event_ts`/`newest_event_ts`, while `last_refresh_ms`,
+    `covered_start_ms`, `known_gaps` and `history_scope` stay untouched so the
+    incremental refresh never re-fetches the pruned range. It never infers or
+    repairs row contents and refuses legacy-contract caches; those must be
+    repaired or rebuilt instead. Exposed through
+    `passivbot tool fill-events-doctor --prune-symbols ... [--prune-since ...
+    --prune-until ...] --prune-apply`.
 
 ## Empty-refresh replay reuse
 

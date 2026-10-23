@@ -6,6 +6,10 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add a prune mode to `passivbot tool fill-events-doctor` that removes explicitly selected
+  legacy fill rows (exact symbols, optional inclusive time bounds) from a fill-events cache.
+  It is dry-run by default, backs the cache up before applying, and preserves the refresh
+  checkpoint and coverage metadata so the pruned range is never re-fetched.
 - Extend the selected-period per-symbol PnL breakdown with long-side and short-side fees and
   each side's share of total period fees, alongside the existing net contribution figures.
 - Add optional monitor dashboard login with an expiring HttpOnly session cookie. Configure

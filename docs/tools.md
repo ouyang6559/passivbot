@@ -459,6 +459,18 @@ passivbot tool fill-events-doctor --exchange bybit --user bybit_01
 passivbot tool fill-events-doctor --exchange bybit --user bybit_01 --repair
 ```
 
+It can also prune explicitly selected legacy fill rows (for example raw-symbol rows
+without `side`/`position_side`). Prune mode is dry-run by default and reports what
+would be removed; `--prune-apply` executes it after backing the cache up. Bounds
+accept epoch ms, `YYYY-MM-DD`, or an ISO datetime:
+
+```shell
+passivbot tool fill-events-doctor --exchange binance --user my_user \
+  --prune-symbols ETHUSDC,SOLUSDC,LTCUSDC --prune-since 2026-10-06 --prune-until 2026-10-08
+passivbot tool fill-events-doctor --exchange binance --user my_user \
+  --prune-symbols ETHUSDC,SOLUSDC,LTCUSDC --prune-apply
+```
+
 ## Monitor Tooling
 
 Monitor commands are documented in detail in [monitor.md](monitor.md). The CLI surface is:

@@ -4808,6 +4808,145 @@ class FillEventsManager:
         shutil.copytree(self.cache.root, backup_path)
         return str(backup_path)
 
+    async def prune_events(
+        self,
+        *,
+        symbols: Sequence[str],
+        since_ms: Optional[int] = None,
+        until_ms: Optional[int] = None,
+        apply: bool = False,
+    ) -> Dict[str, object]:
+        """Report and optionally remove explicitly selected legacy fill rows.
+
+        Operator-initiated garbage-data cleanup, not an exchange refresh. Rows
+        are selected only by exact symbol match plus optional inclusive
+        timestamp bounds; nothing is inferred. Dry-run by default. ``apply``
+        backs the cache up, rewrites only the affected day files, and
+        recomputes event bounds while leaving ``last_refresh_ms``,
+        ``covered_start_ms``, ``known_gaps`` and ``history_scope`` untouched,
+        so the next incremental refresh never re-fetches the pruned range.
+        Only current-contract caches are supported; legacy-contract caches
+        must be repaired or rebuilt instead.
+        """
+        selected = [str(symbol).strip() for symbol in symbols if str(symbol).strip()]
+        report: Dict[str, object] = {
+            "exchange": self.exchange,
+            "user": self.user,
+            "symbols": selected,
+            "since_ms": int(since_ms) if since_ms is not None else None,
+            "until_ms": int(until_ms) if until_ms is not None else None,
+            "applied": bool(apply),
+        }
+        if not selected:
+            report.update(
+                {
+                    "error": "no_symbols",
+                    "message": "prune requires at least one non-empty symbol",
+                }
+            )
+            return report
+        # Read-only load (doctor inspection mode) so a dry-run never rewrites files.
+        await self.ensure_loaded(allow_legacy_contract=True)
+        if not self._events:
+            report.update({"matched_events": 0, "remaining_events": 0})
+            return report
+        if not self.cache._metadata_has_current_pnl_contract() or any(
+            ev.pnl_contract != PNL_CONTRACT_CURRENT for ev in self._events
+        ):
+            report.update(
+                {
+                    "supported": False,
+                    "action": "rebuild_cache",
+                    "message": (
+                        "prune supports current-contract caches only; a legacy-contract "
+                        "cache must be repaired or rebuilt from exchange fills instead"
+                    ),
+                }
+            )
+            return report
+
+        selected_set = set(selected)
+        matched = [
+            ev
+            for ev in self._events
+            if str(ev.symbol) in selected_set
+            and (since_ms is None or ev.timestamp >= int(since_ms))
+            and (until_ms is None or ev.timestamp <= int(until_ms))
+        ]
+        by_symbol: Dict[str, int] = {}
+        by_day: Dict[str, int] = {}
+        gross_sum = 0.0
+        fee_sum = 0.0
+        net_sum = 0.0
+        for ev in matched:
+            by_symbol[str(ev.symbol)] = by_symbol.get(str(ev.symbol), 0) + 1
+            day = _day_key(ev.timestamp)
+            by_day[day] = by_day.get(day, 0) + 1
+            gross_sum = float(gross_sum + float(ev.pnl or 0.0))
+            fee_sum = float(fee_sum + float(ev.fee_paid or 0.0))
+            net_sum = float(net_sum + float(ev.pnl or 0.0) + float(ev.fee_paid or 0.0))
+        report.update(
+            {
+                "matched_events": len(matched),
+                "matched_by_symbol": dict(sorted(by_symbol.items())),
+                "matched_by_day": dict(sorted(by_day.items())),
+                "matched_gross_pnl": gross_sum,
+                "matched_fee_paid": fee_sum,
+                "matched_net_pnl": net_sum,
+                "matched_example_ids": [str(ev.id) for ev in matched[:5]],
+            }
+        )
+        if not matched:
+            report["remaining_events"] = len(self._events)
+            return report
+        if not apply:
+            return report
+
+        backup_path = self._backup_cache_for_repair()
+        matched_ids = {ev.id for ev in matched}
+        remaining = [ev for ev in self._events if ev.id not in matched_ids]
+        affected_days = {_day_key(ev.timestamp) for ev in matched}
+        remaining_by_day: Dict[str, List[FillEvent]] = defaultdict(list)
+        for ev in remaining:
+            day = _day_key(ev.timestamp)
+            if day in affected_days:
+                remaining_by_day[day].append(ev)
+        removed_files: List[str] = []
+        for day in sorted(affected_days):
+            if remaining_by_day.get(day):
+                self.cache.save_days({day: remaining_by_day[day]})
+            else:
+                path = self.cache.root / f"{day}.json"
+                if path.exists():
+                    path.unlink()
+                    removed_files.append(path.name)
+        metadata = self.cache.load_metadata()
+        timestamps = [ev.timestamp for ev in remaining]
+        metadata["oldest_event_ts"] = min(timestamps) if timestamps else 0
+        metadata["newest_event_ts"] = max(timestamps) if timestamps else 0
+        self.cache.save_metadata(metadata)
+        self._events = remaining
+        reloaded = self.cache.load()
+        report.update(
+            {
+                "backup_path": backup_path,
+                "pruned_events": len(matched),
+                "remaining_events": len(reloaded),
+                "removed_day_files": removed_files,
+                "oldest_event_ts": metadata["oldest_event_ts"],
+                "newest_event_ts": metadata["newest_event_ts"],
+            }
+        )
+        logger.warning(
+            "[fills-prune] removed %d fill event(s) for %s/%s | symbols=%s backup=%s",
+            len(matched),
+            self.exchange,
+            self.user,
+            ",".join(selected),
+            backup_path,
+        )
+        return report
+
     def quarantine_cache_for_rebuild(self, *, reason: str = "legacy_contract") -> Optional[str]:
         """Move the current cache aside and reset in-memory fill state."""
         quarantine_path = self.cache.quarantine_for_rebuild(reason=reason)

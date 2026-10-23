@@ -2074,6 +2074,243 @@ async def test_doctor_reports_unsupported_legacy_cache_without_raising(tmp_path:
     assert FillEventCache(cache_dir).load() == []
 
 
+def _prune_row(row_id: str, ts_ms: int, symbol: str, side: str, position_side: str, pnl: float, fee: float):
+    return {
+        "id": row_id,
+        "timestamp": ts_ms,
+        "datetime": "",
+        "symbol": symbol,
+        "side": side,
+        "qty": 1.0,
+        "price": 10.0,
+        "pnl": pnl,
+        "fee_paid": fee,
+        "fees": [],
+        "pb_order_type": "entry_grid_long",
+        "position_side": position_side,
+        "client_order_id": "",
+        "raw": [],
+        "pnl_contract": fem.PNL_CONTRACT_CURRENT,
+    }
+
+
+def _write_prune_cache(cache_dir: Path):
+    """Current-contract cache mimicking the live legacy-USDC-fill pollution."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    day = lambda d: int(datetime(2026, 10, d, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    rows = {
+        "2026-10-06": [
+            _prune_row("garbage-eth-1", day(6), "ETHUSDC", "", "", 5.0, -0.02),
+            _prune_row("garbage-sol-1", day(6), "SOLUSDC", "", "", 6.0, -0.03),
+        ],
+        "2026-10-07": [
+            _prune_row("garbage-btc-1", day(7), "BTCUSDC", "", "", -4.0, -0.01),
+            _prune_row("keep-xmr-1", day(7), "XMR/USDT:USDT", "sell", "long", 30.0, -0.1),
+        ],
+        "2026-10-08": [
+            _prune_row("garbage-btc-2", day(8), "BTCUSDC", "", "", 2.0, -0.01),
+        ],
+        "2026-10-09": [
+            _prune_row("keep-xmr-2", day(9), "XMR/USDT:USDT", "buy", "short", -1.0, -0.05),
+        ],
+    }
+    for file_day, payload in rows.items():
+        (cache_dir / f"{file_day}.json").write_text(json.dumps(payload), encoding="utf-8")
+    (cache_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "last_refresh_ms": 1_792_740_000_000,
+                "oldest_event_ts": day(6),
+                "newest_event_ts": day(9),
+                "covered_start_ms": 1_789_884_480_953,
+                "known_gaps": [{"start_ts": 1, "end_ts": 2, "reason": "fetch_failed"}],
+                "history_scope": "window",
+                "pnl_contract": fem.PNL_CONTRACT_CURRENT,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return rows
+
+
+_GARBAGE_SYMBOLS = ["ETHUSDC", "SOLUSDC", "BTCUSDC"]
+
+
+def _prune_manager(cache_dir: Path) -> FillEventsManager:
+    return FillEventsManager(
+        exchange="binance",
+        user="binance_test_xmr",
+        fetcher=_StaticFetcher([]),
+        cache_path=cache_dir,
+    )
+
+
+@pytest.mark.asyncio
+async def test_prune_events_dry_run_reports_matches_without_writes(tmp_path: Path):
+    cache_dir = tmp_path / "fills"
+    rows = _write_prune_cache(cache_dir)
+    before = {f"{name}.json": (cache_dir / f"{name}.json").read_bytes() for name in rows}
+    manager = _prune_manager(cache_dir)
+
+    report = await manager.prune_events(symbols=_GARBAGE_SYMBOLS)
+
+    assert report["applied"] is False
+    assert report["matched_events"] == 4
+    assert report["matched_by_symbol"] == {"BTCUSDC": 2, "ETHUSDC": 1, "SOLUSDC": 1}
+    assert report["matched_by_day"] == {"2026-10-06": 2, "2026-10-07": 1, "2026-10-08": 1}
+    assert report["matched_net_pnl"] == pytest.approx(5.0 - 0.02 + 6.0 - 0.03 - 4.0 - 0.01 + 2.0 - 0.01)
+    assert "backup_path" not in report
+    for name, payload in before.items():
+        assert (cache_dir / name).read_bytes() == payload
+    assert not list(tmp_path.glob("fills.backup.*"))
+    assert len(FillEventCache(cache_dir).load()) == 6
+
+
+@pytest.mark.asyncio
+async def test_prune_events_apply_prunes_selected_rows_and_preserves_refresh_state(tmp_path: Path):
+    cache_dir = tmp_path / "fills"
+    _write_prune_cache(cache_dir)
+    manager = _prune_manager(cache_dir)
+
+    report = await manager.prune_events(symbols=_GARBAGE_SYMBOLS, apply=True)
+
+    assert report["applied"] is True
+    assert report["pruned_events"] == 4
+    assert report["remaining_events"] == 2
+    assert report["backup_path"]
+    backup = Path(str(report["backup_path"]))
+    assert json.loads((backup / "2026-10-06.json").read_text())[0]["id"] == "garbage-eth-1"
+
+    remaining = FillEventCache(cache_dir).load()
+    assert [ev.id for ev in remaining] == ["keep-xmr-1", "keep-xmr-2"]
+    mixed_day = json.loads((cache_dir / "2026-10-07.json").read_text())
+    assert [row["id"] for row in mixed_day] == ["keep-xmr-1"]
+    assert (cache_dir / "2026-10-09.json").exists()
+
+    metadata = json.loads((cache_dir / "metadata.json").read_text())
+    assert metadata["last_refresh_ms"] == 1_792_740_000_000
+    assert metadata["covered_start_ms"] == 1_789_884_480_953
+    assert metadata["known_gaps"] == [{"start_ts": 1, "end_ts": 2, "reason": "fetch_failed"}]
+    assert metadata["history_scope"] == "window"
+    assert metadata["pnl_contract"] == fem.PNL_CONTRACT_CURRENT
+    day = lambda d: int(datetime(2026, 10, d, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    assert metadata["oldest_event_ts"] == day(7)
+    assert metadata["newest_event_ts"] == day(9)
+    assert [ev.id for ev in manager._events] == ["keep-xmr-1", "keep-xmr-2"]
+
+
+@pytest.mark.asyncio
+async def test_prune_events_apply_removes_emptied_day_files(tmp_path: Path):
+    cache_dir = tmp_path / "fills"
+    _write_prune_cache(cache_dir)
+    manager = _prune_manager(cache_dir)
+
+    report = await manager.prune_events(symbols=["ETHUSDC", "SOLUSDC"], apply=True)
+
+    assert report["pruned_events"] == 2
+    assert report["removed_day_files"] == ["2026-10-06.json"]
+    assert not (cache_dir / "2026-10-06.json").exists()
+    assert (cache_dir / "2026-10-07.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_prune_events_respects_time_bounds(tmp_path: Path):
+    cache_dir = tmp_path / "fills"
+    _write_prune_cache(cache_dir)
+    day = lambda d: int(datetime(2026, 10, d, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    manager = _prune_manager(cache_dir)
+
+    report = await manager.prune_events(
+        symbols=["BTCUSDC"], since_ms=day(8), until_ms=day(8), apply=True
+    )
+
+    assert report["matched_events"] == 1
+    assert report["matched_by_day"] == {"2026-10-08": 1}
+    assert [ev.id for ev in FillEventCache(cache_dir).load()] == [
+        "garbage-eth-1",
+        "garbage-sol-1",
+        "garbage-btc-1",
+        "keep-xmr-1",
+        "keep-xmr-2",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prune_events_rejects_legacy_contract_cache(tmp_path: Path):
+    cache_dir = tmp_path / "fills"
+    _write_prune_cache(cache_dir)
+    (cache_dir / "metadata.json").write_text(json.dumps({"pnl_contract": "legacy"}), encoding="utf-8")
+    before = (cache_dir / "2026-10-06.json").read_bytes()
+    manager = _prune_manager(cache_dir)
+
+    report = await manager.prune_events(symbols=_GARBAGE_SYMBOLS, apply=True)
+
+    assert report["supported"] is False
+    assert report["action"] == "rebuild_cache"
+    assert "matched_events" not in report
+    assert (cache_dir / "2026-10-06.json").read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_prune_events_requires_symbols(tmp_path: Path):
+    manager = _prune_manager(tmp_path / "empty")
+    report = await manager.prune_events(symbols=[])
+    assert report["error"] == "no_symbols"
+
+
+@pytest.mark.asyncio
+async def test_fill_events_doctor_cli_prune_dry_run_then_apply(tmp_path: Path, monkeypatch, capsys):
+    from tools import fill_events_doctor
+
+    cache_dir = tmp_path / "caches" / "fill_events" / "binance" / "binance_test_xmr"
+    _write_prune_cache(cache_dir)
+    monkeypatch.chdir(tmp_path)
+
+    def namespace(**kwargs):
+        base = {
+            "exchange": "binance",
+            "user": "binance_test_xmr",
+            "cache_root": "caches/fill_events",
+            "repair": False,
+            "logging_level": "warning",
+            "prune_symbols": None,
+            "prune_since": None,
+            "prune_until": None,
+            "prune_apply": False,
+        }
+        base.update(kwargs)
+        return types.SimpleNamespace(**base)
+
+    status = await fill_events_doctor._run(
+        namespace(prune_symbols=[",".join(_GARBAGE_SYMBOLS)])
+    )
+    assert status == 2
+    dry_report = json.loads(capsys.readouterr().out)
+    assert dry_report["matched_events"] == 4
+    assert dry_report["applied"] is False
+    assert len(FillEventCache(cache_dir).load()) == 6
+
+    status = await fill_events_doctor._run(
+        namespace(
+            prune_symbols=[",".join(_GARBAGE_SYMBOLS)],
+            prune_since="2026-10-06",
+            prune_until="2026-10-08",
+            prune_apply=True,
+        )
+    )
+    assert status == 0
+    apply_report = json.loads(capsys.readouterr().out)
+    assert apply_report["pruned_events"] == 4
+    assert [ev.id for ev in FillEventCache(cache_dir).load()] == ["keep-xmr-1", "keep-xmr-2"]
+
+    status = await fill_events_doctor._run(
+        namespace(prune_symbols=[",".join(_GARBAGE_SYMBOLS)], prune_apply=True)
+    )
+    assert status == 0
+    assert json.loads(capsys.readouterr().out)["matched_events"] == 0
+
+
+
 def test_doctor_cache_read_failure_omits_exception_value(
     tmp_path: Path, monkeypatch, caplog
 ):
