@@ -10,6 +10,13 @@ since the latest release tag; these features may already be available when insta
   legacy fill rows (exact symbols, optional inclusive time bounds) from a fill-events cache.
   It is dry-run by default, backs the cache up before applying, and preserves the refresh
   checkpoint and coverage metadata so the pruned range is never re-fetched.
+- Standardize this fork on Python 3.12.x, matching the upstream v8 live container baseline.
+  CI, package metadata, dependency profiles and installation instructions now use one Python
+  minor version; existing environments on other versions must be recreated with Python 3.12.
+- Support independent shared-access monitor logins through `PB_MONITOR_USERS_FILE`, with an
+  offline `monitor-users` tool to create, reset, list and delete accounts. Passwords are stored
+  as salted hashes; resetting or deleting an account invalidates its sessions without logging
+  out other users. Existing single-account login remains supported.
 - Extend the selected-period per-symbol PnL breakdown with long-side and short-side fees and
   each side's share of total period fees, alongside the existing net contribution figures.
 - Add optional monitor dashboard login with an expiring HttpOnly session cookie. Configure

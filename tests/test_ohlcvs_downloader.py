@@ -237,8 +237,11 @@ async def test_load_markets_fetch_and_cache(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_ohlcvmanager_load_markets_calls_set_markets(monkeypatch):
+@pytest.mark.parametrize("quote", ["USDT", "USDC"])
+async def test_ohlcvmanager_load_markets_calls_set_markets(monkeypatch, quote):
     om = hp.HLCVManager("binance")
+    om.quote = quote
+    market_calls = []
 
     # Provide a stub cc with set_markets
     class StubCC:
@@ -252,7 +255,8 @@ async def test_ohlcvmanager_load_markets_calls_set_markets(monkeypatch):
     om.load_cc = lambda: None
 
     # Monkeypatch top-level load_markets to return a dummy dict
-    async def fake_load_markets(ex, verbose=False):
+    async def fake_load_markets(ex, verbose=False, quote=None):
+        market_calls.append((ex, verbose, quote))
         return {
             "BTC/USDT:USDT": {
                 "swap": True,
@@ -267,6 +271,7 @@ async def test_ohlcvmanager_load_markets_calls_set_markets(monkeypatch):
     monkeypatch.setattr(hp, "load_markets", fake_load_markets, raising=True)
 
     await om.load_markets()
+    assert market_calls == [(om.exchange, False, quote)]
     assert isinstance(om.markets, dict)
     assert om.cc.set_markets_called is True
 

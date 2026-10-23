@@ -30,6 +30,13 @@
     per-side sums of fills whose net PnL is positive or negative. They are sign-split fill
     sums, not order-type stop-loss detection, so entry fees and ordinary losing closes land
     on the loss side.
+14. Dashboard authentication optionally uses `PB_MONITOR_USERS_FILE` for independent shared-access
+    logins. This file takes precedence over legacy single-account credentials. Malformed or missing
+    configured files fail closed; an empty user list does not enable anonymous access. Password
+    resets and account deletion invalidate only that account's cookies. WebSocket authorization is
+    rechecked before live sends and at most every 10 seconds while idle. Accounts have equal access;
+    login identities do not introduce roles, bot ownership, or tenant isolation. The offline
+    `monitor-users` tool stores salted password hashes and atomically replaces the private file.
 
 ## Validation
 
@@ -44,15 +51,23 @@
 9. The dashboard PnL curve helper should stay a self-contained function exercisable by the node slice smoke.
 10. Period symbol rows should reconcile long/short gross PnL and fees to explicit position-side
     fills, and their displayed shares should use the selected period totals.
+11. Authentication tests should cover independent concurrent logins, per-account reset/deletion,
+    malformed password-file rejection, legacy compatibility, protected HTTP/WebSocket routes,
+    stream revocation, password-file permissions, and offline account management without secrets
+    in command arguments or output.
 
 ## Key Code
 
 - `src/monitor_relay.py`
+- `src/monitor_auth.py`
+- `src/monitor_auth_users.py`
+- `src/tools/monitor_users.py`
 - `src/monitor_pnl_stats.py`
 - `src/monitor_dashboard_static/index.html`
 - `src/monitor_dashboard_static/dashboard.css`
 - `src/monitor_dashboard_static/dashboard.js`
 - `src/tools/monitor_relay.py`
 - `tests/test_monitor_relay.py`
+- `tests/test_monitor_auth.py`
 - `tests/test_monitor_pnl_stats.py`
 - `docs/monitor.md`

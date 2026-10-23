@@ -47,7 +47,7 @@ DEV_REQUIREMENTS = parse_requirements("requirements-dev.txt")
 setup(
     name="passivbot",
     version=VERSION_NS["__version__"],
-    python_requires=">=3.12,<3.15,!=3.13.*",
+    python_requires=">=3.12,<3.13",
     packages=find_packages(where="src"),
     package_dir={"": "src"},
     py_modules=discover_py_modules(),
@@ -60,8 +60,7 @@ setup(
         "dev": FULL_REQUIREMENTS + DEV_REQUIREMENTS,
         "gpu-cuda": [
             "torch>=2.13,<2.14; platform_system == 'Linux'",
-            "cupy-cuda12x>=13.6,<14; platform_system == 'Linux' and python_version < '3.14'",
-            "cupy-cuda12x>=14.2,<15; platform_system == 'Linux' and python_version >= '3.14'",
+            "cupy-cuda12x>=13.6,<14; platform_system == 'Linux'",
             "nvidia-cuda-runtime-cu12==12.8.90; platform_system == 'Linux'",
             "nvidia-cuda-nvrtc-cu12==12.8.93; platform_system == 'Linux'",
         ],

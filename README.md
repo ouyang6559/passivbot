@@ -54,8 +54,8 @@ Passivbot manages underperforming, or "stuck", positions by realizing small loss
 
 To install Passivbot and its dependencies, follow the steps below.
 
-Passivbot supports **Python 3.12 and Python 3.14**. Python 3.13 is not supported by the pinned
-dependency set.
+This fork uses **Python 3.12.x** for installation, development, CI and Docker images.
+The selected version is recorded in `.python-version`; Python 3.13 and 3.14 are not supported.
 
 ### Upgrading a v7 config
 
@@ -103,8 +103,7 @@ Create a virtual environment to manage dependencies:
 
  **Linux/macOS:**
 ```sh
-# Replace python3.14 with the installed supported executable (python3.12 or python3.14).
-PYTHON_BIN=python3.14
+PYTHON_BIN=python3.12
 "$PYTHON_BIN" --version
 "$PYTHON_BIN" -m venv venv
 ```
@@ -223,7 +222,7 @@ python3 -m jupyter lab
 
 ## Requirements
 
-- Python 3.12 or 3.14 (Python 3.13 is not supported)
+- Python 3.12.x
 - `python3 -m pip install -e .` for live trading only
 - `python3 -m pip install -e ".[full]"` for backtesting, optimization, downloader, and advanced tools
 - `python3 -m pip install -e ".[dev]"` for contributor tooling on top of the full install
