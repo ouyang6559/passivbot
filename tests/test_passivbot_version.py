@@ -21,7 +21,8 @@ def test_package_major_version_matches_config_schema_major():
 def test_v8_package_line_preserves_forward_schema_migration_boundary():
     package = Version(__version__)
     schema = Version(CONFIG_SCHEMA_VERSION.removeprefix("v"))
-    assert package.release == (8, 2, 0)
+    # Patch releases keep the same package line and forward schema boundary.
+    assert package.release[:2] == (8, 2)
     assert package.dev == 0
     assert schema.release == (8, 6, 0)
     assert "v8.5.0" in SUPPORTED_PREVIOUS_CONFIG_SCHEMA_VERSIONS
