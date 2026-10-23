@@ -6,6 +6,10 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Support independent shared-access monitor logins through `PB_MONITOR_USERS_FILE`, with an
+  offline `monitor-users` tool to create, reset, list and delete accounts. Passwords are stored
+  as salted hashes; resetting or deleting an account invalidates its sessions without logging
+  out other users. Existing single-account login remains supported.
 - Extend the selected-period per-symbol PnL breakdown with long-side and short-side fees and
   each side's share of total period fees, alongside the existing net contribution figures.
 - Add optional monitor dashboard login with an expiring HttpOnly session cookie. Configure

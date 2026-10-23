@@ -16,7 +16,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 import monitor_pnl_stats
 from monitor_container_control import list_containers as _list_containers, operate_container as _operate_container
-from monitor_auth import AUTH_ORIGINS_KEY, auth_middleware, login as _auth_login, logout as _auth_logout, status as _auth_status
+from monitor_auth import AUTH_ORIGINS_KEY, auth_middleware, authenticated as _authenticated, login as _auth_login, logout as _auth_logout, status as _auth_status
 
 
 MonitorKey = tuple[str, str]
@@ -28,6 +28,7 @@ _DASHBOARD_ASSETS = {
 _CMC_CACHE: tuple[float, list[dict[str, Any]]] | None = None
 _CMC_CACHE_TTL_SECONDS = 900
 _CMC_FETCH_LOCK = asyncio.Lock()
+_WS_AUTH_RECHECK_SECONDS = 10.0
 
 
 @dataclass
@@ -853,6 +854,8 @@ async def _handle_ws(request: web.Request) -> web.StreamResponse:
                 raise ValueError("unapproved origin")
         except ValueError as exc:
             raise web.HTTPForbidden(text="WebSocket origin is not allowed") from exc
+    if not _authenticated(request):
+        raise web.HTTPUnauthorized(text="Authentication required")
     relay = _relay_from_app(request.app)
     exchange = request.query.get("exchange")
     user = request.query.get("user")
@@ -878,7 +881,14 @@ async def _handle_ws(request: web.Request) -> web.StreamResponse:
     queue = relay.subscribe(subscription)
     try:
         while not ws.closed:
-            message = await queue.get()
+            if not _authenticated(request):
+                break
+            try:
+                message = await asyncio.wait_for(queue.get(), timeout=_WS_AUTH_RECHECK_SECONDS)
+            except asyncio.TimeoutError:
+                continue
+            if not _authenticated(request):
+                break
             await ws.send_json(message)
     except asyncio.CancelledError:
         raise

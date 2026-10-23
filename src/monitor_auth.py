@@ -8,8 +8,11 @@ import hmac
 import json
 import os
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 from aiohttp import web
+
+from monitor_auth_users import DUMMY_HASH, MonitorUsersError, load_users, verify_password
 
 COOKIE_NAME = "pb_monitor_session"
 AUTH_ORIGINS_KEY = web.AppKey("monitor_auth_allowed_origins", frozenset)
@@ -48,36 +51,48 @@ def _credentials() -> tuple[str, str]:
 
 def auth_enabled() -> bool:
     username, password = _credentials()
-    return bool(username or password)
+    return bool(os.environ.get("PB_MONITOR_USERS_FILE", "").strip() or username or password)
 
 
-def _signing_key() -> bytes:
+def _accounts() -> tuple[dict[str, str], bool]:
+    users_file = os.environ.get("PB_MONITOR_USERS_FILE", "").strip()
+    if users_file:
+        try:
+            return load_users(Path(users_file).expanduser()), True
+        except MonitorUsersError:
+            raise web.HTTPServiceUnavailable(text="Monitor login accounts are unavailable") from None
     username, password = _credentials()
+    return ({username: password} if username and password else {}), False
+
+
+def _signing_key(username: str, password: str) -> bytes:
     return hashlib.sha256(("passivbot-monitor\0" + username + "\0" + password).encode()).digest()
 
 
-def _encode(payload: dict) -> str:
+def _encode(payload: dict, signing_key: bytes) -> str:
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
     body = base64.urlsafe_b64encode(raw).rstrip(b"=")
-    signature = hmac.new(_signing_key(), body, hashlib.sha256).digest()
+    signature = hmac.new(signing_key, body, hashlib.sha256).digest()
     return (body + b"." + base64.urlsafe_b64encode(signature).rstrip(b"=")).decode()
 
 
 def authenticated(request: web.Request) -> bool:
     if not auth_enabled():
         return True
-    username, password = _credentials()
-    if not username or not password:
-        return False
+    accounts, _ = _accounts()
     try:
         body, signature = request.cookies.get(COOKIE_NAME, "").split(".", 1)
-        expected = hmac.new(_signing_key(), body.encode(), hashlib.sha256).digest()
+        payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        username = payload.get("sub")
+        password = accounts.get(username) if isinstance(username, str) else None
+        if password is None:
+            return False
+        expected = hmac.new(_signing_key(username, password), body.encode(), hashlib.sha256).digest()
         actual = base64.urlsafe_b64decode(signature + "=" * (-len(signature) % 4))
         if not hmac.compare_digest(expected, actual):
             return False
-        payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
         return payload.get("sub") == username and int(payload.get("exp", 0)) > int(time.time())
-    except (ValueError, TypeError, AttributeError, binascii.Error):
+    except (ValueError, TypeError, AttributeError, OverflowError, binascii.Error):
         return False
 
 
@@ -97,8 +112,8 @@ async def status(request: web.Request) -> web.Response:
 
 
 async def login(request: web.Request) -> web.Response:
-    username, password = _credentials()
-    if not username or not password:
+    accounts, hashed = _accounts()
+    if not accounts:
         raise web.HTTPServiceUnavailable(text="Monitor login is not configured")
     try:
         if not _same_origin_request(request):
@@ -114,9 +129,12 @@ async def login(request: web.Request) -> web.Response:
     failures = [stamp for stamp in _login_failures.get(client, []) if now - stamp < _LOGIN_WINDOW_SECONDS]
     if len(failures) >= _LOGIN_ATTEMPTS:
         raise web.HTTPTooManyRequests(text="Too many login attempts", headers={"Retry-After": "60"})
-    if not hmac.compare_digest(supplied_user.encode(), username.encode()) or not hmac.compare_digest(
-        supplied_password.encode(), password.encode()
-    ):
+    password = accounts.get(supplied_user)
+    valid = (
+        verify_password(supplied_password, password or DUMMY_HASH) if hashed
+        else hmac.compare_digest(supplied_password.encode(), (password or "").encode())
+    )
+    if password is None or not valid:
         failures.append(now)
         _login_failures[client] = failures
         if len(_login_failures) > 4096:
@@ -127,7 +145,10 @@ async def login(request: web.Request) -> web.Response:
     response = web.json_response({"ok": True})
     response.set_cookie(
         COOKIE_NAME,
-        _encode({"sub": username, "exp": int(time.time()) + SESSION_SECONDS}),
+        _encode(
+            {"sub": supplied_user, "exp": int(time.time()) + SESSION_SECONDS},
+            _signing_key(supplied_user, password),
+        ),
         max_age=SESSION_SECONDS,
         httponly=True,
         secure=origin_scheme == "https"
