@@ -20,6 +20,9 @@ since the latest release tag; these features may already be available when insta
 - Show Relay health separately from the WebSocket connection and refresh it periodically, so a
   disconnected stream or unavailable relay is visible without conflating the two states. Format
   PnL coverage dates using the selected interface language.
+- Clarify the PnL return-rate baseline: it divides cumulative net PnL by the latest monitor
+  equity and is not a return on initial capital. The dashboard tag now labels it as the
+  current equity, matching the relay contract and existing tests.
 - Fix misleading PnL labels: the cumulative chart now labels its first and last values, and
   summary/row counts and profitability labels explicitly refer to fills. Summary cards and the
   chart now follow the selected period; summary cards summarize the latest daily, weekly, or

@@ -220,11 +220,12 @@ def aggregate_events(
 ) -> Dict[str, Any]:
     """Aggregate fill events into period buckets, symbol stats and a summary.
 
-    Pure over already-loaded events; ``baseline_equity`` (current monitor
-    equity) turns cumulative net PnL into a best-effort return rate. It is
-    derived as ``current equity - cumulative net PnL since cache coverage``,
-    so deposits or withdrawals inside the coverage window distort the rate.
-    When it is unavailable, ``return_rate`` stays ``null``.
+    Pure over already-loaded events; ``baseline_equity`` is the latest
+    monitor equity and serves as the return-rate denominator, so
+    ``return_rate`` is cumulative net PnL divided by current equity, not a
+    return on initial capital. Deposits or withdrawals inside the coverage
+    window distort the rate. When it is unavailable, ``return_rate`` stays
+    ``null``.
     """
     fem = _load_fill_events_module()
     net_of = fem.fill_event_net_pnl
