@@ -320,6 +320,34 @@ def test_return_rate_unavailable_without_baseline():
     assert stats["weekly"][0]["return_rate"] is None
 
 
+def test_pnl_timezone_buckets_periods_in_local_time(monkeypatch):
+    # 2026-03-18T23:30Z is 2026-03-19 07:30 in Asia/Shanghai.
+    ts = int(datetime(2026, 3, 18, 23, 30, tzinfo=timezone.utc).timestamp() * 1000)
+    monkeypatch.setenv("PB_PNL_TIMEZONE", "Asia/Shanghai")
+    monitor_pnl_stats._period_timezone.cache_clear()
+    try:
+        stats = aggregate_events(
+            _events([_event(ts, event_id="tz-1")]), baseline_equity=1000.0
+        )
+        assert stats["daily"][0]["period"] == "2026-03-19"
+        assert stats["monthly"][0]["period"] == "2026-03"
+    finally:
+        monitor_pnl_stats._period_timezone.cache_clear()
+
+
+def test_invalid_pnl_timezone_falls_back_to_utc(monkeypatch):
+    ts = int(datetime(2026, 3, 18, 23, 30, tzinfo=timezone.utc).timestamp() * 1000)
+    monkeypatch.setenv("PB_PNL_TIMEZONE", "Not/AZone")
+    monitor_pnl_stats._period_timezone.cache_clear()
+    try:
+        stats = aggregate_events(
+            _events([_event(ts, event_id="tz-2")]), baseline_equity=1000.0
+        )
+        assert stats["daily"][0]["period"] == "2026-03-18"
+    finally:
+        monitor_pnl_stats._period_timezone.cache_clear()
+
+
 @pytest.mark.parametrize(
     "baseline", [0.0, -1000.0, float("nan"), float("inf"), float("-inf")]
 )
