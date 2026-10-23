@@ -15,6 +15,7 @@ statistics are invented.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -74,6 +75,22 @@ def _month_key(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime(
         "%Y-%m"
     )
+
+
+def _valid_baseline_equity(value: Any) -> Optional[float]:
+    """Return the value only when it is a usable return-rate denominator.
+
+    Zero, negative and non-finite equity cannot serve as a baseline; treating
+    them as unavailable keeps ``return_rate`` ``null`` instead of emitting a
+    sign-flipped or non-JSON value.
+    """
+    try:
+        baseline = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(baseline) or baseline <= 0.0:
+        return None
+    return baseline
 
 
 def _empty_symbol_bucket(symbol: str) -> Dict[str, Any]:
@@ -227,6 +244,7 @@ def aggregate_events(
     window distort the rate. When it is unavailable, ``return_rate`` stays
     ``null``.
     """
+    baseline_equity = _valid_baseline_equity(baseline_equity)
     fem = _load_fill_events_module()
     net_of = fem.fill_event_net_pnl
 
@@ -469,6 +487,7 @@ def build_account_pnl_stats(
     unreadable files surface as ``available: false`` with a bounded reason;
     legacy rows are never mixed into current-contract totals.
     """
+    baseline_equity = _valid_baseline_equity(baseline_equity)
     root = Path(fill_cache_root) / exchange / user
     if not root.is_dir():
         return _unavailable(

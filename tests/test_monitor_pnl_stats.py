@@ -279,6 +279,35 @@ def test_return_rate_unavailable_without_baseline():
     assert stats["weekly"][0]["return_rate"] is None
 
 
+@pytest.mark.parametrize(
+    "baseline", [0.0, -1000.0, float("nan"), float("inf"), float("-inf")]
+)
+def test_unusable_baseline_yields_null_return_rate(baseline):
+    stats = aggregate_events(_events(_base_events()), baseline_equity=baseline)
+    assert all(row["return_rate"] is None for row in stats["daily"])
+    assert all(row["return_rate"] is None for row in stats["weekly"])
+    assert all(row["return_rate"] is None for row in stats["monthly"])
+    for key in ("trailing_60d", "trailing_90d", "trailing_180d", "trailing_365d"):
+        assert stats[key]["return_rate"] is None
+
+
+def test_build_stats_normalizes_unusable_baseline(tmp_path):
+    fill_root = tmp_path / "fill_cache"
+    _write_fill_cache(fill_root, events=_base_events())
+
+    stats = build_account_pnl_stats(
+        fill_cache_root=fill_root,
+        exchange="bybit",
+        user="user01",
+        baseline_equity=float("nan"),
+    )
+
+    assert stats["available"] is True
+    assert stats["baseline_equity"] is None
+    assert stats["baseline_source"] is None
+    assert all(row["return_rate"] is None for row in stats["daily"])
+
+
 def test_empty_event_set_is_zero_not_missing():
     stats = aggregate_events([], baseline_equity=None)
     summary = stats["summary"]

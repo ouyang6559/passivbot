@@ -20,6 +20,8 @@ since the latest release tag; these features may already be available when insta
 - Show Relay health separately from the WebSocket connection and refresh it periodically, so a
   disconnected stream or unavailable relay is visible without conflating the two states. Format
   PnL coverage dates using the selected interface language.
+- Treat zero, negative and non-finite PnL return-rate baselines as unavailable, so the
+  dashboard shows `--` instead of a sign-flipped or non-JSON return rate.
 - Clarify the PnL return-rate baseline: it divides cumulative net PnL by the latest monitor
   equity and is not a return on initial capital. The dashboard tag now labels it as the
   current equity, matching the relay contract and existing tests.

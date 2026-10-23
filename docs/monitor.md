@@ -123,7 +123,8 @@ The dashboard includes a `PnL Statistics` panel backed by the relay's read-only
 4. Return rate divides cumulative net PnL by the latest monitor equity. The starting
    balance is not reconstructed, so this is not a return on initial capital; deposits or
    withdrawals inside the cache coverage window also distort it. When the snapshot equity
-   is missing, `return_rate` is `null` instead of a guessed value.
+   is missing, zero, negative, or non-finite, `return_rate` is `null` instead of a guessed
+   value.
 5. Statistics cover every discovered monitor root (even offline bots). Accounts without a fill
    cache, with a legacy-contract cache, or with unreadable files report
    `available: false` plus a bounded reason; the relay never fabricates zeros for them.
