@@ -125,8 +125,29 @@ def _empty_bucket(period: str) -> Dict[str, Any]:
         "pending_pnl_count": 0,
         "synthetic_pnl_count": 0,
         "unrecognized_pnl_count": 0,
+        # Side-attributed net PnL split by the sign of each fill's net PnL.
+        # These are sign-split fill sums, not order-type stop-loss detection.
+        "long_profit": 0.0,
+        "short_profit": 0.0,
+        "long_loss": 0.0,
+        "short_loss": 0.0,
         "symbols": {},
     }
+
+
+def _accumulate_side_split(
+    bucket: Dict[str, Any], *, net: float, position_side: str
+) -> None:
+    """Split one fill's net PnL into long/short profit or loss sums."""
+    if position_side not in ("long", "short"):
+        return
+    if net > 0.0:
+        key = position_side + "_profit"
+    elif net < 0.0:
+        key = position_side + "_loss"
+    else:
+        return
+    bucket[key] = float(bucket[key] + net)
 
 
 def _accumulate_symbol(
@@ -347,6 +368,9 @@ def aggregate_events(
                 bucket["wins"] += 1
             elif net < 0.0:
                 bucket["losses"] += 1
+            _accumulate_side_split(
+                bucket, net=net, position_side=position_side
+            )
             _accumulate_symbol(
                 bucket, symbol=symbol, gross=gross, fee=fee, net=net, side=side,
                 position_side=position_side,
@@ -363,6 +387,9 @@ def aggregate_events(
                     tb["wins"] += 1
                 elif net < 0.0:
                     tb["losses"] += 1
+                _accumulate_side_split(
+                    tb, net=net, position_side=position_side
+                )
                 _accumulate_symbol(
                     tb, symbol=symbol, gross=gross, fee=fee, net=net, side=side,
                     position_side=position_side,

@@ -26,6 +26,10 @@
     shares use that period's total net PnL as the denominator; long/short fee shares use the
     absolute period fee total. Side values are attributed only from the fill's explicit
     `position_side`; unknown sides remain in symbol/account totals without inferred attribution.
+13. Period and trailing buckets expose `long_profit`/`short_profit`/`long_loss`/`short_loss`:
+    per-side sums of fills whose net PnL is positive or negative. They are sign-split fill
+    sums, not order-type stop-loss detection, so entry fees and ordinary losing closes land
+    on the loss side.
 
 ## Validation
 

@@ -62,6 +62,12 @@ for (const key of zh) assert.ok(en.has(key), 'zh-CN-only key: ' + key);
 assert.equal(P.translate('en', 'nav.dashboard'), 'Dashboard');
 assert.notEqual(P.translate('zh-CN', 'nav.dashboard'), 'nav.dashboard');
 assert.equal(P.translate('en', 'does.not.exist'), 'does.not.exist');
+assert.equal(P.translate('en', 'pnl.longProfit'), 'Long profit');
+assert.equal(P.translate('zh-CN', 'pnl.longLoss'), '多头亏损成交');
+// 这四列按净盈亏正负拆分，不得再标注为按订单类型识别的“止损减仓”。
+for (const sideKey of ['pnl.longProfit', 'pnl.longLoss', 'pnl.shortProfit', 'pnl.shortLoss']) {
+  assert.ok(!P.translate('zh-CN', sideKey).includes('止损'), sideKey + ' must not claim stop-loss');
+}
 assert.equal(
   P.translate('en', 'bot.botCount', { count: 1 }),
   P.lookupKey('en', 'bot.botCount_one').replace('{{count}}', '1')

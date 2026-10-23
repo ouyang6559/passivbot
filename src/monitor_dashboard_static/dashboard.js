@@ -163,10 +163,14 @@
         netShare: "Net %",
         longContribution: "Long PnL",
         longShare: "Long %",
+        longProfit: "Long profit",
+        longLoss: "Long loss",
         longFees: "Long fees",
         longFeeShare: "Long fee %",
         shortContribution: "Short PnL",
         shortShare: "Short %",
+        shortProfit: "Short profit",
+        shortLoss: "Short loss",
         shortFees: "Short fees",
         shortFeeShare: "Short fee %",
         cumulative: "Cumulative",
@@ -342,10 +346,14 @@
         netShare: "净占比",
         longContribution: "多头净盈亏",
         longShare: "多头占比",
+        longProfit: "多头盈利成交",
+        longLoss: "多头亏损成交",
         longFees: "多头手续费",
         longFeeShare: "多头手续费占比",
         shortContribution: "空头净盈亏",
         shortShare: "空头占比",
+        shortProfit: "空头盈利成交",
+        shortLoss: "空头亏损成交",
         shortFees: "空头手续费",
         shortFeeShare: "空头手续费占比",
         cumulative: "累计",
@@ -1848,7 +1856,7 @@
     var limit = PNL_ROW_LIMITS[period] || 60;
     var visible = rows.slice(-limit).reverse();
     if (!visible.length) {
-      els.pnlPeriodBody.innerHTML = rowEmpty(8, t("pnl.emptyPeriods"));
+      els.pnlPeriodBody.innerHTML = rowEmpty(12, t("pnl.emptyPeriods"));
       return;
     }
     els.pnlPeriodBody.innerHTML = visible.map(function (row) {
@@ -1857,6 +1865,10 @@
         + cellHtml(t("pnl.grossPnl"), formatSigned(row.gross, 2), "num " + signedToneClass(row.gross))
         + cellHtml(t("pnl.fees"), formatSigned(row.fee, 2), "num")
         + cellHtml(t("pnl.netPnl"), formatSigned(row.net, 2), "num " + signedToneClass(row.net))
+        + cellHtml(t("pnl.longProfit"), formatSigned(row.long_profit, 2), "num " + signedToneClass(row.long_profit))
+        + cellHtml(t("pnl.longLoss"), formatSigned(row.long_loss, 2), "num " + signedToneClass(row.long_loss))
+        + cellHtml(t("pnl.shortProfit"), formatSigned(row.short_profit, 2), "num " + signedToneClass(row.short_profit))
+        + cellHtml(t("pnl.shortLoss"), formatSigned(row.short_loss, 2), "num " + signedToneClass(row.short_loss))
         + cellHtml(t("pnl.netShare"), isMissing(row.net_ratio) ? PLACEHOLDER : formatRatioPercent(row.net_ratio, 2), "num " + signedToneClass(row.net_ratio))
         + cellHtml(t("pnl.cumulative"), formatSigned(row.cum_net, 2), "num " + signedToneClass(row.cum_net))
         + cellHtml(t("pnl.returnRate"), isMissing(row.return_rate) ? PLACEHOLDER : formatRatioPercent(row.return_rate, 2), "num " + signedToneClass(row.return_rate))

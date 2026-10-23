@@ -222,6 +222,47 @@ def test_period_symbol_long_short_contributions_use_period_net(monkeypatch):
     assert symbol["short_fee_ratio"] == pytest.approx(0.0)
 
 
+def test_period_side_profit_loss_split_by_net_sign(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        monitor_pnl_stats,
+        "_load_fill_events_module",
+        lambda: SimpleNamespace(fill_event_net_pnl=lambda ev: ev.pnl + ev.fee_paid),
+    )
+    payloads = [
+        _event(TS_DAY3, event_id="long-win", pnl=12.0, fee_paid=-1.0,
+               position_side="long"),
+        _event(TS_DAY3, event_id="long-loss", pnl=-5.0, fee_paid=-0.5,
+               position_side="long"),
+        _event(TS_DAY3, event_id="short-win", pnl=3.0, fee_paid=-0.2,
+               position_side="short"),
+        _event(TS_DAY3, event_id="short-loss", pnl=-4.0, fee_paid=-0.1,
+               position_side="short"),
+        _event(TS_DAY3, event_id="unknown", pnl=7.0, fee_paid=0.0,
+               position_side=""),
+        _event(TS_DAY3, event_id="flat", pnl=0.0, fee_paid=0.0,
+               position_side="long"),
+    ]
+    stats = aggregate_events(_events(payloads), baseline_equity=1000.0)
+
+    bucket = stats["daily"][-1]
+    assert bucket["long_profit"] == pytest.approx(11.0)
+    assert bucket["long_loss"] == pytest.approx(-5.5)
+    assert bucket["short_profit"] == pytest.approx(2.8)
+    assert bucket["short_loss"] == pytest.approx(-4.1)
+    # Unknown and zero-net fills never enter a side split.
+    assert bucket["long_profit"] + bucket["long_loss"] + bucket["short_profit"] + bucket["short_loss"] == pytest.approx(4.2)
+    assert bucket["net"] == pytest.approx(11.2)
+    assert bucket["symbols"][0]["long_net"] == pytest.approx(5.5)
+
+    trailing = stats["trailing_60d"]
+    assert trailing["long_profit"] == pytest.approx(11.0)
+    assert trailing["long_loss"] == pytest.approx(-5.5)
+    assert trailing["short_profit"] == pytest.approx(2.8)
+    assert trailing["short_loss"] == pytest.approx(-4.1)
+
+
 def test_pending_and_synthetic_rows_are_visible_but_excluded_from_totals(monkeypatch):
     from types import SimpleNamespace
 
