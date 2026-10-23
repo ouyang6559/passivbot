@@ -9,8 +9,11 @@ endpoints. Live commands and account probes may use credentials and require expl
 
 ## Setup
 
+Use Python 3.12.x, matching `.python-version`, package metadata, CI and the Docker images.
+Create a new venv when changing interpreter minor versions; do not reuse a 3.14 venv.
+
 ```bash
-python3 -m venv venv
+python3.12 -m venv venv
 source venv/bin/activate
 python3 -m pip install -e .              # live-only
 # or: python3 -m pip install -e ".[full]"
