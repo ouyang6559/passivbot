@@ -345,6 +345,93 @@
           <p class="muted-line" id="container-manager-message" aria-live="polite"></p>
           <div class="container-list" id="container-list"></div>
         </div>
+        <div class="notify-manager">
+          <div class="panel-head">
+            <h2 data-i18n="notify.title">Email alerts</h2>
+            <span class="panel-tag" id="notify-status">--</span>
+          </div>
+          <p class="muted-line" id="notify-message" aria-live="polite"></p>
+          <div class="notify-summary" id="notify-summary" hidden></div>
+          <div class="notify-form" id="notify-form" hidden>
+            <label class="control">
+              <span data-i18n="notify.smtpHost">SMTP host</span>
+              <input id="notify-smtp-host" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="control">
+              <span data-i18n="notify.smtpPort">SMTP port</span>
+              <input id="notify-smtp-port" type="number" min="1" max="65535" value="465">
+            </label>
+            <label class="control">
+              <span data-i18n="notify.smtpUser">SMTP username</span>
+              <input id="notify-smtp-user" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="control">
+              <span data-i18n="notify.smtpPassword">SMTP password</span>
+              <input id="notify-smtp-password" type="password" autocomplete="new-password"
+                     data-i18n-placeholder="notify.passwordKeep" placeholder="leave blank to keep current">
+            </label>
+            <label class="control">
+              <span data-i18n="notify.sender">Sender</span>
+              <input id="notify-sender" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="control">
+              <span data-i18n="notify.security">Security</span>
+              <select id="notify-security">
+                <option value="ssl" data-i18n="notify.securitySsl">SSL (465)</option>
+                <option value="starttls" data-i18n="notify.securityStarttls">STARTTLS (587)</option>
+                <option value="none" data-i18n="notify.securityNone">None</option>
+              </select>
+            </label>
+            <label class="control notify-recipients-field">
+              <span data-i18n="notify.recipients">Recipients</span>
+              <textarea id="notify-recipients" rows="2" spellcheck="false"
+                        data-i18n-placeholder="notify.recipientsHint" placeholder="a@example.com, b@example.com"></textarea>
+            </label>
+            <label class="control">
+              <span data-i18n="notify.maxHour">Max emails / hour</span>
+              <input id="notify-max-hour" type="number" min="1" value="30">
+            </label>
+            <fieldset class="notify-rule">
+              <label class="checkbox-line"><input type="checkbox" id="notify-price-enabled"><span data-i18n="notify.priceRule">Price move alerts</span></label>
+              <div class="rule-fields">
+                <label class="control"><span data-i18n="notify.pct">Move ≥ %</span><input id="notify-price-pct" type="number" step="0.1" min="0"></label>
+                <label class="control"><span data-i18n="notify.window">Window (min)</span><input id="notify-price-window" type="number" min="1"></label>
+                <label class="control"><span data-i18n="notify.cooldown">Cooldown (min)</span><input id="notify-price-cooldown" type="number" min="0"></label>
+                <label class="control"><span data-i18n="notify.direction">Direction</span>
+                  <select id="notify-price-direction">
+                    <option value="both" data-i18n="notify.dirBoth">Rise &amp; fall</option>
+                    <option value="up" data-i18n="notify.dirUp">Rise only</option>
+                    <option value="down" data-i18n="notify.dirDown">Fall only</option>
+                  </select>
+                </label>
+              </div>
+            </fieldset>
+            <fieldset class="notify-rule">
+              <label class="checkbox-line"><input type="checkbox" id="notify-upnl-enabled"><span data-i18n="notify.upnlRule">Unrealized PnL alerts</span></label>
+              <div class="rule-fields">
+                <label class="control"><span data-i18n="notify.quote">Change ≥ (quote)</span><input id="notify-upnl-quote" type="number" step="0.1" min="0"></label>
+                <label class="control"><span data-i18n="notify.cooldown">Cooldown (min)</span><input id="notify-upnl-cooldown" type="number" min="0"></label>
+                <label class="control"><span data-i18n="notify.direction">Direction</span>
+                  <select id="notify-upnl-direction">
+                    <option value="gain" data-i18n="notify.dirGain">Gains only</option>
+                    <option value="both" data-i18n="notify.dirBoth">Gains &amp; drops</option>
+                    <option value="drop" data-i18n="notify.dirDrop">Drops only</option>
+                  </select>
+                </label>
+              </div>
+            </fieldset>
+            <fieldset class="notify-rule">
+              <label class="checkbox-line"><input type="checkbox" id="notify-stop-enabled"><span data-i18n="notify.stopRule">Stop-loss (HSL) alerts</span></label>
+              <div class="rule-fields">
+                <label class="control"><span data-i18n="notify.cooldown">Cooldown (min)</span><input id="notify-stop-cooldown" type="number" min="0"></label>
+              </div>
+            </fieldset>
+          </div>
+          <div class="notify-actions">
+            <button type="button" class="primary-button" id="notify-save" data-i18n="notify.save" hidden>Save</button>
+            <button type="button" class="ghost-button" id="notify-test" data-i18n="notify.sendTest" hidden>Send test email</button>
+          </div>
+        </div>
       </section>
     </section>
   </main>

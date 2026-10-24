@@ -170,6 +170,70 @@ The dashboard includes a `PnL Statistics` panel backed by the relay's read-only
    `available: false` plus a bounded reason; the relay never fabricates zeros for them.
 6. Computed payloads are cached in the relay for a short TTL (default 10 s).
 
+## Email Notifications
+
+The relay can send email alerts derived from the monitor snapshots it already tails. The
+feature is controlled by a three-state switch (`--notify-mode` or `PB_MONITOR_NOTIFY_MODE`):
+
+| Mode | Behavior |
+|---|---|
+| `off` (default without config) | Notifications are forbidden entirely, even if a config file exists. |
+| `file` (default when `--notify-config` is set) | Notifications come from the config file; web editing is rejected. |
+| `web` | The dashboard may edit the settings, saved atomically to the config file and hot-reloaded without a relay restart. Requires an authenticated monitor login. |
+
+```bash
+passivbot tool monitor-relay --monitor-root monitor \
+  --notify-mode file \
+  --notify-config configs/examples/monitor_notify.json
+# or: PB_MONITOR_NOTIFY_CONFIG=/path/to/notify.json PB_MONITOR_NOTIFY_MODE=web
+```
+
+In `web` mode the Settings page shows an "Email alerts" panel with the SMTP account,
+recipients, rule thresholds, a save button (applies immediately) and a "send test email"
+button. The settings file must be writable by the relay. The SMTP password is never sent
+back to the browser; leaving the password field blank keeps the stored credential. Editing
+and test emails require a configured monitor login (`PB_MONITOR_USERNAME`/`PB_MONITOR_PASSWORD`
+or `PB_MONITOR_USERS_FILE`) so a public relay cannot be abused; requests must be same-origin.
+In `file` mode the panel is read-only with a test-email button; `GET /notify/settings`
+returns the masked configuration for both modes. A broken settings file is fatal at startup
+in `file` mode; in `web` mode the relay starts unconfigured and the panel shows the error.
+
+The config is a single JSON file (see `configs/examples/monitor_notify.json`):
+
+1. `smtp`: `host`, `port`, `username`, and either `password` or `password_env` (name of an
+   environment variable holding the password; preferred). `security` is `ssl`, `starttls`,
+   or `none`, inferred from the port (`465` → `ssl`, otherwise `starttls`) when omitted.
+   `sender` and `timeout_seconds` are optional.
+2. `recipients`: non-empty list of destination addresses.
+3. `max_emails_per_hour`: global safety cap (default 30). Excess alerts are dropped with a
+   log line instead of flooding the mailbox.
+4. `rules`: each rule is optional and independently configured; a missing rule is disabled.
+
+| Rule | Triggers when | Key settings |
+|---|---|---|
+| `price_change` | a symbol's price moves ≥ `pct`% within `window_minutes` (rise and/or fall via `direction`: `both`/`up`/`down`) | `pct`, `window_minutes`, `cooldown_minutes`, `direction` |
+| `upnl_change` | a held position's unrealized PnL changes by ≥ `quote` quote-currency units versus its baseline (default alerts gains only; `direction`: `both`/`gain`/`drop`) | `quote`, `cooldown_minutes`, `direction` |
+| `stop_loss` | the Equity Hard Stop Loss engages protective `panic`/`halted` actions, and again when all scopes recover to normal | `cooldown_minutes` |
+
+Per-rule `cooldown_minutes` rate-limit repeated alerts per account/symbol. Prices come from
+the snapshot `market` section; unrealized PnL from `positions`; stop-loss transitions from
+the `hsl.scopes` actions.
+
+Behavior notes:
+
+1. Notifications are observability-only. They never affect bot runtime behavior or trading
+   decisions, and a failed send is logged and counted in `GET /health` (`notifier` section)
+   without impacting the relay.
+2. Rule state is RAM-only. After a relay restart the price window and PnL baselines rebuild
+   from live snapshots and the first HSL observation is a baseline, so a restart may miss
+   one in-flight alert; it never fabricates one.
+3. A configured-but-missing or malformed notify config fails relay startup loudly in `file`
+   mode; in `web` mode the relay starts unconfigured and the settings panel shows the error.
+   No config means notifications disabled.
+4. For the Docker multi-live setup, pass `PB_MONITOR_NOTIFY_CONFIG=/data/monitor-notify/notify.json`
+   and bind-mount the host file with
+   `PB_MONITOR_NOTIFY_BIND=./path/to/notify.json:/data/monitor-notify/notify.json:ro`.
+
 ## Terminal TUI
 
 The repo also includes a minimal terminal reader against the relay:

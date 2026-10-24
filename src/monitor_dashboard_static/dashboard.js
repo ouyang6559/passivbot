@@ -136,6 +136,7 @@
       auth: { title: "Sign in to Passivbot Monitor", username: "Username", password: "Password", login: "Log in", logout: "Log out", invalid: "Invalid username or password.", throttled: "Too many login attempts. Try again shortly.", unconfigured: "Login is not configured on this server.", unavailable: "Authentication service is unavailable." },
       coins: { title: "CoinMarketCap coin picker", search: "Search by name or symbol", load: "Load listings", copy: "Copy selected", selected: "Selected coins", loading: "Loading CoinMarketCap listings...", loaded: "{{count}} coins loaded from CoinMarketCap.", unavailable: "CoinMarketCap is unavailable or its API key is not configured.", copied: "Selected symbols copied.", copyUnavailable: "Clipboard access is unavailable in this browser." },
       containers: { title: "Local Passivbot containers", disabled: "Container control is disabled.", loading: "Loading container status...", unavailable: "Docker status is unavailable.", notCreated: "Not created", start: "Start", stop: "Stop", working: "Sending container action...", started: "Container started.", stopped: "Container stopped.", failed: "Container action failed." },
+      notify: { title: "Email alerts", disabled: "Email notifications are disabled on this server.", loading: "Loading notification settings...", unavailable: "Notification settings are unavailable.", unconfigured: "Not configured yet. Fill in the form and save.", fileMode: "Managed by the server's notify config file; web editing is disabled.", saved: "Notification settings saved and active.", saveFailed: "Saving failed: {{error}}", saving: "Saving...", sendTest: "Send test email", testing: "Sending test email...", testOk: "Test email delivered.", testFail: "Test email failed: {{error}}", save: "Save", stats: "Sent {{sent}} · failed {{failed}} · throttled {{throttled}}", smtpHost: "SMTP host", smtpPort: "SMTP port", smtpUser: "SMTP username", smtpPassword: "SMTP password", passwordKeep: "leave blank to keep current", sender: "Sender (optional)", security: "Security", securitySsl: "SSL (465)", securityStarttls: "STARTTLS (587)", securityNone: "None", recipients: "Recipients", recipientsHint: "a@example.com, b@example.com", maxHour: "Max emails / hour", priceRule: "Price move alerts", upnlRule: "Unrealized PnL alerts", stopRule: "Stop-loss (HSL) alerts", pct: "Move ≥ %", window: "Window (min)", cooldown: "Cooldown (min)", direction: "Direction", dirBoth: "Rise & fall", dirUp: "Rise only", dirDown: "Fall only", dirGain: "Gains only", dirDrop: "Drops only", quote: "Change ≥ (quote)" },
       time: {
         justNow: "Just now",
         minutesAgo_one: "{{count}} min ago",
@@ -321,6 +322,7 @@
       auth: { title: "登录 Passivbot 监控", username: "用户名", password: "密码", login: "登录", logout: "退出登录", invalid: "用户名或密码错误。", throttled: "登录尝试过多，请稍后再试。", unconfigured: "服务器尚未配置登录账户。", unavailable: "认证服务不可用。" },
       coins: { title: "CoinMarketCap 选币", search: "按名称或代码搜索", load: "加载币种", copy: "复制所选", selected: "已选币种", loading: "正在加载 CoinMarketCap 币种...", loaded: "已加载 {{count}} 个 CoinMarketCap 币种。", unavailable: "CoinMarketCap 不可用或尚未配置 API 密钥。", copied: "所选代码已复制。", copyUnavailable: "此浏览器无法访问剪贴板。" },
       containers: { title: "本机 Passivbot 容器", disabled: "容器控制已关闭。", loading: "正在读取容器状态...", unavailable: "无法读取 Docker 状态。", notCreated: "尚未创建", start: "启动", stop: "停止", working: "正在执行容器操作...", started: "容器已启动。", stopped: "容器已停止。", failed: "容器操作失败。" },
+      notify: { title: "邮件通知", disabled: "此服务器已禁用邮件通知。", loading: "正在加载通知设置...", unavailable: "无法读取通知设置。", unconfigured: "尚未配置。填写表单并保存即可启用。", fileMode: "由服务器端通知配置文件管理，网页编辑已关闭。", saved: "通知设置已保存并生效。", saveFailed: "保存失败：{{error}}", saving: "正在保存...", sendTest: "发送测试邮件", testing: "正在发送测试邮件...", testOk: "测试邮件已发出。", testFail: "测试邮件发送失败：{{error}}", save: "保存", stats: "已发 {{sent}} · 失败 {{failed}} · 限流 {{throttled}}", smtpHost: "SMTP 服务器", smtpPort: "SMTP 端口", smtpUser: "SMTP 用户名", smtpPassword: "SMTP 密码", passwordKeep: "留空表示保持现有密码", sender: "发件人（可选）", security: "加密方式", securitySsl: "SSL (465)", securityStarttls: "STARTTLS (587)", securityNone: "不加密", recipients: "收件人", recipientsHint: "a@example.com, b@example.com", maxHour: "每小时最多邮件数", priceRule: "价格波动提醒", upnlRule: "未实现盈亏提醒", stopRule: "止损（HSL）提醒", pct: "波动 ≥ %", window: "时间窗口（分钟）", cooldown: "冷却（分钟）", direction: "方向", dirBoth: "涨和跌", dirUp: "仅上涨", dirDown: "仅下跌", dirGain: "仅盈利增加", dirDrop: "仅盈利回落", quote: "变动 ≥（计价币）" },
       time: {
         justNow: "刚刚",
         minutesAgo_other: "{{count}} 分钟前",
@@ -1019,6 +1021,12 @@
       "login-gate", "login-form", "login-username", "login-password", "login-error", "logout-button", "login-submit",
       "coin-search", "coin-load", "coin-copy", "coin-picker-status", "coin-picker-results", "coin-picker-selected", "coin-picker-count",
       "container-manager-status", "container-manager-message", "container-list",
+      "notify-status", "notify-message", "notify-form", "notify-summary", "notify-save", "notify-test",
+      "notify-smtp-host", "notify-smtp-port", "notify-smtp-user", "notify-smtp-password", "notify-sender",
+      "notify-security", "notify-recipients", "notify-max-hour",
+      "notify-price-enabled", "notify-price-pct", "notify-price-window", "notify-price-cooldown", "notify-price-direction",
+      "notify-upnl-enabled", "notify-upnl-quote", "notify-upnl-cooldown", "notify-upnl-direction",
+      "notify-stop-enabled", "notify-stop-cooldown",
       "view-overview", "view-detail", "view-settings",
       "overview-title", "overview-summary", "bot-search", "status-filters",
       "overview-error", "bot-grid", "overview-empty", "overview-empty-title", "overview-empty-hint",
@@ -2038,6 +2046,7 @@
     els.settingsOrigin.textContent = global.location.origin;
     renderSelectedCoins();
     refreshContainerStatusIfDue();
+    refreshNotifySettingsIfDue();
   }
 
   var containerState = { fetchedAt: 0, inFlight: false, rows: [], enabled: null };
@@ -2110,6 +2119,208 @@
         els.containerManagerMessage.textContent = t("containers.failed");
         button.disabled = false;
       });
+  }
+
+  /* ------------------------- 邮件通知设置 ------------------------- */
+
+  var notifyState = { fetchedAt: 0, inFlight: false, payload: null, formLoaded: false };
+
+  function notifyStatsText(status) {
+    if (!status || status.enabled !== true) return "";
+    return t("notify.stats", { sent: status.sent_total || 0, failed: status.failed_total || 0, throttled: status.throttled_total || 0 });
+  }
+
+  function renderNotifySummary(settings) {
+    var lines = [];
+    var smtp = settings && settings.smtp ? settings.smtp : {};
+    var recipients = settings && Array.isArray(settings.recipients) ? settings.recipients : [];
+    lines.push((smtp.host || "?") + ":" + (smtp.port || "?") + " → " + (recipients.join(", ") || "-"));
+    var rules = settings && settings.rules ? settings.rules : {};
+    if (rules.price_change) lines.push("Δprice ≥ " + rules.price_change.pct + "% / " + rules.price_change.window_minutes + "m (" + (rules.price_change.direction || "both") + ")");
+    if (rules.upnl_change) lines.push("Δupnl ≥ " + rules.upnl_change.quote + " (" + (rules.upnl_change.direction || "gain") + ")");
+    lines.push(rules.stop_loss ? "HSL stop-loss: on" : "HSL stop-loss: off");
+    els.notifySummary.replaceChildren();
+    lines.forEach(function (line) {
+      var item = global.document.createElement("div");
+      item.className = "muted-line";
+      item.textContent = line;
+      els.notifySummary.appendChild(item);
+    });
+    els.notifySummary.hidden = false;
+  }
+
+  function fillNotifyForm(settings) {
+    var smtp = settings && settings.smtp ? settings.smtp : {};
+    var rules = settings && settings.rules ? settings.rules : {};
+    els.notifySmtpHost.value = smtp.host || "";
+    els.notifySmtpPort.value = String(smtp.port || 465);
+    els.notifySmtpUser.value = smtp.username || "";
+    els.notifySmtpPassword.value = "";
+    els.notifySender.value = smtp.sender || "";
+    els.notifySecurity.value = smtp.security || (String(smtp.port || "") === "465" ? "ssl" : "starttls");
+    els.notifyRecipients.value = (settings && Array.isArray(settings.recipients) ? settings.recipients : []).join(", ");
+    els.notifyMaxHour.value = String(settings && settings.max_emails_per_hour ? settings.max_emails_per_hour : 30);
+    els.notifyPriceEnabled.checked = !!rules.price_change;
+    var price = rules.price_change || {};
+    els.notifyPricePct.value = price.pct !== undefined ? String(price.pct) : "5";
+    els.notifyPriceWindow.value = price.window_minutes !== undefined ? String(price.window_minutes) : "30";
+    els.notifyPriceCooldown.value = price.cooldown_minutes !== undefined ? String(price.cooldown_minutes) : "60";
+    els.notifyPriceDirection.value = price.direction || "both";
+    els.notifyUpnlEnabled.checked = !!rules.upnl_change;
+    var upnl = rules.upnl_change || {};
+    els.notifyUpnlQuote.value = upnl.quote !== undefined ? String(upnl.quote) : "50";
+    els.notifyUpnlCooldown.value = upnl.cooldown_minutes !== undefined ? String(upnl.cooldown_minutes) : "120";
+    els.notifyUpnlDirection.value = upnl.direction || "gain";
+    els.notifyStopEnabled.checked = !!rules.stop_loss;
+    var stop = rules.stop_loss || {};
+    els.notifyStopCooldown.value = stop.cooldown_minutes !== undefined ? String(stop.cooldown_minutes) : "30";
+    notifyState.formLoaded = true;
+  }
+
+  function renderNotify() {
+    var payload = notifyState.payload;
+    if (!payload) {
+      els.notifyStatus.textContent = "--";
+      els.notifyMessage.textContent = "";
+      els.notifyForm.hidden = true;
+      els.notifySave.hidden = true;
+      els.notifyTest.hidden = true;
+      els.notifySummary.hidden = true;
+      return;
+    }
+    var stats = notifyStatsText(payload.status);
+    els.notifyStatus.textContent = payload.mode === "off" ? "Off" : payload.mode === "web" ? (payload.configured ? "Web" : "Web · …") : "File";
+    if (payload.mode === "off") {
+      els.notifyMessage.textContent = t("notify.disabled");
+      els.notifyForm.hidden = true;
+      els.notifySave.hidden = true;
+      els.notifyTest.hidden = true;
+      els.notifySummary.hidden = true;
+      return;
+    }
+    if (payload.error) {
+      els.notifyMessage.textContent = payload.error + (stats ? " · " + stats : "");
+    } else if (payload.mode === "file") {
+      els.notifyMessage.textContent = t("notify.fileMode") + (stats ? " · " + stats : "");
+    } else if (!payload.configured) {
+      els.notifyMessage.textContent = t("notify.unconfigured");
+    } else if (stats) {
+      els.notifyMessage.textContent = stats;
+    } else {
+      els.notifyMessage.textContent = "";
+    }
+    var editable = payload.mode === "web";
+    els.notifyForm.hidden = !editable;
+    els.notifySave.hidden = !editable;
+    els.notifyTest.hidden = !(payload.mode === "file" ? payload.configured : true);
+    if (payload.configured) renderNotifySummary(payload.settings);
+    else els.notifySummary.hidden = true;
+    if (editable && payload.settings && !notifyState.formLoaded) fillNotifyForm(payload.settings);
+  }
+
+  function refreshNotifySettingsIfDue(force) {
+    if (notifyState.inFlight || (!force && Date.now() - notifyState.fetchedAt < 15000)) return;
+    notifyState.inFlight = true;
+    els.notifyStatus.textContent = "…";
+    els.notifyMessage.textContent = t("notify.loading");
+    global.fetch("/notify/settings", { cache: "no-store" }).then(function (response) {
+      if (!response.ok) throw new Error("settings unavailable");
+      return response.json();
+    }).then(function (payload) {
+      notifyState.payload = payload;
+      notifyState.fetchedAt = Date.now();
+      renderNotify();
+    }).catch(function () {
+      notifyState.fetchedAt = Date.now();
+      notifyState.payload = null;
+      els.notifyStatus.textContent = "--";
+      els.notifyMessage.textContent = t("notify.unavailable");
+      els.notifyForm.hidden = true;
+      els.notifySave.hidden = true;
+      els.notifyTest.hidden = true;
+      els.notifySummary.hidden = true;
+    }).finally(function () { notifyState.inFlight = false; });
+  }
+
+  function collectNotifySettings() {
+    var smtp = {
+      host: els.notifySmtpHost.value.trim(),
+      port: parseInt(els.notifySmtpPort.value, 10) || 587,
+      username: els.notifySmtpUser.value.trim(),
+      security: els.notifySecurity.value
+    };
+    if (els.notifySmtpPassword.value) smtp.password = els.notifySmtpPassword.value;
+    if (els.notifySender.value.trim()) smtp.sender = els.notifySender.value.trim();
+    var rules = {};
+    if (els.notifyPriceEnabled.checked) {
+      rules.price_change = {
+        pct: parseFloat(els.notifyPricePct.value) || 5,
+        window_minutes: parseInt(els.notifyPriceWindow.value, 10) || 30,
+        cooldown_minutes: parseInt(els.notifyPriceCooldown.value, 10) || 0,
+        direction: els.notifyPriceDirection.value
+      };
+    }
+    if (els.notifyUpnlEnabled.checked) {
+      rules.upnl_change = {
+        quote: parseFloat(els.notifyUpnlQuote.value) || 50,
+        cooldown_minutes: parseInt(els.notifyUpnlCooldown.value, 10) || 0,
+        direction: els.notifyUpnlDirection.value
+      };
+    }
+    if (els.notifyStopEnabled.checked) {
+      rules.stop_loss = { cooldown_minutes: parseInt(els.notifyStopCooldown.value, 10) || 0 };
+    }
+    return {
+      smtp: smtp,
+      recipients: els.notifyRecipients.value.split(/[\s,;]+/).filter(function (value) { return value !== ""; }),
+      max_emails_per_hour: parseInt(els.notifyMaxHour.value, 10) || 30,
+      rules: rules
+    };
+  }
+
+  function saveNotifySettings() {
+    els.notifySave.disabled = true;
+    els.notifyMessage.textContent = t("notify.saving");
+    global.fetch("/notify/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(collectNotifySettings())
+    }).then(function (response) {
+      return response.text().then(function (text) {
+        if (!response.ok) throw new Error(text || ("HTTP " + response.status));
+        return JSON.parse(text);
+      });
+    }).then(function (payload) {
+      notifyState.payload = Object.assign({}, notifyState.payload, {
+        configured: true,
+        settings: payload.settings,
+        status: payload.status,
+        error: null
+      });
+      notifyState.formLoaded = false;
+      renderNotify();
+      fillNotifyForm(payload.settings);
+    }).catch(function (error) {
+      els.notifyMessage.textContent = t("notify.saveFailed", { error: error.message });
+    }).finally(function () { els.notifySave.disabled = false; });
+  }
+
+  function sendNotifyTest() {
+    els.notifyTest.disabled = true;
+    els.notifyMessage.textContent = t("notify.testing");
+    global.fetch("/notify/test", { method: "POST" }).then(function (response) {
+      return response.text().then(function (text) {
+        if (!response.ok) throw new Error(text || ("HTTP " + response.status));
+        return JSON.parse(text);
+      });
+    }).then(function (payload) {
+      if (payload.ok) els.notifyMessage.textContent = t("notify.testOk");
+      else els.notifyMessage.textContent = t("notify.testFail", { error: "SMTP" });
+      notifyState.payload = Object.assign({}, notifyState.payload, { status: payload.status });
+      renderNotify();
+    }).catch(function (error) {
+      els.notifyMessage.textContent = t("notify.testFail", { error: error.message });
+    }).finally(function () { els.notifyTest.disabled = false; });
   }
 
   function readSelectedCoins() {
@@ -2390,6 +2601,8 @@
       var button = event.target.closest ? event.target.closest("[data-container-service]") : null;
       if (button) operateContainer(button.getAttribute("data-container-service"), button.getAttribute("data-container-action"), button);
     });
+    els.notifySave.addEventListener("click", saveNotifySettings);
+    els.notifyTest.addEventListener("click", sendNotifyTest);
     els.coinCopy.addEventListener("click", function () {
       var selected = readSelectedCoins().join(",");
       if (!selected) return;

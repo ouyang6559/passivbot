@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -74,6 +75,26 @@ def _parse_args() -> argparse.Namespace:
         default="INFO",
         help="Logging level for the relay process.",
     )
+    parser.add_argument(
+        "--notify-config",
+        type=str,
+        default=os.environ.get("PB_MONITOR_NOTIFY_CONFIG", ""),
+        help=(
+            "Path to the email-notify JSON config (rules: price_change/upnl_change/stop_loss). "
+            "Also read from PB_MONITOR_NOTIFY_CONFIG. Empty disables notifications."
+        ),
+    )
+    parser.add_argument(
+        "--notify-mode",
+        type=str,
+        choices=["off", "file", "web"],
+        default=os.environ.get("PB_MONITOR_NOTIFY_MODE", ""),
+        help=(
+            "off: forbid notifications entirely; file: config file only (web editing rejected); "
+            "web: dashboard may edit and hot-reload the config file. "
+            "Also read from PB_MONITOR_NOTIFY_MODE. Default: file when --notify-config is set, else off."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -91,15 +112,19 @@ def main() -> None:
         ws_replay_limit=args.ws_replay_limit,
         allowed_origins=allowed_origins,
         fill_cache_root=args.fill_cache_root,
+        notify_config_path=args.notify_config or None,
+        notify_mode=args.notify_mode or None,
     )
     logging.info(
-        "[monitor-relay] serving monitor_root=%s fill_cache_root=%s host=%s port=%s poll_interval_ms=%s ws_replay_limit=%s",
+        "[monitor-relay] serving monitor_root=%s fill_cache_root=%s host=%s port=%s poll_interval_ms=%s ws_replay_limit=%s notify_mode=%s notify_config=%s",
         args.monitor_root,
         args.fill_cache_root,
         args.host,
         args.port,
         args.poll_interval_ms,
         args.ws_replay_limit,
+        args.notify_mode or ("file" if args.notify_config else "off"),
+        args.notify_config or "disabled",
     )
     web.run_app(app, host=args.host, port=args.port)
 

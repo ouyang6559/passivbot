@@ -6,6 +6,16 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add optional email notifications to the monitor relay with a three-state switch
+  (`--notify-mode`/`PB_MONITOR_NOTIFY_MODE`): `off` forbids the feature, `file` keeps the
+  config file authoritative, and `web` lets the dashboard edit SMTP/recipients/rule
+  thresholds in an authenticated settings panel with immediate hot-reload and a test-email
+  button. Rules alert on symbol price moves (percent within a time window), position
+  unrealized-PnL changes (quote units versus a per-position baseline), and Equity Hard Stop
+  Loss protective transitions plus recovery. Per-rule cooldowns and a global hourly cap
+  bound mail volume; notifications are observability-only, use RAM state rebuilt after
+  restart, never expose the SMTP password to the browser, and report status and counters
+  through `GET /health`.
 - Add a prune mode to `passivbot tool fill-events-doctor` that removes explicitly selected
   legacy fill rows (exact symbols, optional inclusive time bounds) from a fill-events cache.
   It is dry-run by default, backs the cache up before applying, and preserves the refresh

@@ -982,3 +982,73 @@ tbody tr.is-focus td {
     border: 0;
   }
 }
+
+/* --------------------------- email notify settings --------------------------- */
+
+.notify-manager {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.notify-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.6rem 0.9rem;
+}
+
+.notify-form .notify-recipients-field {
+  grid-column: 1 / -1;
+}
+
+.notify-form textarea {
+  min-height: 3rem;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.85rem;
+  background: var(--panel-strong);
+  color: var(--ink);
+  font: inherit;
+  resize: vertical;
+}
+
+.notify-rule {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  background: var(--surface);
+}
+
+.checkbox-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.88rem;
+  color: var(--ink);
+}
+
+.checkbox-line input {
+  width: 1.05rem;
+  height: 1.05rem;
+  accent-color: var(--accent, #2563eb);
+}
+
+.rule-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.5rem 0.9rem;
+}
+
+.notify-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.notify-summary {
+  display: grid;
+  gap: 0.25rem;
+}

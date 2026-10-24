@@ -8,6 +8,22 @@
 4. Relay failures must stay contained to the relay process and must not require bot-process changes.
 5. Browser WebSocket requests must have a configured allowed origin before any monitor data is loaded or sent. HTTP Host headers must match configured origin authorities, preventing DNS rebinding. Originless native clients remain supported; these checks are not authentication. Proxy origins are configured explicitly, without trusting forwarded headers.
 6. `GET /pnl_stats` reads the local fill-events cache offline (no credentials, no bot, no network) and must stay observability-only. It applies the fill-events contract: authoritative rows only in totals, pending/synthetic/unrecognized rows surfaced separately, and legacy-contract or unreadable caches reported as `available: false` with a bounded reason instead of invented statistics.
+7. Email notifications are observability-only. The notifier consumes snapshots the relay
+   already tails, never writes monitor data, and sending happens outside the poll loop as
+   contained tasks. SMTP failures are logged and counted, never raised into the relay.
+   Rule state is RAM-only and rebuilds from live snapshots after a restart: the first HSL
+   observation is a baseline (a restart may miss one in-flight alert, never fabricate one).
+   A configured-but-missing or malformed notify config is fatal at relay startup; no config
+   means notifications disabled. Per-rule cooldowns and a global hourly cap bound mail
+   volume; `GET /health` exposes the notifier status and counters.
+8. The notify mode switch (`off`/`file`/`web`) owns the settings surface. `off` forbids the
+   feature; `file` makes the config file the only authority and rejects web edits; `web`
+   lets the dashboard edit settings. Web saves require an enabled monitor login plus a
+   same-origin request, are validated before an atomic owner-only file write, and hot-swap
+   the notifier (rule state resets). The SMTP password never leaves the server: GET
+   responses are masked, and a blank password on save keeps the stored credential. In
+   `web` mode a broken store starts unconfigured with the error surfaced instead of
+   killing the relay. Test emails report delivery from the sender counters.
 
 ## Non-Obvious Details
 
@@ -55,10 +71,19 @@
     malformed password-file rejection, legacy compatibility, protected HTTP/WebSocket routes,
     stream revocation, password-file permissions, and offline account management without secrets
     in command arguments or output.
+12. Notifier tests should cover config validation (missing/bad SMTP fields, unknown keys/rules,
+    password_env resolution), each rule's trigger/quiet/cooldown behavior, baseline resets on
+    position changes, first-observation HSL baselining, contained send failures, the hourly cap,
+    and relay-poll end-to-end dispatch with the notifier status in `/health`.
+13. Notify settings-surface tests should cover mode resolution and startup failures, masked
+    GET responses, mode/auth/origin gating on saves, password carry-over, atomic validated
+    writes with owner-only permissions, hot-swap after save, and test-email delivery
+    reporting.
 
 ## Key Code
 
 - `src/monitor_relay.py`
+- `src/monitor_notifier.py`
 - `src/monitor_auth.py`
 - `src/monitor_auth_users.py`
 - `src/tools/monitor_users.py`
@@ -68,6 +93,7 @@
 - `src/monitor_dashboard_static/dashboard.js`
 - `src/tools/monitor_relay.py`
 - `tests/test_monitor_relay.py`
+- `tests/test_monitor_notifier.py`
 - `tests/test_monitor_auth.py`
 - `tests/test_monitor_pnl_stats.py`
 - `docs/monitor.md`

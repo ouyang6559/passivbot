@@ -15,8 +15,9 @@ from urllib.parse import urlsplit
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 import monitor_pnl_stats
+import monitor_notifier
 from monitor_container_control import list_containers as _list_containers, operate_container as _operate_container
-from monitor_auth import AUTH_ORIGINS_KEY, auth_middleware, authenticated as _authenticated, login as _auth_login, logout as _auth_logout, status as _auth_status
+from monitor_auth import AUTH_ORIGINS_KEY, auth_middleware, authenticated as _authenticated, auth_enabled as _auth_enabled, _same_origin_request, login as _auth_login, logout as _auth_logout, status as _auth_status
 
 
 MonitorKey = tuple[str, str]
@@ -59,6 +60,7 @@ class MonitorRelay:
         ws_replay_limit: int = 50,
         fill_cache_root: str = "caches/fill_events",
         pnl_stats_ttl_ms: int = 10000,
+        notifier: Optional[monitor_notifier.MonitorNotifier] = None,
     ) -> None:
         self.monitor_root = Path(monitor_root).expanduser()
         self.poll_interval_ms = max(50, int(poll_interval_ms))
@@ -66,6 +68,7 @@ class MonitorRelay:
         self.ws_replay_limit = max(0, int(ws_replay_limit))
         self.fill_cache_root = Path(fill_cache_root).expanduser()
         self.pnl_stats_ttl_ms = max(0, int(pnl_stats_ttl_ms))
+        self.notifier = notifier
         self.started_at_monotonic = time.monotonic()
         self._path_states: dict[Path, _PathState] = {}
         self._subscribers: dict[asyncio.Queue, Optional[MonitorKey]] = {}
@@ -74,6 +77,7 @@ class MonitorRelay:
         self._poll_task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
         self._initial_prime_completed = False
+        self._notifier_snapshot_state: dict[MonitorKey, tuple[int, int]] = {}
 
     def discover_keys(self) -> list[MonitorKey]:
         if not self.monitor_root.exists():
@@ -446,6 +450,11 @@ class MonitorRelay:
                 for exchange, user in discovered
             ],
             "subscribers": subscribers,
+            "notifier": (
+                self.notifier.status()
+                if self.notifier is not None
+                else {"enabled": False}
+            ),
         }
 
     def subscribe(self, key: Optional[MonitorKey] = None) -> asyncio.Queue:
@@ -474,15 +483,23 @@ class MonitorRelay:
 
     async def stop(self) -> None:
         task = self._poll_task
-        if task is None:
-            return
-        self._stop_event.set()
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        self._poll_task = None
+        if task is not None:
+            self._stop_event.set()
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            self._poll_task = None
+        if self.notifier is not None:
+            await self.notifier.flush()
+
+    async def set_notifier(self, notifier: Optional["monitor_notifier.MonitorNotifier"]) -> None:
+        """Hot-swap the notifier; rule state restarts from the next observed snapshots."""
+        previous = self.notifier
+        self.notifier = notifier
+        if previous is not None:
+            await previous.flush()
 
     def _prime_offsets(self) -> None:
         for key in self.discover_keys():
@@ -515,6 +532,40 @@ class MonitorRelay:
                 for message in self._read_updates(path):
                     self._note_message(key, message, now_ms=now_ms)
                     await self._broadcast(key, message)
+        if self.notifier is not None:
+            await self._poll_notifier(now_ms=now_ms)
+
+    async def _poll_notifier(self, *, now_ms: int) -> None:
+        for key in self.discover_keys():
+            path = self._snapshot_path(key)
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                continue
+            try:
+                snapshot = self.load_snapshot(key)
+            except FileNotFoundError:
+                continue
+            except Exception as exc:
+                logging.warning("[monitor-relay] notifier skipped malformed snapshot for %s/%s: %s", key[0], key[1], exc)
+                continue
+            meta = snapshot.get("meta", {}) if isinstance(snapshot, dict) else {}
+            try:
+                seq = int(float(meta.get("seq", 0) or 0))
+            except (TypeError, ValueError):
+                seq = 0
+            marker = (int(stat.st_mtime * 1000.0), seq)
+            if self._notifier_snapshot_state.get(key) == marker:
+                continue
+            self._notifier_snapshot_state[key] = marker
+            try:
+                drafts = self.notifier.evaluate(key, snapshot, now_ms=now_ms)
+            except Exception as exc:
+                # Observability-only: rule failures never impact the poll loop.
+                logging.warning("[monitor-relay] notifier evaluation failed for %s/%s: %s", key[0], key[1], exc)
+                continue
+            if drafts:
+                await self.notifier.dispatch(drafts, now_ms=now_ms)
 
     def _note_message(
         self,
@@ -693,6 +744,11 @@ class MonitorRelay:
 
 RELAY_APP_KEY = web.AppKey("monitor_relay", MonitorRelay)
 ORIGINS_APP_KEY = web.AppKey("monitor_allowed_origins", frozenset)
+NOTIFY_MODE_APP_KEY = web.AppKey("monitor_notify_mode", str)
+NOTIFY_STORE_APP_KEY = web.AppKey("monitor_notify_store", Optional[Path])
+NOTIFY_EDIT_LOCK_APP_KEY = web.AppKey("monitor_notify_edit_lock", asyncio.Lock)
+
+NOTIFY_MODES = ("off", "file", "web")
 
 
 def _monitor_origin(value: str) -> tuple[str, str, int]:
@@ -827,6 +883,93 @@ async def _handle_pnl_stats(request: web.Request) -> web.Response:
     return web.json_response(payload)
 
 
+def _notify_status_payload(relay: MonitorRelay) -> dict:
+    return relay.notifier.status() if relay.notifier is not None else {"enabled": False}
+
+
+async def _handle_notify_settings_get(request: web.Request) -> web.Response:
+    mode = request.app[NOTIFY_MODE_APP_KEY]
+    store = request.app[NOTIFY_STORE_APP_KEY]
+    raw: Optional[dict] = None
+    error: Optional[str] = None
+    if store is not None:
+        raw, error = monitor_notifier.read_settings_file(store)
+    configured = raw is not None
+    if configured:
+        try:
+            monitor_notifier.MonitorNotifier.from_config(raw)
+        except ValueError as exc:
+            configured = False
+            error = error or str(exc)
+    payload = {
+        "mode": mode,
+        "editable": mode == "web",
+        "configured": configured,
+        "settings": monitor_notifier.mask_settings(raw) if configured else None,
+        "error": error,
+        "status": _notify_status_payload(_relay_from_app(request.app)),
+    }
+    response = web.json_response(payload)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def _handle_notify_settings_post(request: web.Request) -> web.Response:
+    app = request.app
+    if app[NOTIFY_MODE_APP_KEY] != "web":
+        raise web.HTTPForbidden(text="Web editing of notify settings is disabled")
+    if not _auth_enabled():
+        raise web.HTTPServiceUnavailable(
+            text="Configure monitor login before editing notify settings"
+        )
+    if not _same_origin_request(request):
+        raise web.HTTPForbidden(text="Notify settings must be saved from this monitor origin")
+    try:
+        raw = await request.json()
+    except json.JSONDecodeError:
+        raise web.HTTPBadRequest(text="Invalid JSON body")
+    if not isinstance(raw, dict):
+        raise web.HTTPBadRequest(text="Settings body must be an object")
+    store = app[NOTIFY_STORE_APP_KEY]
+    if store is None:
+        raise web.HTTPServiceUnavailable(text="Notify settings store is unavailable")
+    async with app[NOTIFY_EDIT_LOCK_APP_KEY]:
+        previous, _ = monitor_notifier.read_settings_file(store)
+        raw = monitor_notifier.carry_over_password(raw, previous)
+        try:
+            notifier = monitor_notifier.MonitorNotifier.from_config(raw)
+            monitor_notifier.save_settings_file(store, raw)
+        except (ValueError, OSError) as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        await _relay_from_app(app).set_notifier(notifier)
+    payload = {
+        "ok": True,
+        "settings": monitor_notifier.mask_settings(raw),
+        "status": _notify_status_payload(_relay_from_app(app)),
+    }
+    response = web.json_response(payload)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def _handle_notify_test(request: web.Request) -> web.Response:
+    app = request.app
+    if app[NOTIFY_MODE_APP_KEY] == "off":
+        raise web.HTTPForbidden(text="Email notifications are disabled")
+    if not _auth_enabled():
+        raise web.HTTPServiceUnavailable(text="Configure monitor login before sending test emails")
+    if not _same_origin_request(request):
+        raise web.HTTPForbidden(text="Test emails must be sent from this monitor origin")
+    notifier = _relay_from_app(app).notifier
+    if notifier is None:
+        raise web.HTTPConflict(text="Notifications are not configured yet")
+    delivered, status = await notifier.send_test()
+    payload = {"ok": delivered, "status": status}
+    response = web.json_response(payload)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 async def _handle_dashboard(request: web.Request) -> web.Response:
     path = DASHBOARD_STATIC_DIR / "index.html"
     if not path.exists():
@@ -922,7 +1065,33 @@ def create_monitor_relay_app(
     allowed_origins: list[str] | None = None,
     fill_cache_root: str = "caches/fill_events",
     pnl_stats_ttl_ms: int = 10000,
+    notify_config_path: Optional[str] = None,
+    notify_mode: Optional[str] = None,
 ) -> web.Application:
+    if notify_mode is None:
+        notify_mode = "file" if notify_config_path else "off"
+    if notify_mode not in NOTIFY_MODES:
+        raise ValueError(f"notify mode must be one of {NOTIFY_MODES}, got {notify_mode!r}")
+    notifier: Optional[monitor_notifier.MonitorNotifier] = None
+    notify_store: Optional[Path] = None
+    if notify_mode in {"file", "web"}:
+        if not notify_config_path:
+            raise ValueError(f"--notify-config is required when notify mode is {notify_mode!r}")
+        notify_store = Path(notify_config_path).expanduser()
+        if notify_mode == "file":
+            # A configured-but-broken notify file must fail loudly at startup.
+            notifier = monitor_notifier.load_notifier_config(notify_store)
+        else:
+            # Web mode keeps the panel usable: a broken store starts unconfigured
+            # and surfaces the error through GET /notify/settings.
+            try:
+                if notify_store.is_file():
+                    notifier = monitor_notifier.load_notifier_config(notify_store)
+            except ValueError as exc:
+                logging.warning(
+                    "[monitor-relay] notify store unusable, starting unconfigured: %s", exc
+                )
+                notifier = None
     relay = MonitorRelay(
         monitor_root=monitor_root,
         poll_interval_ms=poll_interval_ms,
@@ -930,6 +1099,7 @@ def create_monitor_relay_app(
         ws_replay_limit=ws_replay_limit,
         fill_cache_root=fill_cache_root,
         pnl_stats_ttl_ms=pnl_stats_ttl_ms,
+        notifier=notifier,
     )
     if allowed_origins is None:
         allowed_origins = ["http://127.0.0.1:8765", "http://localhost:8765", "http://[::1]:8765"]
@@ -940,6 +1110,9 @@ def create_monitor_relay_app(
     app[ORIGINS_APP_KEY] = origins
     app[AUTH_ORIGINS_KEY] = origins
     app[RELAY_APP_KEY] = relay
+    app[NOTIFY_MODE_APP_KEY] = notify_mode
+    app[NOTIFY_STORE_APP_KEY] = notify_store
+    app[NOTIFY_EDIT_LOCK_APP_KEY] = asyncio.Lock()
     app.router.add_get("/health", _handle_health)
     app.router.add_get("/coin-candidates", _handle_coin_candidates)
     app.router.add_get("/containers", _list_containers)
@@ -949,6 +1122,9 @@ def create_monitor_relay_app(
     app.router.add_post("/auth/logout", _auth_logout)
     app.router.add_get("/snapshot", _handle_snapshot)
     app.router.add_get("/pnl_stats", _handle_pnl_stats)
+    app.router.add_get("/notify/settings", _handle_notify_settings_get)
+    app.router.add_post("/notify/settings", _handle_notify_settings_post)
+    app.router.add_post("/notify/test", _handle_notify_test)
     app.router.add_get("/dashboard", _handle_dashboard)
     app.router.add_get("/dashboard/assets/{name}", _handle_dashboard_asset)
     app.router.add_get("/ws", _handle_ws)

@@ -1,0 +1,29 @@
+{
+    "smtp": {
+        "host": "smtp.example.com",
+        "port": 465,
+        "username": "bot@example.com",
+        "password_env": "PB_MONITOR_SMTP_PASSWORD",
+        "sender": "Passivbot Monitor <bot@example.com>",
+        "security": "ssl",
+        "timeout_seconds": 20
+    },
+    "recipients": ["operator@example.com"],
+    "max_emails_per_hour": 30,
+    "rules": {
+        "price_change": {
+            "pct": 5.0,
+            "window_minutes": 30,
+            "cooldown_minutes": 60,
+            "direction": "both"
+        },
+        "upnl_change": {
+            "quote": 50.0,
+            "cooldown_minutes": 120,
+            "direction": "gain"
+        },
+        "stop_loss": {
+            "cooldown_minutes": 30
+        }
+    }
+}
