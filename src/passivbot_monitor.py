@@ -12,6 +12,7 @@ import numpy as np
 import passivbot_rust as pbr
 
 from live.event_bus import EventTypes, ReasonCodes
+from strategy_warmup import strategy_warmup_value
 from trailing_diagnostics import (
     build_trailing_grid_v7_diagnostic,
     build_trailing_close_diagnostic,
@@ -1211,6 +1212,54 @@ def _build_monitor_unstuck_section(self) -> dict[str, Any]:
     return out
 
 
+def _monitor_strategy_ema_params(
+    self, pside: str, symbol: Optional[str]
+) -> tuple[float, float, float]:
+    """
+    Strategy entry EMA spans and initial-entry distance for monitor hints.
+
+    The v8.6 config schema nests these under bot.<pside>.strategy.<module>; resolve
+    them from the same strategy-scoped dict Rust consumes (coin overrides applied),
+    falling back to the legacy flat bot-param lookup.
+    """
+    strategy_getter = getattr(self, "_strategy_params_to_rust_dict", None)
+    if callable(strategy_getter):
+        strategy_cfg = strategy_getter(pside, symbol)
+        if isinstance(strategy_cfg, dict):
+            span0 = strategy_warmup_value(
+                strategy_cfg, "ema_span_0", pside=pside, symbol=symbol,
+                error_label="monitor hint",
+            )
+            span1 = strategy_warmup_value(
+                strategy_cfg, "ema_span_1", pside=pside, symbol=symbol,
+                error_label="monitor hint",
+            )
+            distance = _monitor_probe_float(
+                strategy_cfg,
+                (("entry", "initial_ema_dist"), ("initial_ema_dist",)),
+                label=f"{pside}.initial_ema_dist",
+            )
+            return float(span0), float(span1), distance
+    return (
+        float(self.bp(pside, "ema_span_0", symbol)),
+        float(self.bp(pside, "ema_span_1", symbol)),
+        float(self.bp(pside, "entry_initial_ema_dist", symbol)),
+    )
+
+
+def _monitor_probe_float(mapping: dict, paths: tuple[tuple[str, ...], ...], *, label: str) -> float:
+    for path in paths:
+        current: Any = mapping
+        for part in path:
+            if not isinstance(current, dict) or part not in current:
+                current = None
+                break
+            current = current[part]
+        if current is not None:
+            return float(current)
+    raise KeyError(f"monitor hint missing {label}")
+
+
 def _build_monitor_runtime_market_hints(
     self,
     symbols: Iterable[str],
@@ -1233,12 +1282,13 @@ def _build_monitor_runtime_market_hints(
                             and self.bp(pside, "unstuck_ema_gating_enabled", symbol)
                         ):
                             continue
-                        prefix, distance_key = "unstuck_", "unstuck_ema_dist"
+                        span0 = float(self.bp(pside, "unstuck_ema_span_0", symbol))
+                        span1 = float(self.bp(pside, "unstuck_ema_span_1", symbol))
+                        distance = float(self.bp(pside, "unstuck_ema_dist", symbol))
                     else:
-                        prefix, distance_key = "", "entry_initial_ema_dist"
-                    span0 = float(self.bp(pside, f"{prefix}ema_span_0", symbol))
-                    span1 = float(self.bp(pside, f"{prefix}ema_span_1", symbol))
-                    distance = float(self.bp(pside, distance_key, symbol))
+                        span0, span1, distance = _monitor_strategy_ema_params(
+                            self, pside, symbol
+                        )
                     if (
                         not all(math.isfinite(v) for v in (span0, span1, distance))
                         or min(span0, span1) <= 0.0

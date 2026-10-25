@@ -7777,6 +7777,68 @@ def test_monitor_ema_families_are_independent(missing_family):
         assert ("unstuck_trigger_price" in hints[side]) == (missing_family != "unstuck")
 
 
+def test_monitor_ema_strategy_hint_reads_module_nested_config():
+    """v8.6 nests entry EMAs under bot.<pside>.strategy.<module>; the hint must resolve them."""
+    from types import SimpleNamespace
+    from passivbot_monitor import _build_monitor_runtime_market_hints
+
+    def strategy_params(pside, symbol):
+        return {
+            "ema_span_0": 724.93,
+            "ema_span_1": 114.59,
+            "entry": {"initial_ema_dist": 0.0080316},
+        }
+
+    def missing_bp(side, key, symbol):
+        raise KeyError(key)
+
+    bot = SimpleNamespace(
+        bp=missing_bp,
+        _strategy_params_to_rust_dict=strategy_params,
+    )
+    geometric_span = (724.93 * 114.59) ** 0.5
+    emas = {724.93: 0.0771, geometric_span: 0.0772, 114.59: 0.0777}
+    hints = _build_monitor_runtime_market_hints(
+        bot, ["DOGE/USDC:USDC"], {"DOGE/USDC:USDC": 0.07772}, {"DOGE/USDC:USDC": emas}
+    )["DOGE/USDC:USDC"]["ema_bands"]
+    for side in ("long", "short"):
+        assert hints[side]["lower"] == pytest.approx(0.0771)
+        assert hints[side]["upper"] == pytest.approx(0.0777)
+        expected_trigger = (
+            0.0771 * (1.0 - 0.0080316) if side == "long" else 0.0777 * (1.0 + 0.0080316)
+        )
+        assert hints[side]["entry_trigger_price"] == pytest.approx(expected_trigger)
+
+
+def test_monitor_ema_strategy_hint_skips_when_spans_missing():
+    """A strategy without entry EMA spans yields no strategy band, unstuck stays intact."""
+    from types import SimpleNamespace
+    from passivbot_monitor import _build_monitor_runtime_market_hints
+
+    def strategy_params(pside, symbol):
+        return {"entry": {"grid_spacing": 0.01}}
+
+    values = {
+        "unstuck_ema_span_0": 100.0,
+        "unstuck_ema_span_1": 400.0,
+        "unstuck_enabled": True,
+        "unstuck_ema_gating_enabled": True,
+        "unstuck_ema_dist": 0.02,
+    }
+    bot = SimpleNamespace(
+        bp=lambda side, key, symbol: values[key],
+        _strategy_params_to_rust_dict=strategy_params,
+    )
+    emas = {100.0: 110.0, 200.0: 115.0, 400.0: 120.0}
+    hints = _build_monitor_runtime_market_hints(
+        bot, ["BTC"], {"BTC": 100.0}, {"BTC": emas}
+    )["BTC"]["ema_bands"]
+    for side in ("long", "short"):
+        assert "entry_trigger_price" not in hints[side]
+        assert "lower" not in hints[side]
+        assert "unstuck_trigger_price" in hints[side]
+
+
 @pytest.mark.parametrize("pside", ["long", "short"])
 @pytest.mark.parametrize("strategy_available", [False, True])
 def test_unstuck_monitor_renderer_uses_independent_bounds(pside, strategy_available):
