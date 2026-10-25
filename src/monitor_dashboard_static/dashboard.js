@@ -2574,14 +2574,17 @@
         body: JSON.stringify({ username: els.loginUsername.value, password: els.loginPassword.value })
       }).then(function (response) {
         if (!response.ok) throw new Error(response.status === 503 ? t("auth.unconfigured") : response.status === 429 ? t("auth.throttled") : t("auth.invalid"));
-        els.loginPassword.value = "";
         els.loginGate.hidden = true;
         els.logoutButton.hidden = false;
         startMonitorData();
       }).catch(function (error) {
         els.loginError.textContent = error.message;
         els.loginError.hidden = false;
-      }).finally(function () { els.loginSubmit.disabled = false; });
+      }).finally(function () {
+        // 无论成败都清空密码框：失败后保留明文密码属于安全隐患
+        els.loginPassword.value = "";
+        els.loginSubmit.disabled = false;
+      });
     });
     els.logoutButton.addEventListener("click", function () {
       global.fetch("/auth/logout", { method: "POST" }).finally(function () { global.location.reload(); });
