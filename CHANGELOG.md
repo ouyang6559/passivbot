@@ -6,6 +6,11 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Extend the Binance demo tutorial with an example-config selection guide and a sanitized
+  real-world reference: the live XMR dual-side trailing_grid_v7 configuration (10x, hedge
+  mode) actually running on a server, published as
+  `configs/examples/binance_XMR_trailing_grid_v7_live.json` with the account identifier
+  redacted. Tutorial screenshots are recompressed to 1600px so they render reliably.
 - Add an illustrated Chinese tutorial for setting up a Binance demo-trading (test
   environment) API key and wiring it into Passivbot
   (`docs/binance_demo_api_setup_zh.md`, "Binance Demo API (中文)" in the docs nav):

@@ -115,7 +115,123 @@ docker logs -f passivbot        # 看到正常拉取账户/行情即成功
 
 打开监控面板总览页，几秒内会出现新 bot 卡片（账户名取自 `PB_USER`）；进入详情页能看到模拟盘的持仓、挂单和权益，即全链路打通。
 
-## 六、常见问题
+## 六、官方示例配置怎么选
+
+仓库 `configs/examples/` 自带多个可直接起步的案例配置。新手建议按下面顺序挑一个 closest 的复制成 `/opt/passivbot/configs/pb_live.json` 再微调：
+
+| 示例文件 | 场景 | 说明 |
+|---|---|---|
+| `fake_live_hsl.json` | **首次部署首选** | fake 模拟交易所，不连任何真实账户，用于验证部署/面板/止损机制 |
+| `xmr_long_short.json` | XMR 单币多空 | trailing_martingale 策略，结构简单，容易看懂每个参数 |
+| `binance_XMR.json` | 币安 XMR 实盘形态 | 与本文模拟盘场景同构，可作为接入测试网后的起点 |
+| `btc_long.json` | BTC 单向做多 | 只开 long 侧，适合只做多的用户 |
+| `BTC_ETH_XRP_SOL_ADA_long.json` | 五币多空组合 | 同目录有同名 `.md` **逐参数中文注释版**，强烈建议通读 |
+| `hsl_npos1.json` | 20 币 + 权益硬止损 | 演示 HSL（Equity Hard Stop Loss）风险兜底的组合配置 |
+| `ema_anchor.json` | SOL 的 ema_anchor 策略 | 展示另一种策略模块的参数形态 |
+| `binance_SOLUSDC.json` | USDC 计价账户 | 非 USDT 结算账户（如币安 USDC 子账户）参考 |
+| `monitor_notify.json` | 邮件通知配置 | 监控面板邮件提醒的模板（配合 `--notify-mode file`） |
+
+> `BTC_ETH_XRP_SOL_ADA_long.md` 是仓库自带的逐参数注释文档（比例类参数 0.01 = 1%），读一遍胜过所有教程。运行请用 `.json`，带注释的 `.md` 仅作参考。
+
+选型建议：先用 `fake_live_hsl.json` 跑通 → 换本文的模拟盘 Key + `binance_XMR.json` 试交易链路 → 最后替换成你自己的策略参数上正式。
+
+## 七、实战参考：线上 XMR 多空配置（已脱敏）
+
+下面是一台线上服务器**实际在跑**的 XMR 双向（trailing_grid_v7 策略）配置，10 倍杠杆、对冲模式，账户标识已脱敏。完整文件已收录为仓库 `configs/examples/binance_XMR_trailing_grid_v7_live.json`（1014 行，与下文参数一致），复制后只需改 `live.user` 为你自己的标识。
+
+核心 `live` 段：
+
+```json
+{
+    "live": {
+        "approved_coins": { "long": ["XMR"], "short": ["XMR"] },
+        "leverage": 10,
+        "hedge_mode": true,
+        "strategy_kind": "trailing_grid_v7",
+        "hsl_signal_mode": "coin",
+        "market_orders_allowed": false,
+        "time_in_force": "good_till_cancelled",
+        "execution_delay_seconds": 2,
+        "filter_by_min_effective_cost": true,
+        "user": "binance_xmr_demo_01"
+    }
+}
+```
+
+多空两侧的策略参数（`initial_ema_dist` 等比例类参数 0.01 = 1%；完整逐参数见 examples 文件）：
+
+```json
+{
+    "bot": {
+        "long": {
+            "strategy": {
+                "trailing_grid_v7": {
+                    "ema_span_0": 1390,
+                    "ema_span_1": 1170,
+                    "entry": {
+                        "initial_qty_pct": 0.02,
+                        "initial_ema_dist": 0.000154,
+                        "grid_double_down_factor": 0.291,
+                        "grid_spacing_pct": 0.0356,
+                        "grid_spacing_volatility_weight": 19.9,
+                        "grid_spacing_we_weight": 0.672,
+                        "trailing_threshold_pct": 0.0183,
+                        "trailing_retracement_pct": 0.0103
+                    },
+                    "close": {
+                        "grid_markup_start": 0.00414,
+                        "grid_markup_end": 0.00247,
+                        "grid_qty_pct": 0.991,
+                        "trailing_grid_ratio": 0.0451,
+                        "trailing_qty_pct": 0.208,
+                        "trailing_threshold_pct": 0.00861,
+                        "trailing_retracement_pct": 0.000335
+                    }
+                }
+            }
+        },
+        "short": {
+            "strategy": {
+                "trailing_grid_v7": {
+                    "ema_span_0": 1040,
+                    "ema_span_1": 230,
+                    "entry": {
+                        "initial_qty_pct": 0.02,
+                        "initial_ema_dist": 0.000258,
+                        "grid_double_down_factor": 2.12,
+                        "grid_spacing_pct": 0.0151,
+                        "grid_spacing_volatility_weight": 137,
+                        "grid_spacing_we_weight": 2.28,
+                        "trailing_threshold_pct": 0.0271,
+                        "trailing_retracement_pct": 0.000127
+                    },
+                    "close": {
+                        "grid_markup_start": 0.00174,
+                        "grid_markup_end": 0.0162,
+                        "grid_qty_pct": 0.577,
+                        "trailing_grid_ratio": 0.322,
+                        "trailing_qty_pct": 0.817,
+                        "trailing_threshold_pct": 0.0109,
+                        "trailing_retracement_pct": 0.00872
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+要点解读（为什么这样配）：
+
+1. **单币 + 10 倍杠杆 + 对冲模式**：XMR 波动适中、流动性好，long/short 两套独立网格互不干扰；`hedge_mode: true` 要求交易所账户开通双向持仓。
+2. **EMA 跨度两侧不同**：long 侧 1390/1170 分钟（几何平均约 1277），short 侧 1040/230（约 489）——两侧网格中枢周期完全独立，按各自历史波动特征优化而来，不要照抄成对称。
+3. **入场网格**：`grid_double_down_factor` 控制补仓间距放大速度（long 0.291 收敛、short 2.12 发散），`grid_spacing_volatility_weight` 让间距随波动扩张——震荡加仓密、单边加仓疏；首单只用 `initial_qty_pct 0.02`（2% 余额）试探。
+4. **离场网格**：long 侧 95% 以上走固定加价网格（`grid_qty_pct 0.991`），追踪占比小；short 侧反过来（`trailing_qty_pct 0.817`），大部分离场量追价——出场的风格两侧也刻意不同。
+5. **只挂限价单**：`market_orders_allowed: false` + `time_in_force: good_till_cancelled`，成交靠网格被动撮合，成本可控。
+6. **风控**：两侧 HSL（权益硬止损）在此配置中关闭（`hsl.enabled: false`），依赖 unstuck 与钱包敞口上限控风险；新手建议保留 HSL 开启（参考 `hsl_npos1.json`）。
+7. 该配置在监控面板的历史成交里可看到 `entry_grid_normal_short` / `close_trailing_long` 等订单类型，与本教程第四节的截图对应。
+
+## 八、常见问题
 
 | 问题 | 说明 |
 |---|---|
