@@ -1057,13 +1057,9 @@ tbody tr.is-focus td {
 
 .fills-toolbar {
   display: flex;
-  align-items: end;
+  align-items: center;
   gap: 1rem;
   flex-wrap: wrap;
-}
-
-.fills-toolbar .control {
-  width: 12rem;
 }
 
 .fills-table-scroll {
@@ -1083,22 +1079,3 @@ tr.fill-row-pending > td {
   opacity: 0.55;
 }
 
-.fill-badge {
-  display: inline-block;
-  margin-left: 0.35rem;
-  padding: 0.05rem 0.4rem;
-  border-radius: 0.6rem;
-  font-size: 0.72rem;
-  font-weight: 700;
-  vertical-align: middle;
-}
-
-.fill-badge-win {
-  background: var(--ok);
-  color: #fff;
-}
-
-.fill-badge-loss {
-  background: var(--bad);
-  color: #fff;
-}

@@ -137,7 +137,7 @@
       coins: { title: "CoinMarketCap coin picker", search: "Search by name or symbol", load: "Load listings", copy: "Copy selected", selected: "Selected coins", loading: "Loading CoinMarketCap listings...", loaded: "{{count}} coins loaded from CoinMarketCap.", unavailable: "CoinMarketCap is unavailable or its API key is not configured.", copied: "Selected symbols copied.", copyUnavailable: "Clipboard access is unavailable in this browser." },
       containers: { title: "Local Passivbot containers", disabled: "Container control is disabled.", loading: "Loading container status...", unavailable: "Docker status is unavailable.", notCreated: "Not created", start: "Start", stop: "Stop", working: "Sending container action...", started: "Container started.", stopped: "Container stopped.", failed: "Container action failed." },
       notify: { title: "Email alerts", disabled: "Email notifications are disabled on this server.", loading: "Loading notification settings...", unavailable: "Notification settings are unavailable.", unconfigured: "Not configured yet. Fill in the form and save.", fileMode: "Managed by the server's notify config file; web editing is disabled.", saved: "Notification settings saved and active.", saveFailed: "Saving failed: {{error}}", saving: "Saving...", sendTest: "Send test email", testing: "Sending test email...", testOk: "Test email delivered.", testFail: "Test email failed: {{error}}", save: "Save", stats: "Sent {{sent}} · failed {{failed}} · throttled {{throttled}}", smtpHost: "SMTP host", smtpPort: "SMTP port", smtpUser: "SMTP username", smtpPassword: "SMTP password", passwordKeep: "leave blank to keep current", sender: "Sender (optional)", security: "Security", securitySsl: "SSL (465)", securityStarttls: "STARTTLS (587)", securityNone: "None", recipients: "Recipients", recipientsHint: "a@example.com, b@example.com", maxHour: "Max emails / hour", priceRule: "Price move alerts", upnlRule: "Unrealized PnL alerts", stopRule: "Stop-loss (HSL) alerts", pct: "Move ≥ %", window: "Window (min)", cooldown: "Cooldown (min)", direction: "Direction", dirBoth: "Rise & fall", dirUp: "Rise only", dirDown: "Fall only", dirGain: "Gains only", dirDrop: "Drops only", quote: "Change ≥ (quote)" },
-      fills: { title: "Recent Fills", threshold: "Highlight |net| ≥", time: "Time", side: "Side", type: "Type", buy: "buy", sell: "sell", long: "long", short: "short", bigWin: "BIG WIN", bigLoss: "BIG LOSS", empty: "No fills in the local cache yet", unavailable: "Fill history is unavailable.", noCache: "No fill cache for this account." },
+      fills: { title: "Recent Fills", highlightHint: "|net| > 2 tinted", time: "Time", side: "Side", type: "Type", buy: "buy", sell: "sell", long: "long", short: "short", empty: "No fills in the local cache yet", unavailable: "Fill history is unavailable.", noCache: "No fill cache for this account." },
       time: {
         justNow: "Just now",
         minutesAgo_one: "{{count}} min ago",
@@ -324,7 +324,7 @@
       coins: { title: "CoinMarketCap 选币", search: "按名称或代码搜索", load: "加载币种", copy: "复制所选", selected: "已选币种", loading: "正在加载 CoinMarketCap 币种...", loaded: "已加载 {{count}} 个 CoinMarketCap 币种。", unavailable: "CoinMarketCap 不可用或尚未配置 API 密钥。", copied: "所选代码已复制。", copyUnavailable: "此浏览器无法访问剪贴板。" },
       containers: { title: "本机 Passivbot 容器", disabled: "容器控制已关闭。", loading: "正在读取容器状态...", unavailable: "无法读取 Docker 状态。", notCreated: "尚未创建", start: "启动", stop: "停止", working: "正在执行容器操作...", started: "容器已启动。", stopped: "容器已停止。", failed: "容器操作失败。" },
       notify: { title: "邮件通知", disabled: "此服务器已禁用邮件通知。", loading: "正在加载通知设置...", unavailable: "无法读取通知设置。", unconfigured: "尚未配置。填写表单并保存即可启用。", fileMode: "由服务器端通知配置文件管理，网页编辑已关闭。", saved: "通知设置已保存并生效。", saveFailed: "保存失败：{{error}}", saving: "正在保存...", sendTest: "发送测试邮件", testing: "正在发送测试邮件...", testOk: "测试邮件已发出。", testFail: "测试邮件发送失败：{{error}}", save: "保存", stats: "已发 {{sent}} · 失败 {{failed}} · 限流 {{throttled}}", smtpHost: "SMTP 服务器", smtpPort: "SMTP 端口", smtpUser: "SMTP 用户名", smtpPassword: "SMTP 密码", passwordKeep: "留空表示保持现有密码", sender: "发件人（可选）", security: "加密方式", securitySsl: "SSL (465)", securityStarttls: "STARTTLS (587)", securityNone: "不加密", recipients: "收件人", recipientsHint: "a@example.com, b@example.com", maxHour: "每小时最多邮件数", priceRule: "价格波动提醒", upnlRule: "未实现盈亏提醒", stopRule: "止损（HSL）提醒", pct: "波动 ≥ %", window: "时间窗口（分钟）", cooldown: "冷却（分钟）", direction: "方向", dirBoth: "涨和跌", dirUp: "仅上涨", dirDown: "仅下跌", dirGain: "仅盈利增加", dirDrop: "仅盈利回落", quote: "变动 ≥（计价币）" },
-      fills: { title: "历史成交", threshold: "重点标注 |净盈亏| ≥", time: "时间", side: "方向", type: "类型", buy: "买入", sell: "卖出", long: "多", short: "空", bigWin: "巨额盈利", bigLoss: "巨额亏损", empty: "本地成交缓存暂无数据", unavailable: "成交历史不可用。", noCache: "此账户暂无成交缓存。" },
+      fills: { title: "历史成交", highlightHint: "|净盈亏| > 2 高亮", time: "时间", side: "方向", type: "类型", buy: "买入", sell: "卖出", long: "多", short: "空", empty: "本地成交缓存暂无数据", unavailable: "成交历史不可用。", noCache: "此账户暂无成交缓存。" },
       time: {
         justNow: "刚刚",
         minutesAgo_other: "{{count}} 分钟前",
@@ -990,8 +990,7 @@
       data: null,
       error: null,
       fetchedAt: null,
-      inFlight: false,
-      threshold: null
+      inFlight: false
     }
   };
 
@@ -1051,7 +1050,7 @@
       "positions-body", "positions-count", "orders-body", "orders-count",
       "pnl-meta", "pnl-baseline", "pnl-periods", "pnl-summary-cards", "pnl-curve",
       "pnl-period-body", "pnl-symbols-body",
-      "fills-body", "fills-count", "fills-threshold", "fills-meta",
+      "fills-body", "fills-count", "fills-meta",
       "focus-select", "focus-clear", "focus-label", "focus-details",
       "market-body", "market-count", "ticks-body", "ticks-count",
       "trailing-count", "trailing-list", "forager-details", "unstuck-details",
@@ -2019,17 +2018,10 @@
 
   /* ------------------------- 历史成交（fills） ------------------------- */
 
-  var FILLS_THRESHOLD_STORAGE_KEY = "pb_monitor_fills_threshold";
   var FILLS_FETCH_TTL_MS = 30000;
   var FILLS_LIMIT = 200;
-
-  function fillsThreshold() {
-    if (store.fills.threshold === null) {
-      var stored = Number(global.localStorage.getItem(FILLS_THRESHOLD_STORAGE_KEY));
-      store.fills.threshold = isFinite(stored) && stored >= 0 ? stored : 100;
-    }
-    return store.fills.threshold;
-  }
+  // Fills whose |net| exceeds this many quote units get a tinted row.
+  var FILLS_HIGHLIGHT_NET = 2;
 
   function formatFillTime(tsMs) {
     var date = new Date(Number(tsMs));
@@ -2079,9 +2071,6 @@
       var stale = !store.fills.fetchedAt || Date.now() - store.fills.fetchedAt > FILLS_FETCH_TTL_MS;
       if (stale) fetchFills(key);
     }
-    if (els.fillsThreshold.value !== String(fillsThreshold())) {
-      els.fillsThreshold.value = String(fillsThreshold());
-    }
     if (!key) {
       els.fillsMeta.textContent = "--";
       renderFillsRows([], 0);
@@ -2117,19 +2106,14 @@
     if (!rows.length) {
       html = rowEmpty(9, t("fills.empty"));
     } else {
-      var threshold = fillsThreshold();
       rows.forEach(function (row) {
         var authoritative = row.pnl_class === "authoritative";
         var net = Number(row.net) || 0;
-        var big = authoritative && threshold > 0 && Math.abs(net) >= threshold;
         var rowClass = "";
         if (!authoritative) rowClass = "fill-row-pending";
-        else if (big) rowClass = net > 0 ? "fill-row-big-win" : "fill-row-big-loss";
-        var netCell = authoritative
-          ? '<td class="num ' + signedToneClass(row.net) + '">' + escapeHtml(formatSigned(net, 4)) +
-            (big ? ' <span class="fill-badge ' + (net > 0 ? "fill-badge-win" : "fill-badge-loss") + '">' +
-              escapeHtml(t(net > 0 ? "fills.bigWin" : "fills.bigLoss")) + "</span>" : "") + "</td>"
-          : '<td class="num">--</td>';
+        else if (Math.abs(net) > FILLS_HIGHLIGHT_NET) {
+          rowClass = net > 0 ? "fill-row-big-win" : "fill-row-big-loss";
+        }
         var typeLabel = row.order_type || "--";
         var sideLabel = row.side ? t("fills." + row.side) : "--";
         if (row.position_side === "long" || row.position_side === "short") {
@@ -2144,7 +2128,7 @@
           cellHtml(t("position.price"), formatPrice(row.price), "num") +
           cellHtml(t("pnl.grossPnl"), authoritative ? formatSigned(row.pnl, 4) : "--", "num " + signedToneClass(row.pnl)) +
           cellHtml(t("pnl.fees"), formatNumber(row.fee_paid, 4), "num") +
-          netCell +
+          cellHtml(t("pnl.netPnl"), authoritative ? formatSigned(net, 4) : "--", "num " + signedToneClass(row.net)) +
           "</tr>";
       });
     }
@@ -2758,17 +2742,6 @@
     });
     els.notifySave.addEventListener("click", saveNotifySettings);
     els.notifyTest.addEventListener("click", sendNotifyTest);
-    els.fillsThreshold.addEventListener("change", function () {
-      var value = Number(els.fillsThreshold.value);
-      if (isFinite(value) && value >= 0) {
-        store.fills.threshold = value;
-        try { global.localStorage.setItem(FILLS_THRESHOLD_STORAGE_KEY, String(value)); } catch (error) {}
-      }
-      renderFillsRows(
-        store.fills.data && store.fills.data.fills ? store.fills.data.fills : [],
-        store.fills.data && store.fills.data.fills ? store.fills.data.fills.length : 0
-      );
-    });
     els.coinCopy.addEventListener("click", function () {
       var selected = readSelectedCoins().join(",");
       if (!selected) return;

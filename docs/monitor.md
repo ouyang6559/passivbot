@@ -144,9 +144,9 @@ Current behavior:
 3. Lets operators click any bot card to focus it without restarting the dashboard
 4. Keeps a focused-bot detail view for summary, focus, positions, trailing, forager, unstuck, recent events, recent ticks, and recent orders
 5. Shows a "Recent Fills" (历史成交) panel on the detail view backed by `GET /fills`: individual
-   fills newest-first with green-profit/red-loss coloring; fills whose absolute net PnL meets the
-   editable highlight threshold (persisted per browser, default 100 quote units) get a tinted row
-   and a BIG WIN/BIG LOSS badge (巨额盈利/巨额亏损); pending/synthetic rows are muted and uncolored
+   fills newest-first with green-profit/red-loss coloring; authoritative fills whose absolute net
+   PnL exceeds 2 quote units get a tinted background row (win/loss tint); pending/synthetic rows
+   are muted and uncolored
 6. Preserves a separate symbol focus inside the currently selected bot
 7. Marks temporarily quiet bots as `stale` instead of dropping them immediately, and only prunes them after a longer offline timeout
 8. Accepts optional `exchange`, `user`, and `symbol` query params for initial focus only; the dashboard still consumes the multiplexed relay feed
