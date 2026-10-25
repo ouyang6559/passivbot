@@ -6,6 +6,11 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Fix the dashboard's market EMA band (`EMA 区间`) showing `--` for live bots on the v8.6
+  module-nested config schema: the monitor hint now resolves strategy entry EMA spans and
+  initial-entry distance from the same strategy-scoped parameters Rust consumes (coin
+  overrides applied), falling back to the legacy flat lookup. Unstuck EMA bands were
+  already correct and are unaffected.
 - Add a "Remember me" option to the monitor dashboard login: ticking it requests a 30-day
   session cookie instead of the default 8 hours. Only an explicit boolean `remember` field in
   the login request opts in, and the password field is now cleared after every failed
