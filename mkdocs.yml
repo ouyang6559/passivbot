@@ -13,6 +13,7 @@ nav:
   - Running live: live.md
   - Monitor: monitor.md
   - Deployment Guide (中文): deployment_guide_zh.md
+  - Binance Demo API (中文): binance_demo_api_setup_zh.md
   - Backtesting: backtesting.md
   - Suite Examples: suite_examples.md
   - Optimizing: optimizing.md

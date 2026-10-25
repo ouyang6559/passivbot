@@ -6,6 +6,12 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add an illustrated Chinese tutorial for setting up a Binance demo-trading (test
+  environment) API key and wiring it into Passivbot
+  (`docs/binance_demo_api_setup_zh.md`, "Binance Demo API (中文)" in the docs nav):
+  login, key creation with the HMAC type, default permissions, testnet endpoint
+  rewrite via `custom_endpoints.json`, and dashboard verification. Screenshots are
+  captured from the demo environment with all secrets masked.
 - Add a beginner-friendly Chinese deployment guide with a full dashboard walkthrough
   (`docs/deployment_guide_zh.md`, "Deployment Guide (中文)" in the docs nav): server and Docker
   setup, multi-bot compose template, exchange keys, email-notification setup including the QQ
