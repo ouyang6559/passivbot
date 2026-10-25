@@ -6,6 +6,11 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add operator-customizable dashboard branding: `PB_MONITOR_BRAND_NAME`,
+  `PB_MONITOR_BRAND_MARK` and `PB_MONITOR_BRAND_LOGO` (http(s)/data:image URL only) are served
+  through the public `GET /branding` endpoint and applied by the dashboard to the browser tab
+  title, the top-bar logo and name, the favicon and the login title before authentication.
+  Unset values keep the default "Passivbot Monitor / PB" look.
 - Add a "Recent Fills" (历史成交) panel to the dashboard's bot detail view, backed by a new
   `GET /fills` relay endpoint that lists individual fills newest-first from the offline
   fill-events cache (one account, bounded rows, optional symbol filter). Net PnL is colored

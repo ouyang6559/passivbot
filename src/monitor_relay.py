@@ -16,6 +16,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 import monitor_pnl_stats
 import monitor_notifier
+import monitor_branding
 from monitor_container_control import list_containers as _list_containers, operate_container as _operate_container
 from monitor_auth import AUTH_ORIGINS_KEY, auth_middleware, authenticated as _authenticated, auth_enabled as _auth_enabled, _same_origin_request, login as _auth_login, logout as _auth_logout, status as _auth_status
 
@@ -1182,10 +1183,12 @@ def create_monitor_relay_app(
     app[ORIGINS_APP_KEY] = origins
     app[AUTH_ORIGINS_KEY] = origins
     app[RELAY_APP_KEY] = relay
+    monitor_branding.apply_branding(app)
     app[NOTIFY_MODE_APP_KEY] = notify_mode
     app[NOTIFY_STORE_APP_KEY] = notify_store
     app[NOTIFY_EDIT_LOCK_APP_KEY] = asyncio.Lock()
     app.router.add_get("/health", _handle_health)
+    app.router.add_get("/branding", monitor_branding.branding_handler)
     app.router.add_get("/coin-candidates", _handle_coin_candidates)
     app.router.add_get("/containers", _list_containers)
     app.router.add_post("/containers/{service}/{action}", _operate_container)

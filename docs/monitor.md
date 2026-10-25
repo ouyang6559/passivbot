@@ -101,6 +101,12 @@ The relay is intended to be a single long-running process per repo checkout:
 
 - `GET /health`
   - Returns discovered monitor roots, relay presence status (`active`, `stale`, `offline`), and relay health metadata.
+- `GET /branding`
+  - Public; returns the operator-customizable dashboard branding (`name`, `mark`, `logo_url`).
+  - Configure with `PB_MONITOR_BRAND_NAME` (default `Passivbot Monitor`), `PB_MONITOR_BRAND_MARK`
+    (default `PB`, max 4 chars) and `PB_MONITOR_BRAND_LOGO` (an `http(s)://` or `data:image/` URL;
+    other schemes are ignored). The dashboard applies them to the browser tab title, the top-bar
+    logo and name, the favicon and the login title before authentication.
 - `GET /snapshot`
   - Returns the latest snapshot envelope for one selected bot when `exchange` and `user` are provided.
   - Otherwise returns a `snapshot_bundle` containing the latest snapshot envelopes for all visible bots (`active` + sticky `stale`).

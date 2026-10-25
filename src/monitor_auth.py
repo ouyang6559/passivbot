@@ -20,7 +20,7 @@ SESSION_SECONDS = 8 * 60 * 60
 REMEMBER_SESSION_SECONDS = 30 * 24 * 60 * 60
 _PUBLIC_PATHS = {
     "/dashboard", "/dashboard/assets/dashboard.css", "/dashboard/assets/dashboard.js",
-    "/auth/status", "/auth/login",
+    "/auth/status", "/auth/login", "/branding",
 }
 _login_failures: dict[str, list[float]] = {}
 _LOGIN_WINDOW_SECONDS = 60.0

@@ -53,6 +53,10 @@
     rechecked before live sends and at most every 10 seconds while idle. Accounts have equal access;
     login identities do not introduce roles, bot ownership, or tenant isolation. The offline
     `monitor-users` tool stores salted password hashes and atomically replaces the private file.
+15. Branding is operator deployment configuration served through the public `GET /branding`
+    endpoint: bounded env-sourced name/mark plus a scheme-restricted logo URL (`http(s)` or
+    `data:image/` only, others ignored). The dashboard treats it as inert display data applied
+    pre-authentication; it never widens relay authority.
 
 ## Validation
 
@@ -84,6 +88,7 @@
 
 - `src/monitor_relay.py`
 - `src/monitor_notifier.py`
+- `src/monitor_branding.py`
 - `src/monitor_auth.py`
 - `src/monitor_auth_users.py`
 - `src/tools/monitor_users.py`
@@ -94,6 +99,7 @@
 - `src/tools/monitor_relay.py`
 - `tests/test_monitor_relay.py`
 - `tests/test_monitor_notifier.py`
+- `tests/test_monitor_branding.py`
 - `tests/test_monitor_auth.py`
 - `tests/test_monitor_pnl_stats.py`
 - `docs/monitor.md`

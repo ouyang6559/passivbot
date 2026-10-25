@@ -196,6 +196,9 @@ services:
       PB_DOCKER_SOCKET_PATH: /run/docker.sock
       PB_MONITOR_NOTIFY_CONFIG: ${PB_MONITOR_NOTIFY_CONFIG:-}
       PB_MONITOR_NOTIFY_MODE: ${PB_MONITOR_NOTIFY_MODE:-}
+      PB_MONITOR_BRAND_NAME: ${PB_MONITOR_BRAND_NAME:-}
+      PB_MONITOR_BRAND_MARK: ${PB_MONITOR_BRAND_MARK:-}
+      PB_MONITOR_BRAND_LOGO: ${PB_MONITOR_BRAND_LOGO:-}
     volumes:
       - ./src:/app/src:ro
       - ./monitor/:/data/monitor/:ro
@@ -238,6 +241,9 @@ services:
       PB_DOCKER_SOCKET_PATH: /run/docker.sock
       PB_MONITOR_NOTIFY_CONFIG: ${PB_MONITOR_NOTIFY_CONFIG:-}
       PB_MONITOR_NOTIFY_MODE: ${PB_MONITOR_NOTIFY_MODE:-}
+      PB_MONITOR_BRAND_NAME: ${PB_MONITOR_BRAND_NAME:-}
+      PB_MONITOR_BRAND_MARK: ${PB_MONITOR_BRAND_MARK:-}
+      PB_MONITOR_BRAND_LOGO: ${PB_MONITOR_BRAND_LOGO:-}
     volumes:
       - ./src:/app/src:ro
       - ./monitor/:/data/monitor/:ro
