@@ -6,6 +6,11 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add a Binance mainnet `api-keys.json` template (`configs/examples/api-keys.production.json`)
+  with placement guidance, and fix the deployment guide's api-keys example to the real
+  structure (top-level account key matching `live.user`, `exchange`/`key`/`secret` fields),
+  adding a path quick-reference for compose, bare Python and env-var deployments plus
+  Windows UTF-8 BOM and testnet-rewrite pitfalls.
 - Extend the Binance demo tutorial with an example-config selection guide and a sanitized
   real-world reference: the live XMR dual-side trailing_grid_v7 configuration (10x, hedge
   mode) actually running on a server, published as

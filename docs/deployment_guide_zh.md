@@ -42,18 +42,36 @@ cd /opt/passivbot
 创建 `api-keys.json`（每个机器人实例一份，或共用一份）：
 
 ```bash
-cat > /opt/passivbot/api-keys.json << 'EOF'
-{
-  "binance": {
-    "api_key": "你的APIKEY",
-    "secret": "你的SECRET"
-  }
-}
-EOF
+cp configs/examples/api-keys.production.json /opt/passivbot/api-keys.json
+vi /opt/passivbot/api-keys.json    # 填入真实 key/secret
 chmod 600 /opt/passivbot/api-keys.json
 ```
 
-> 提示：API Key 只需要开通"读取+交易"，**不要**开通提币权限。测试阶段建议先用交易所的模拟盘/测试网 Key。
+文件内容（**顶层键名必须与机器人配置里的 `live.user` 完全一致**，字段是 `exchange/key/secret`）：
+
+```json
+{
+  "binance_prod_01": {
+    "exchange": "binance",
+    "key": "你的APIKEY",
+    "secret": "你的SECRET"
+  }
+}
+```
+
+**api-keys.json 放在哪里（路径速查）**：
+
+| 部署方式 | 路径 | 说明 |
+|---|---|---|
+| Docker Compose（本文） | 宿主机 `/opt/passivbot/api-keys.json` | compose 里 `PB_API_KEYS_PATH: /data/api-keys.json` + 挂载 `./api-keys.json:/data/api-keys.json:ro`，容器入口自动链接到程序目录（`container/entrypoint.sh`） |
+| 裸 Python 运行 | 工作目录下 `./api-keys.json` | 即代码默认值，也可用 `--api-keys-path` 指定 |
+| 容器免文件方式 | 环境变量 `PB_EXCHANGE` / `PB_API_KEY` / `PB_API_SECRET` | 入口脚本自动渲染（密钥会进 `docker inspect`，不如文件方式安全） |
+
+注意事项：
+
+- 该文件是**严格 JSON**：只认双引号、不能有尾逗号；Windows 下务必存成 **UTF-8 无 BOM**（记事本默认的"UTF-8 with BOM"会导致启动报 JSON 解码错误）。
+- API Key 只需要开通"读取+交易"，**不要**开通提币权限。测试阶段建议先用交易所的模拟盘/测试网 Key（测试网版模板与流程见 [币安模拟盘教程](binance_demo_api_setup_zh.md)）。
+- 上生产前检查 `custom_endpoints.json`：若存在 `fapi.binance.com → testnet.binancefuture.com` 的测试网重写，必须删除，否则连的是模拟盘。
 
 ## 四、机器人配置文件
 

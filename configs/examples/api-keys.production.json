@@ -1,0 +1,19 @@
+{
+    "_comment_1": "Binance MAINNET (production) api-keys template. Copy to your deployment as api-keys.json and fill real values.",
+    "_comment_2": "The top-level key MUST equal your config's live.user exactly. Never enable withdrawal permission on the API key.",
+    "_comment_3": "This file is strict JSON: double quotes only, no trailing commas, save as UTF-8 WITHOUT BOM (Windows Notepad 'UTF-8 with BOM' breaks startup).",
+    "_comment_4": "Mainnet requires NO custom_endpoints.json domain rewrite. If a testnet rewrite (fapi.binance.com -> testnet.binancefuture.com) is active, remove it before trading real funds.",
+    "_comment_5": "For the testnet equivalent of this file, see docs/binance_demo_api_setup_zh.md; the structure is identical, only the key/secret differ.",
+    "binance_prod_01": {
+        "exchange": "binance",
+        "key": "PASTE_MAINNET_API_KEY_HERE",
+        "secret": "PASTE_MAINNET_API_SECRET_HERE"
+    },
+    "_comment_usdc": "USDC-quoted account example: keep 'exchange' as 'binance' and add 'quote'.",
+    "binance_usdc_prod_01": {
+        "exchange": "binance",
+        "quote": "USDC",
+        "key": "PASTE_MAINNET_API_KEY_HERE",
+        "secret": "PASTE_MAINNET_API_SECRET_HERE"
+    }
+}
