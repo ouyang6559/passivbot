@@ -6,6 +6,11 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add a beginner-friendly Chinese deployment guide with a full dashboard walkthrough
+  (`docs/deployment_guide_zh.md`, "Deployment Guide (中文)" in the docs nav): server and Docker
+  setup, multi-bot compose template, exchange keys, email-notification setup including the QQ
+  SMTP authorization-code flow, per-panel usage tutorial, multi-account panel logins, branding,
+  upgrade/rollback and an FAQ.
 - Add operator-customizable dashboard branding: `PB_MONITOR_BRAND_NAME`,
   `PB_MONITOR_BRAND_MARK` and `PB_MONITOR_BRAND_LOGO` (http(s)/data:image URL only) are served
   through the public `GET /branding` endpoint and applied by the dashboard to the browser tab
