@@ -17,6 +17,7 @@ from monitor_auth_users import DUMMY_HASH, MonitorUsersError, load_users, verify
 COOKIE_NAME = "pb_monitor_session"
 AUTH_ORIGINS_KEY = web.AppKey("monitor_auth_allowed_origins", frozenset)
 SESSION_SECONDS = 8 * 60 * 60
+REMEMBER_SESSION_SECONDS = 30 * 24 * 60 * 60
 _PUBLIC_PATHS = {
     "/dashboard", "/dashboard/assets/dashboard.css", "/dashboard/assets/dashboard.js",
     "/auth/status", "/auth/login",
@@ -124,6 +125,8 @@ async def login(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Invalid login request")
     supplied_user = str(payload.get("username", "")) if isinstance(payload, dict) else ""
     supplied_password = str(payload.get("password", "")) if isinstance(payload, dict) else ""
+    # Strict boolean check: only an explicit JSON true opts into the long session.
+    remember = isinstance(payload, dict) and payload.get("remember") is True
     now = time.monotonic()
     client = request.remote or "unknown"
     failures = [stamp for stamp in _login_failures.get(client, []) if now - stamp < _LOGIN_WINDOW_SECONDS]
@@ -142,14 +145,15 @@ async def login(request: web.Request) -> web.Response:
             _login_failures.pop(oldest_client, None)
         raise web.HTTPUnauthorized(text="Invalid username or password")
     _login_failures.pop(client, None)
+    session_seconds = REMEMBER_SESSION_SECONDS if remember else SESSION_SECONDS
     response = web.json_response({"ok": True})
     response.set_cookie(
         COOKIE_NAME,
         _encode(
-            {"sub": supplied_user, "exp": int(time.time()) + SESSION_SECONDS},
+            {"sub": supplied_user, "exp": int(time.time()) + session_seconds},
             _signing_key(supplied_user, password),
         ),
-        max_age=SESSION_SECONDS,
+        max_age=session_seconds,
         httponly=True,
         secure=origin_scheme == "https"
         or os.environ.get("PB_MONITOR_COOKIE_SECURE", "0").lower() in {"1", "true", "yes"},

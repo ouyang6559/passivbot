@@ -254,6 +254,14 @@ const summary = P.summarizeEvent({
 assert.match(summary, /BTC\\/USDT:USDT\\/long normal raw 0.1 ema 0.03/);
 assert.match(summary, /omitted 1/);
 
+/* --------------------------- 登录请求契约（记住我） --------------------------- */
+
+assert.deepEqual(P.loginPayload('alice', 'pw', true), { username: 'alice', password: 'pw', remember: true });
+assert.deepEqual(P.loginPayload('alice', 'pw', false), { username: 'alice', password: 'pw', remember: false });
+assert.equal(P.loginPayload('alice', 'pw', 'yes').remember, false, 'only strict booleans opt in');
+assert.equal(P.lookupKey('en', 'auth.remember'), 'Remember me (30 days)');
+assert.equal(P.lookupKey('zh-CN', 'auth.remember'), '记住我（30 天）');
+
 console.log('dashboard_static_ok');
 """
 )

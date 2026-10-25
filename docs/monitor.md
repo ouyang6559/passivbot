@@ -30,7 +30,10 @@ The relay can require a single local dashboard account when `PB_MONITOR_USERNAME
 cookie; credentials are sent only in the same-origin login request body. If neither variable is
 set, authentication remains disabled for backwards compatibility. Do not expose an unconfigured
 relay to an untrusted network. For TLS-terminating reverse proxies set
-`PB_MONITOR_COOKIE_SECURE=1` in the relay environment so the session cookie is Secure.
+`PB_MONITOR_COOKIE_SECURE=1` in the relay environment so the session cookie is Secure. Sign-in
+sessions last 8 hours by default; ticking "Remember me" on the login form requests a 30-day
+session instead (sent as a boolean `remember` field in the login request). The browser's own
+password manager remains the only place a password is ever stored.
 
 ### Multiple Dashboard Logins
 

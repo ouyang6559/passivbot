@@ -133,7 +133,7 @@
         language: "Language",
         preferences: "Preferences"
       },
-      auth: { title: "Sign in to Passivbot Monitor", username: "Username", password: "Password", login: "Log in", logout: "Log out", invalid: "Invalid username or password.", throttled: "Too many login attempts. Try again shortly.", unconfigured: "Login is not configured on this server.", unavailable: "Authentication service is unavailable." },
+      auth: { title: "Sign in to Passivbot Monitor", username: "Username", password: "Password", remember: "Remember me (30 days)", login: "Log in", logout: "Log out", invalid: "Invalid username or password.", throttled: "Too many login attempts. Try again shortly.", unconfigured: "Login is not configured on this server.", unavailable: "Authentication service is unavailable." },
       coins: { title: "CoinMarketCap coin picker", search: "Search by name or symbol", load: "Load listings", copy: "Copy selected", selected: "Selected coins", loading: "Loading CoinMarketCap listings...", loaded: "{{count}} coins loaded from CoinMarketCap.", unavailable: "CoinMarketCap is unavailable or its API key is not configured.", copied: "Selected symbols copied.", copyUnavailable: "Clipboard access is unavailable in this browser." },
       containers: { title: "Local Passivbot containers", disabled: "Container control is disabled.", loading: "Loading container status...", unavailable: "Docker status is unavailable.", notCreated: "Not created", start: "Start", stop: "Stop", working: "Sending container action...", started: "Container started.", stopped: "Container stopped.", failed: "Container action failed." },
       notify: { title: "Email alerts", disabled: "Email notifications are disabled on this server.", loading: "Loading notification settings...", unavailable: "Notification settings are unavailable.", unconfigured: "Not configured yet. Fill in the form and save.", fileMode: "Managed by the server's notify config file; web editing is disabled.", saved: "Notification settings saved and active.", saveFailed: "Saving failed: {{error}}", saving: "Saving...", sendTest: "Send test email", testing: "Sending test email...", testOk: "Test email delivered.", testFail: "Test email failed: {{error}}", save: "Save", stats: "Sent {{sent}} · failed {{failed}} · throttled {{throttled}}", smtpHost: "SMTP host", smtpPort: "SMTP port", smtpUser: "SMTP username", smtpPassword: "SMTP password", passwordKeep: "leave blank to keep current", sender: "Sender (optional)", security: "Security", securitySsl: "SSL (465)", securityStarttls: "STARTTLS (587)", securityNone: "None", recipients: "Recipients", recipientsHint: "a@example.com, b@example.com", maxHour: "Max emails / hour", priceRule: "Price move alerts", upnlRule: "Unrealized PnL alerts", stopRule: "Stop-loss (HSL) alerts", pct: "Move ≥ %", window: "Window (min)", cooldown: "Cooldown (min)", direction: "Direction", dirBoth: "Rise & fall", dirUp: "Rise only", dirDown: "Fall only", dirGain: "Gains only", dirDrop: "Drops only", quote: "Change ≥ (quote)" },
@@ -319,7 +319,7 @@
         language: "语言",
         preferences: "偏好设置"
       },
-      auth: { title: "登录 Passivbot 监控", username: "用户名", password: "密码", login: "登录", logout: "退出登录", invalid: "用户名或密码错误。", throttled: "登录尝试过多，请稍后再试。", unconfigured: "服务器尚未配置登录账户。", unavailable: "认证服务不可用。" },
+      auth: { title: "登录 Passivbot 监控", username: "用户名", password: "密码", remember: "记住我（30 天）", login: "登录", logout: "退出登录", invalid: "用户名或密码错误。", throttled: "登录尝试过多，请稍后再试。", unconfigured: "服务器尚未配置登录账户。", unavailable: "认证服务不可用。" },
       coins: { title: "CoinMarketCap 选币", search: "按名称或代码搜索", load: "加载币种", copy: "复制所选", selected: "已选币种", loading: "正在加载 CoinMarketCap 币种...", loaded: "已加载 {{count}} 个 CoinMarketCap 币种。", unavailable: "CoinMarketCap 不可用或尚未配置 API 密钥。", copied: "所选代码已复制。", copyUnavailable: "此浏览器无法访问剪贴板。" },
       containers: { title: "本机 Passivbot 容器", disabled: "容器控制已关闭。", loading: "正在读取容器状态...", unavailable: "无法读取 Docker 状态。", notCreated: "尚未创建", start: "启动", stop: "停止", working: "正在执行容器操作...", started: "容器已启动。", stopped: "容器已停止。", failed: "容器操作失败。" },
       notify: { title: "邮件通知", disabled: "此服务器已禁用邮件通知。", loading: "正在加载通知设置...", unavailable: "无法读取通知设置。", unconfigured: "尚未配置。填写表单并保存即可启用。", fileMode: "由服务器端通知配置文件管理，网页编辑已关闭。", saved: "通知设置已保存并生效。", saveFailed: "保存失败：{{error}}", saving: "正在保存...", sendTest: "发送测试邮件", testing: "正在发送测试邮件...", testOk: "测试邮件已发出。", testFail: "测试邮件发送失败：{{error}}", save: "保存", stats: "已发 {{sent}} · 失败 {{failed}} · 限流 {{throttled}}", smtpHost: "SMTP 服务器", smtpPort: "SMTP 端口", smtpUser: "SMTP 用户名", smtpPassword: "SMTP 密码", passwordKeep: "留空表示保持现有密码", sender: "发件人（可选）", security: "加密方式", securitySsl: "SSL (465)", securityStarttls: "STARTTLS (587)", securityNone: "不加密", recipients: "收件人", recipientsHint: "a@example.com, b@example.com", maxHour: "每小时最多邮件数", priceRule: "价格波动提醒", upnlRule: "未实现盈亏提醒", stopRule: "止损（HSL）提醒", pct: "波动 ≥ %", window: "时间窗口（分钟）", cooldown: "冷却（分钟）", direction: "方向", dirBoth: "涨和跌", dirUp: "仅上涨", dirDown: "仅下跌", dirGain: "仅盈利增加", dirDrop: "仅盈利回落", quote: "变动 ≥（计价币）" },
@@ -896,7 +896,13 @@
 
   /* ====================== 供 node --test 加载的导出 ====================== */
 
+  // 登录请求体构造（纯函数，便于 node 冒烟回归记住我参数契约）
+  function loginPayload(username, password, remember) {
+    return { username: String(username || ""), password: String(password || ""), remember: remember === true };
+  }
+
   global.PassivbotMonitor = {
+    loginPayload: loginPayload,
     PLACEHOLDER: PLACEHOLDER,
     STALE_HINT_MS: STALE_HINT_MS,
     MAX_RECENT_EVENTS: MAX_RECENT_EVENTS,
@@ -1018,7 +1024,7 @@
     var ids = [
       "connection-bar", "connection-relay", "connection-text", "connection-retry", "connection-update",
       "language-toggle", "language-select", "settings-origin",
-      "login-gate", "login-form", "login-username", "login-password", "login-error", "logout-button", "login-submit",
+      "login-gate", "login-form", "login-username", "login-password", "login-remember", "login-error", "logout-button", "login-submit",
       "coin-search", "coin-load", "coin-copy", "coin-picker-status", "coin-picker-results", "coin-picker-selected", "coin-picker-count",
       "container-manager-status", "container-manager-message", "container-list",
       "notify-status", "notify-message", "notify-form", "notify-summary", "notify-save", "notify-test",
@@ -2571,7 +2577,7 @@
       global.fetch("/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: els.loginUsername.value, password: els.loginPassword.value })
+        body: JSON.stringify(loginPayload(els.loginUsername.value, els.loginPassword.value, els.loginRemember.checked))
       }).then(function (response) {
         if (!response.ok) throw new Error(response.status === 503 ? t("auth.unconfigured") : response.status === 429 ? t("auth.throttled") : t("auth.invalid"));
         els.loginGate.hidden = true;

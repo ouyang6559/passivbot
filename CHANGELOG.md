@@ -6,6 +6,10 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add a "Remember me" option to the monitor dashboard login: ticking it requests a 30-day
+  session cookie instead of the default 8 hours. Only an explicit boolean `remember` field in
+  the login request opts in, and the password field is now cleared after every failed
+  sign-in attempt.
 - Add optional email notifications to the monitor relay with a three-state switch
   (`--notify-mode`/`PB_MONITOR_NOTIFY_MODE`): `off` forbids the feature, `file` keeps the
   config file authoritative, and `web` lets the dashboard edit SMTP/recipients/rule

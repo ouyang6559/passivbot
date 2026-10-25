@@ -160,6 +160,35 @@ async def test_origin_cookie_logout_and_throttling(users_file):
 
 
 @pytest.mark.asyncio
+async def test_remember_me_extends_session_to_30_days(users_file):
+    import time as time_module
+
+    def cookie_payload(value):
+        body = value.split(".", 1)[0]
+        return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+
+    remembered = await auth.login(
+        request("/auth/login", payload={"username": "alice", "password": "alice-password", "remember": True})
+    )
+    cookie = remembered.cookies[auth.COOKIE_NAME]
+    assert int(cookie["max-age"]) == auth.REMEMBER_SESSION_SECONDS
+    assert cookie_payload(cookie.value)["exp"] > int(time_module.time()) + 29 * 24 * 3600
+    assert auth.authenticated(request(cookie=cookie.value))
+
+    # Truthy non-boolean values must not silently opt into the long session.
+    sloppy = await auth.login(
+        request("/auth/login", payload={"username": "bob", "password": "bob-password", "remember": "yes"})
+    )
+    assert int(sloppy.cookies[auth.COOKIE_NAME]["max-age"]) == auth.SESSION_SECONDS
+
+    default = await auth.login(
+        request("/auth/login", payload={"username": "alice", "password": "alice-password"})
+    )
+    assert int(default.cookies[auth.COOKIE_NAME]["max-age"]) == auth.SESSION_SECONDS
+    assert auth.authenticated(request(cookie=default.cookies[auth.COOKIE_NAME].value))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["/health", "/snapshot", "/pnl_stats", "/ws", "/containers"])
 async def test_all_data_routes_stay_protected(users_file, path):
     async def handler(req):
