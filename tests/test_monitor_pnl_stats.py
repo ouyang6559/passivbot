@@ -578,3 +578,77 @@ assert.match(buildPnlCurveSvg([]), /No data available/);
 assert.match(buildPnlCurveSvg([{label: 'x', value: null}]), /No data available/);
 """
     subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
+
+
+def test_build_fills_orders_newest_first_and_applies_limit(tmp_path):
+    from monitor_pnl_stats import build_account_fills
+
+    fill_root = tmp_path / "fill_cache"
+    _write_fill_cache(
+        fill_root,
+        events=[
+            _event(TS_DAY1, event_id="f1", pnl=10.0, fee_paid=-0.1),
+            _event(TS_DAY2, event_id="f2", pnl=-250.0, fee_paid=-0.5),
+            _event(TS_DAY3, event_id="f3", pnl=400.0, fee_paid=-0.4),
+        ],
+    )
+
+    payload = build_account_fills(
+        fill_cache_root=fill_root, exchange="bybit", user="user01", limit=2
+    )
+
+    assert payload["available"] is True
+    assert payload["limit"] == 2
+    assert payload["events_loaded"] == 3
+    assert [row["ts_ms"] for row in payload["fills"]] == [TS_DAY3, TS_DAY2]
+    newest = payload["fills"][0]
+    assert newest["net"] == pytest.approx(399.6)
+    assert newest["pnl_class"] == "authoritative"
+    assert newest["order_type"] == "entry"
+    assert newest["side"] == "buy"
+    assert newest["position_side"] == "long"
+
+
+def test_build_fills_symbol_filter_and_pending_flag(tmp_path):
+    from monitor_pnl_stats import build_account_fills
+
+    fill_root = tmp_path / "fill_cache"
+    _write_fill_cache(
+        fill_root,
+        events=[
+            _event(TS_DAY1, event_id="f1", symbol="BTC/USDT:USDT", pnl=5.0),
+            _event(TS_DAY2, event_id="f2", symbol="ETH/USDT:USDT", pnl=-5.0),
+            _event(
+                TS_DAY3,
+                event_id="f3",
+                symbol="ETH/USDT:USDT",
+                pnl=1.0,
+                pnl_status="pending",
+                pnl_source="pending",
+            ),
+        ],
+    )
+
+    payload = build_account_fills(
+        fill_cache_root=fill_root,
+        exchange="bybit",
+        user="user01",
+        limit=10,
+        symbol="ETH/USDT:USDT",
+    )
+    assert [row["symbol"] for row in payload["fills"]] == ["ETH/USDT:USDT"] * 2
+    classes = {row["ts_ms"]: row["pnl_class"] for row in payload["fills"]}
+    assert classes[TS_DAY2] == "authoritative"
+    assert classes[TS_DAY3] == "pending"
+
+
+def test_build_fills_missing_cache_is_unavailable_without_creating_it(tmp_path):
+    from monitor_pnl_stats import build_account_fills
+
+    fill_root = tmp_path / "fill_cache"
+    payload = build_account_fills(
+        fill_cache_root=fill_root, exchange="bybit", user="nobody"
+    )
+    assert payload["available"] is False
+    assert payload["unavailable_reason"] == "no_fill_cache"
+    assert not (fill_root / "bybit" / "nobody").exists()

@@ -74,6 +74,7 @@ class MonitorRelay:
         self._subscribers: dict[asyncio.Queue, Optional[MonitorKey]] = {}
         self._bot_presence: dict[MonitorKey, _BotPresence] = {}
         self._pnl_stats_cache: dict[MonitorKey, tuple[float, dict]] = {}
+        self._fills_cache: dict[tuple[MonitorKey, int, Optional[str]], tuple[float, dict]] = {}
         self._poll_task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
         self._initial_prime_completed = False
@@ -418,6 +419,53 @@ class MonitorRelay:
             "ts": self._now_ms(),
             "accounts": [self._pnl_stats_for_key(key) for key in keys],
         }
+
+    def _fills_for_key(
+        self,
+        key: MonitorKey,
+        *,
+        limit: int,
+        symbol: Optional[str],
+    ) -> dict:
+        cache_key = (key, limit, symbol)
+        now_monotonic = time.monotonic()
+        cached = self._fills_cache.get(cache_key)
+        if cached is not None and cached[0] > now_monotonic:
+            return cached[1]
+        payload = monitor_pnl_stats.build_account_fills(
+            fill_cache_root=self.fill_cache_root,
+            exchange=key[0],
+            user=key[1],
+            limit=limit,
+            symbol=symbol,
+        )
+        if self.pnl_stats_ttl_ms > 0:
+            self._fills_cache[cache_key] = (
+                now_monotonic + self.pnl_stats_ttl_ms / 1000.0,
+                payload,
+            )
+            if len(self._fills_cache) > 64:
+                for stale in [
+                    item
+                    for item, (expires_at, _) in self._fills_cache.items()
+                    if expires_at <= now_monotonic
+                ]:
+                    self._fills_cache.pop(stale, None)
+                while len(self._fills_cache) > 64:
+                    self._fills_cache.pop(next(iter(self._fills_cache)), None)
+        return payload
+
+    def build_fills(
+        self,
+        *,
+        exchange: Optional[str],
+        user: Optional[str],
+        limit: int,
+        symbol: Optional[str] = None,
+    ) -> dict:
+        # A fills list is per account; exactly one root must be selected.
+        key = self.resolve_key(exchange=exchange, user=user)
+        return self._fills_for_key(key, limit=limit, symbol=symbol)
 
     def build_health_payload(self) -> dict:
         now_ms = self._now_ms()
@@ -883,6 +931,30 @@ async def _handle_pnl_stats(request: web.Request) -> web.Response:
     return web.json_response(payload)
 
 
+async def _handle_fills(request: web.Request) -> web.Response:
+    relay = _relay_from_app(request.app)
+    exchange = request.query.get("exchange")
+    user = request.query.get("user")
+    symbol = request.query.get("symbol") or None
+    try:
+        limit = int(request.query.get("limit", 200))
+    except ValueError:
+        raise web.HTTPBadRequest(text="limit must be an integer")
+    try:
+        payload = relay.build_fills(
+            exchange=exchange, user=user, limit=limit, symbol=symbol
+        )
+    except FileNotFoundError as exc:
+        raise web.HTTPNotFound(text=str(exc)) from exc
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc)) from exc
+    except LookupError as exc:
+        raise web.HTTPBadRequest(text=str(exc)) from exc
+    response = web.json_response(payload)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def _notify_status_payload(relay: MonitorRelay) -> dict:
     return relay.notifier.status() if relay.notifier is not None else {"enabled": False}
 
@@ -1122,6 +1194,7 @@ def create_monitor_relay_app(
     app.router.add_post("/auth/logout", _auth_logout)
     app.router.add_get("/snapshot", _handle_snapshot)
     app.router.add_get("/pnl_stats", _handle_pnl_stats)
+    app.router.add_get("/fills", _handle_fills)
     app.router.add_get("/notify/settings", _handle_notify_settings_get)
     app.router.add_post("/notify/settings", _handle_notify_settings_post)
     app.router.add_post("/notify/test", _handle_notify_test)

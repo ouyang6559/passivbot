@@ -107,6 +107,9 @@ The relay is intended to be a single long-running process per repo checkout:
 - `GET /pnl_stats`
   - Returns realized-PnL statistics for discovered monitor roots, optionally narrowed to one bot with `exchange` and `user`.
   - Computed offline from the local fill-events cache; see "PnL Statistics" below.
+- `GET /fills`
+  - Returns the newest individual fills for exactly one account (`exchange` + `user` required), from the same offline fill-events cache; `limit` (default 200, max 500) and an optional `symbol` filter.
+  - Each row carries `pnl_class` (`authoritative`/`pending`/`synthetic`/`unrecognized`); the dashboard colors authoritative PnL green/red and mutes the rest.
 - `GET /dashboard`
   - Serves a static browser dashboard bootstrapped from the same relay contract.
 - `GET /ws`
@@ -140,9 +143,13 @@ Current behavior:
 2. Shows a dense overview card for every visible bot discovered by the relay
 3. Lets operators click any bot card to focus it without restarting the dashboard
 4. Keeps a focused-bot detail view for summary, focus, positions, trailing, forager, unstuck, recent events, recent ticks, and recent orders
-5. Preserves a separate symbol focus inside the currently selected bot
-6. Marks temporarily quiet bots as `stale` instead of dropping them immediately, and only prunes them after a longer offline timeout
-7. Accepts optional `exchange`, `user`, and `symbol` query params for initial focus only; the dashboard still consumes the multiplexed relay feed
+5. Shows a "Recent Fills" (历史成交) panel on the detail view backed by `GET /fills`: individual
+   fills newest-first with green-profit/red-loss coloring; fills whose absolute net PnL meets the
+   editable highlight threshold (persisted per browser, default 100 quote units) get a tinted row
+   and a BIG WIN/BIG LOSS badge (巨额盈利/巨额亏损); pending/synthetic rows are muted and uncolored
+6. Preserves a separate symbol focus inside the currently selected bot
+7. Marks temporarily quiet bots as `stale` instead of dropping them immediately, and only prunes them after a longer offline timeout
+8. Accepts optional `exchange`, `user`, and `symbol` query params for initial focus only; the dashboard still consumes the multiplexed relay feed
 
 Example initial-focus URL:
 

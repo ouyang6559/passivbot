@@ -34,6 +34,9 @@ SYNTHETIC_PNL_SOURCE_PREFIX = "synthetic_"
 # Hard bound on returned per-symbol rows; ``symbol_count`` keeps the full total.
 MAX_SYMBOL_ROWS = 200
 
+# Hard bound on returned individual fill rows for the dashboard fills panel.
+MAX_FILL_ROWS = 500
+
 # Trailing lookback windows (key, days, label) aggregated from the newest event.
 TRAILING_WINDOWS = (
     ("trailing_60d", 60, "60d"),
@@ -623,3 +626,122 @@ def build_account_pnl_stats(
         }
     )
     return stats
+
+def _fills_unavailable(**kwargs) -> Dict[str, Any]:
+    payload = _unavailable(**kwargs)
+    payload["fills"] = []
+    return payload
+
+
+def build_account_fills(
+    *,
+    fill_cache_root: Path,
+    exchange: str,
+    user: str,
+    limit: int = 200,
+    symbol: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Newest-first list of individual fill events for the dashboard fills panel.
+
+    Same read-only offline source and failure semantics as
+    ``build_account_pnl_stats``: missing/legacy/unreadable caches surface as
+    ``available: false`` with a bounded reason and no invented rows. Rows carry
+    their ``pnl_class`` so the panel can color authoritative PnL and mute
+    pending/synthetic entries instead of hiding them.
+    """
+    root = Path(fill_cache_root) / exchange / user
+    if not root.is_dir():
+        return _fills_unavailable(exchange=exchange, user=user, reason="no_fill_cache")
+    try:
+        fem = _load_fill_events_module()
+    except Exception as exc:
+        logger.warning(
+            "[fills] fill-events reader unavailable | error_type=%s",
+            type(exc).__name__,
+        )
+        return _fills_unavailable(
+            exchange=exchange,
+            user=user,
+            reason="fill_reader_unavailable",
+            error_type=type(exc).__name__,
+        )
+    try:
+        # The directory exists, so the cache constructor's mkdir is a no-op.
+        cache = fem.FillEventCache(root)
+        events = cache.load()
+        coverage = cache.get_coverage_summary()
+    except fem.FillEventCacheContractError as exc:
+        logger.warning(
+            "[fills] fill cache rejected for %s/%s | error_type=%s",
+            exchange, user, type(exc).__name__,
+        )
+        return _fills_unavailable(
+            exchange=exchange,
+            user=user,
+            reason="fill_cache_contract",
+            error_type=type(exc).__name__,
+        )
+    except Exception as exc:
+        logger.warning(
+            "[fills] fill cache load failed for %s/%s | error_type=%s",
+            exchange, user, type(exc).__name__,
+        )
+        return _fills_unavailable(
+            exchange=exchange,
+            user=user,
+            reason="fill_cache_error",
+            error_type=type(exc).__name__,
+        )
+    try:
+        bounded_limit = max(1, min(int(limit), MAX_FILL_ROWS))
+    except (TypeError, ValueError):
+        bounded_limit = 200
+    rows: List[Dict[str, Any]] = []
+    skipped_rows = 0
+    net_of = fem.fill_event_net_pnl
+    for ev in sorted(
+        events, key=lambda item: int(getattr(item, "timestamp", 0) or 0), reverse=True
+    ):
+        if symbol and str(getattr(ev, "symbol", "") or "") != symbol:
+            continue
+        if len(rows) >= bounded_limit:
+            break
+        try:
+            rows.append(
+                {
+                    "ts_ms": int(getattr(ev, "timestamp", 0) or 0),
+                    "symbol": str(getattr(ev, "symbol", "") or ""),
+                    "side": str(getattr(ev, "side", "") or "").lower(),
+                    "position_side": str(
+                        getattr(ev, "position_side", "") or ""
+                    ).lower(),
+                    "order_type": str(getattr(ev, "pb_order_type", "") or ""),
+                    "qty": float(getattr(ev, "qty", 0.0) or 0.0),
+                    "price": float(getattr(ev, "price", 0.0) or 0.0),
+                    "pnl": float(getattr(ev, "pnl", 0.0) or 0.0),
+                    "fee_paid": float(getattr(ev, "fee_paid", 0.0) or 0.0),
+                    "net": float(net_of(ev)),
+                    "pnl_class": _event_class(ev),
+                }
+            )
+        except (TypeError, ValueError):
+            skipped_rows += 1
+    return {
+        "type": "fills",
+        "exchange": exchange,
+        "user": user,
+        "available": True,
+        "limit": bounded_limit,
+        "requested_limit": limit,
+        "symbol_filter": symbol,
+        "fills": rows,
+        "skipped_rows": skipped_rows,
+        "events_loaded": len(events),
+        "coverage": {
+            "history_scope": coverage.get("history_scope"),
+            "covered_start_ms": coverage.get("covered_start_ms"),
+            "oldest_event_ts": coverage.get("oldest_event_ts"),
+            "newest_event_ts": coverage.get("newest_event_ts"),
+            "last_refresh_ms": coverage.get("last_refresh_ms"),
+        },
+    }

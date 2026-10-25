@@ -6,6 +6,13 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add a "Recent Fills" (历史成交) panel to the dashboard's bot detail view, backed by a new
+  `GET /fills` relay endpoint that lists individual fills newest-first from the offline
+  fill-events cache (one account, bounded rows, optional symbol filter). Net PnL is colored
+  green for profit and red for loss (绿涨红跌); fills whose absolute net PnL meets an editable
+  highlight threshold (default 100 quote units, persisted per browser) get a tinted row plus a
+  BIG WIN/BIG LOSS (巨额盈利/巨额亏损) badge, and pending/synthetic rows are shown muted and
+  uncolored.
 - Fix the dashboard's market EMA band (`EMA 区间`) showing `--` for live bots on the v8.6
   module-nested config schema: the monitor hint now resolves strategy entry EMA spans and
   initial-entry distance from the same strategy-scoped parameters Rust consumes (coin

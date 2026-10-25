@@ -206,6 +206,38 @@
         </div>
       </section>
 
+      <section class="panel panel-fills">
+        <div class="panel-head">
+          <h2 data-i18n="fills.title">Recent Fills</h2>
+          <span class="panel-tag" id="fills-count">0</span>
+        </div>
+        <div class="fills-toolbar">
+          <label class="control">
+            <span data-i18n="fills.threshold">Highlight |net| ≥</span>
+            <input id="fills-threshold" type="number" step="1" min="0" value="100">
+          </label>
+          <span class="panel-tag" id="fills-meta">--</span>
+        </div>
+        <div class="table-scroll fills-table-scroll">
+          <table class="responsive-table">
+            <thead>
+              <tr>
+                <th data-i18n="fills.time">Time</th>
+                <th data-i18n="position.symbol">Symbol</th>
+                <th data-i18n="fills.side">Side</th>
+                <th data-i18n="fills.type">Type</th>
+                <th class="num" data-i18n="position.size">Size</th>
+                <th class="num" data-i18n="position.price">Price</th>
+                <th class="num" data-i18n="pnl.grossPnl">Gross PnL</th>
+                <th class="num" data-i18n="pnl.fees">Fees</th>
+                <th class="num" data-i18n="pnl.netPnl">Net PnL</th>
+              </tr>
+            </thead>
+            <tbody id="fills-body"></tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="panel panel-focus-select">
         <label class="control">
           <span data-i18n="focus.title">Focus Symbol</span>

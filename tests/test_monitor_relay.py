@@ -14,6 +14,7 @@ from monitor_relay import (
     RELAY_APP_KEY,
     _handle_dashboard,
     _handle_dashboard_asset,
+    _handle_fills,
     _handle_health,
     _handle_pnl_stats,
     _handle_snapshot,
@@ -726,3 +727,71 @@ def test_monitor_relay_uses_current_event_activity_when_manifest_is_stale(tmp_pa
 
     assert relay.active_keys() == [("bybit", "user01")]
     assert relay.build_health_payload()["bots"][0]["status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_monitor_relay_fills_handler_returns_rows(tmp_path):
+    monitor_root = _make_monitor_root(tmp_path)
+    _, fill_ts = _make_fill_cache(tmp_path)
+    app = create_monitor_relay_app(
+        monitor_root=str(monitor_root),
+        fill_cache_root=str(tmp_path / "fill_cache"),
+        poll_interval_ms=10,
+    )
+
+    response = await _handle_fills(
+        _make_request(app, "/fills?exchange=bybit&user=user01")
+    )
+
+    assert response.status == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    data = json.loads(response.text)
+    assert data["type"] == "fills"
+    assert data["available"] is True
+    assert data["fills"][0]["ts_ms"] == fill_ts
+    assert data["fills"][0]["net"] == pytest.approx(99.5)
+    assert data["fills"][0]["pnl_class"] == "authoritative"
+
+
+@pytest.mark.asyncio
+async def test_monitor_relay_fills_requires_one_account(tmp_path):
+    monitor_root = _make_monitor_root(tmp_path, exchange="bybit", user="user01")
+    _make_monitor_root(tmp_path, exchange="bitget", user="user02")
+    app = create_monitor_relay_app(
+        monitor_root=str(monitor_root),
+        fill_cache_root=str(tmp_path / "fill_cache"),
+        poll_interval_ms=10,
+    )
+
+    with pytest.raises(web.HTTPBadRequest):
+        await _handle_fills(_make_request(app, "/fills"))
+    with pytest.raises(web.HTTPBadRequest):
+        await _handle_fills(_make_request(app, "/fills?exchange=bybit"))
+    with pytest.raises(web.HTTPNotFound):
+        await _handle_fills(
+            _make_request(app, "/fills?exchange=nope&user=nope")
+        )
+    with pytest.raises(web.HTTPBadRequest):
+        await _handle_fills(
+            _make_request(app, "/fills?exchange=bybit&user=user01&limit=abc")
+        )
+
+
+@pytest.mark.asyncio
+async def test_monitor_relay_fills_missing_cache_is_unavailable(tmp_path):
+    monitor_root = _make_monitor_root(tmp_path)
+    app = create_monitor_relay_app(
+        monitor_root=str(monitor_root),
+        fill_cache_root=str(tmp_path / "fill_cache"),
+        poll_interval_ms=10,
+    )
+
+    response = await _handle_fills(
+        _make_request(app, "/fills?exchange=bybit&user=user01")
+    )
+
+    assert response.status == 200
+    data = json.loads(response.text)
+    assert data["available"] is False
+    assert data["unavailable_reason"] == "no_fill_cache"
+    assert data["fills"] == []

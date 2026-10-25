@@ -7,7 +7,7 @@
 3. WebSocket clients must receive a snapshot first, then live-forward event/history messages.
 4. Relay failures must stay contained to the relay process and must not require bot-process changes.
 5. Browser WebSocket requests must have a configured allowed origin before any monitor data is loaded or sent. HTTP Host headers must match configured origin authorities, preventing DNS rebinding. Originless native clients remain supported; these checks are not authentication. Proxy origins are configured explicitly, without trusting forwarded headers.
-6. `GET /pnl_stats` reads the local fill-events cache offline (no credentials, no bot, no network) and must stay observability-only. It applies the fill-events contract: authoritative rows only in totals, pending/synthetic/unrecognized rows surfaced separately, and legacy-contract or unreadable caches reported as `available: false` with a bounded reason instead of invented statistics.
+6. `GET /pnl_stats` reads the local fill-events cache offline (no credentials, no bot, no network) and must stay observability-only. It applies the fill-events contract: authoritative rows only in totals, pending/synthetic/unrecognized rows surfaced separately, and legacy-contract or unreadable caches reported as `available: false` with a bounded reason instead of invented statistics. `GET /fills` reads the same cache with the same failure semantics for the per-account fills list: exactly one account is selected, the row count is hard-capped, rows are newest-first, and every row carries its `pnl_class` so consumers color authoritative PnL only.
 7. Email notifications are observability-only. The notifier consumes snapshots the relay
    already tails, never writes monitor data, and sending happens outside the poll loop as
    contained tasks. SMTP failures are logged and counted, never raised into the relay.
@@ -63,7 +63,7 @@
 5. Dashboard routes should serve expected static assets without binding sockets.
 6. Browser dashboard should remain multi-bot first-class even when query params are used for initial focus.
 7. `/pnl_stats` should work without binding sockets: filtered and unfiltered bundles, both-filters-required errors, unknown-root 404, missing-cache unavailability without directory creation, and baseline equity from the persisted snapshot.
-8. PnL aggregation tests should cover period buckets, symbol ranking, fee/net splits, pending/synthetic exclusion, null-baseline return rates, and legacy-contract cache rejection.
+8. PnL aggregation tests should cover period buckets, symbol ranking, fee/net splits, pending/synthetic exclusion, null-baseline return rates, and legacy-contract cache rejection. Fills tests should cover newest-first ordering, limit capping, the symbol filter, pending-row flagging, unavailable caches without directory creation, and endpoint account-selection errors.
 9. The dashboard PnL curve helper should stay a self-contained function exercisable by the node slice smoke.
 10. Period symbol rows should reconcile long/short gross PnL and fees to explicit position-side
     fills, and their displayed shares should use the selected period totals.
