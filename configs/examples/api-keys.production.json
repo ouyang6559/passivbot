@@ -1,19 +1,21 @@
 {
-    "_comment_1": "Binance MAINNET (production) api-keys template. Copy to your deployment as api-keys.json and fill real values.",
-    "_comment_2": "The top-level key MUST equal your config's live.user exactly. Never enable withdrawal permission on the API key.",
-    "_comment_3": "This file is strict JSON: double quotes only, no trailing commas, save as UTF-8 WITHOUT BOM (Windows Notepad 'UTF-8 with BOM' breaks startup).",
-    "_comment_4": "Mainnet requires NO custom_endpoints.json domain rewrite. If a testnet rewrite (fapi.binance.com -> testnet.binancefuture.com) is active, remove it before trading real funds.",
-    "_comment_5": "For the testnet equivalent of this file, see docs/binance_demo_api_setup_zh.md; the structure is identical, only the key/secret differ.",
+    "_comment_usage": "币安主网(生产)api-keys.json 完整模板：整份复制为部署目录的 api-keys.json，把所有中文占位替换成真实值即可",
+    "_comment_user": "顶层键名 binance_prod_01 必须改成与你机器人配置 live.user 完全一致的账户名",
+    "_comment_safety": "安全：API 密钥只需开通读取+合约交易权限，绝不要开通提现权限；文件权限保持 600；本文件是严格 JSON（双引号、无尾逗号、UTF-8 无 BOM）",
+    "_comment_mainnet": "主网不需要 custom_endpoints.json 的测试网重写；若存在 fapi.binance.com -> testnet.binancefuture.com 必须删除",
     "binance_prod_01": {
         "exchange": "binance",
-        "key": "PASTE_MAINNET_API_KEY_HERE",
-        "secret": "PASTE_MAINNET_API_SECRET_HERE"
+        "quote": "USDT",
+        "key": "在这里填入币安主网API密钥Key",
+        "secret": "在这里填入币安主网API私钥Secret",
+        "options": {}
     },
-    "_comment_usdc": "USDC-quoted account example: keep 'exchange' as 'binance' and add 'quote'.",
+    "_comment_usdc": "USDC 计价账户示例：exchange 保持 binance，只把 quote 改为 USDC；不需要就删掉这一段",
     "binance_usdc_prod_01": {
         "exchange": "binance",
         "quote": "USDC",
-        "key": "PASTE_MAINNET_API_KEY_HERE",
-        "secret": "PASTE_MAINNET_API_SECRET_HERE"
+        "key": "USDC账户：在这里填入币安主网API密钥Key",
+        "secret": "USDC账户：在这里填入币安主网API私钥Secret",
+        "options": {}
     }
 }
