@@ -6,6 +6,11 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Add a ready-to-run Binance testnet (USDT) deployment kit at
+  `container/examples/testnet-usdt/`: docker-compose with relative-path binds, the testnet
+  endpoint rewrite, a full sanitized XMR dual-side config aligned to `binance_my_user_01`,
+  an api-keys template with Chinese placeholders, a notify template and a Chinese README
+  with setup steps and the production-switch checklist.
 - Add a Binance mainnet `api-keys.json` template (`configs/examples/api-keys.production.json`)
   with placement guidance, and fix the deployment guide's api-keys example to the real
   structure (top-level account key matching `live.user`, `exchange`/`key`/`secret` fields),

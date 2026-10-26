@@ -1,0 +1,23 @@
+{
+    "_comment": "把币安 USDT-M 合约 REST 重写到测试网；测试网 WebSocket 不兼容，禁用后走 REST 轮询。上生产：删除本文件或清空 rewrite_domains。",
+    "defaults": {
+        "disable_ws": false,
+        "rest": {
+            "rewrite_domains": {},
+            "url_overrides": {},
+            "extra_headers": {}
+        }
+    },
+    "exchanges": {
+        "binanceusdm": {
+            "disable_ws": true,
+            "rest": {
+                "rewrite_domains": {
+                    "fapi.binance.com": "https://testnet.binancefuture.com"
+                },
+                "url_overrides": {},
+                "extra_headers": {}
+            }
+        }
+    }
+}
