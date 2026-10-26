@@ -22,7 +22,7 @@ services:
 
   monitor:
     image: ouyang6559/passivbot-live:latest
-    container_name: passivbot-monitor
+    container_name: monitor              # 控制面板（网页仪表盘），不是第二个机器人
     restart: unless-stopped
     depends_on: [passivbot]
     entrypoint: ["python", "-m", "tools.monitor_relay"]
