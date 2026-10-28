@@ -71,7 +71,8 @@ chmod 600 /opt/passivbot/api-keys.json
 
 - 该文件是**严格 JSON**：只认双引号、不能有尾逗号；Windows 下务必存成 **UTF-8 无 BOM**（记事本默认的"UTF-8 with BOM"会导致启动报 JSON 解码错误）。
 - API Key 只需要开通"读取+交易"，**不要**开通提币权限。测试阶段建议先用交易所的模拟盘/测试网 Key（测试网版模板与流程见 [币安模拟盘教程](binance_demo_api_setup_zh.md)）。
-- 上生产前检查 `custom_endpoints.json`：若存在 `fapi.binance.com → testnet.binancefuture.com` 的测试网重写，必须删除，否则连的是模拟盘。
+- **币安 Demo（模拟盘）重点**：该 Key 必须同时设置 `"options": {"enableDemoTrading": true}`，并把合约 REST 重写到 `demo-fapi.binance.com`。`demo.binance.com` / `demo.binancefuture.com` 只是网页入口；旧版 `testnet.binancefuture.com` 不认 Demo Key，会报 `-2008 Invalid Api-Key ID`。
+- 上生产前检查 `custom_endpoints.json`：若存在 `fapi.binance.com → demo-fapi.binance.com`（或旧版 `testnet.binancefuture.com`）的测试环境重写，必须删除，否则连的是模拟盘。
 
 ## 四、机器人配置文件
 

@@ -67,34 +67,51 @@ https://demo.binance.com/zh-CN/my/settings/api-management
   "binance_demo_01": {
     "exchange": "binance",
     "key": "刚才生成的 API 密钥",
-    "secret": "刚才生成的 Secret 密钥"
+    "secret": "刚才生成的 Secret 密钥",
+    "options": { "enableDemoTrading": true }
   }
 }
 ```
 
 `chmod 600` 保护密钥文件。
 
-### 2. 把接口指向模拟盘（测试网）
+> **重点：`enableDemoTrading` 必须开启。** ccxt 初始化时会调用现货 `sapi` 拉取币种；Demo 账户在主网现货接口会返回 `-2008 Invalid Api-Key ID`，开启后 ccxt 会跳过这个不兼容调用。
 
-Passivbot 默认连币安主网。创建 `/opt/passivbot/custom_endpoints.json`，把合约 REST 域名重写到模拟盘测试网：
+### 2. 把接口指向币安 Demo（模拟盘）
+
+Passivbot 默认连币安主网。创建 `/opt/passivbot/custom_endpoints.json`，把 USDⓈ-M 合约 REST 域名重写到 Demo 环境：
 
 ```json
 {
   "defaults": {
-    "disable_ws": true,
+    "disable_ws": false,
     "rest": {
-      "rewrite_domains": {
-        "https://fapi.binance.com": "https://testnet.binancefuture.com"
+      "rewrite_domains": {},
+      "url_overrides": {},
+      "extra_headers": {}
+    }
+  },
+  "exchanges": {
+    "binanceusdm": {
+      "disable_ws": true,
+      "rest": {
+        "rewrite_domains": {
+          "fapi.binance.com": "demo-fapi.binance.com"
+        },
+        "url_overrides": {},
+        "extra_headers": {}
       }
     }
   }
 }
 ```
 
-要点：
+要点（**最容易踩坑的地方**）：
 
-- 模拟盘 API Key 对应的合约测试网域名为 `testnet.binancefuture.com`
-- 测试阶段建议 `disable_ws: true`（走 REST 轮询，行为最稳）
+- `demo.binance.com` / `demo.binancefuture.com` 只是**网页登录入口**，实际 USDⓈ-M Futures REST API 是 **`demo-fapi.binance.com`**
+- **不要**再用 `testnet.binancefuture.com`：那是旧版测试网，Demo 的 API Key 在那边同样会返回 `-2008`
+- 重写值只写**域名**（`demo-fapi.binance.com`），不要带 `https://`，否则会拼成 `https://https://...`
+- Demo WebSocket 不兼容，必须 `disable_ws: true`，走 REST 轮询
 
 ### 3. compose 挂载并重启
 
@@ -236,6 +253,7 @@ docker logs -f passivbot        # 看到正常拉取账户/行情即成功
 | 问题 | 说明 |
 |---|---|
 | 一直报签名/权限错误 | 确认 Key/Secret 复制完整无空格；Secret 只显示一次，拿不准就删掉重建 |
+| `-2008 Invalid Api-Key ID` | Demo Key 用错环境：必须指向 `demo-fapi.binance.com` 且开启 `enableDemoTrading`；指向主网或旧版 `testnet.binancefuture.com` 都会报这个错 |
 | 报 IP 限制错误 | 创建 API 时若设了 IP 白名单，把部署机公网 IP 加进去 |
 | 行情有但下单失败 | 确认权限里有「允许合约」；模拟盘需要先在网页端开通模拟合约账户 |
 | 想再开一个测试 bot | 复制一份密钥段（换个名字如 `binance_demo_02`）或用同一 Key 配不同的 `PB_USER` 均可 |

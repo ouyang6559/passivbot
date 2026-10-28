@@ -49,6 +49,50 @@ Set:
 
 The entrypoint renders a temporary `api-keys.json` and links it into the working tree so the existing live runtime can use it without code-path divergence.
 
+### Binance Demo (Paper Trading)
+
+Binance Demo keys are not interchangeable with the legacy `testnet.binancefuture.com`
+environment. `demo.binance.com` / `demo.binancefuture.com` are web entry points; the
+USDⓈ-M Futures REST base is `demo-fapi.binance.com`.
+
+The account entry in `api-keys.json` must enable ccxt demo mode:
+
+```json
+{
+  "binance_demo_01": {
+    "exchange": "binance",
+    "key": "...",
+    "secret": "...",
+    "options": { "enableDemoTrading": true }
+  }
+}
+```
+
+Without `enableDemoTrading`, ccxt still calls the mainnet spot `sapi` endpoint while
+loading currencies and the Demo key fails with `-2008 Invalid Api-Key ID`.
+
+Mount an endpoint override at `configs/custom_endpoints.json` (auto-discovered when
+`live.custom_endpoints_path` is `null`):
+
+```json
+{
+  "exchanges": {
+    "binanceusdm": {
+      "disable_ws": true,
+      "rest": {
+        "rewrite_domains": {
+          "fapi.binance.com": "demo-fapi.binance.com"
+        }
+      }
+    }
+  }
+}
+```
+
+Use a hostname only in `rewrite_domains` (no `https://`). Demo WebSocket is not
+compatible, so `disable_ws: true` is required. See
+[binance_demo_api_setup_zh.md](binance_demo_api_setup_zh.md) for the full walkthrough.
+
 ## Config
 
 ### Option 1: Mounted config file
