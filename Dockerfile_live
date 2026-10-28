@@ -55,5 +55,9 @@ RUN pip install --no-cache-dir /tmp/wheels/passivbot-*.whl /tmp/wheels/psutil-*.
     && chmod +x /app/container/entrypoint.sh \
     && rm -rf /tmp/* ~/.cache/pip
 
+# Ship the pinned live requirements so assert_correct_ccxt_version() can resolve
+# them at /usr/local/lib/python3.12/requirements-live.txt without a bind mount.
+COPY requirements-live.txt /usr/local/lib/python3.12/requirements-live.txt
+
 # Keep the wrapper on the command path and pass runtime args through it
 ENTRYPOINT ["/app/container/entrypoint.sh"]
