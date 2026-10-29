@@ -1,0 +1,6 @@
+# 本地私有设置与机器人运行数据禁止提交。
+.env
+api-keys.json
+logs/
+monitor/
+caches/

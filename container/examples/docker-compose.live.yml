@@ -1,16 +1,20 @@
+# 本地构建的机器人部署示例；宿主机挂载源路径相对于本文件所在目录。
 services:
   passivbot-live:
+    # 从仓库根目录构建机器人镜像。
     build:
       context: ../..
       dockerfile: Dockerfile_live
     image: passivbot-live:latest
     restart: unless-stopped
+    # 机器人账户必须与密钥文件中的顶层键名一致。
     environment:
-      PB_USER: ${PB_USER:?set PB_USER}
+      PB_USER: ${PB_USER:?请在 .env 中设置 PB_USER}
       PB_CONFIG_PATH: /data/configs/live.json
       PB_API_KEYS_PATH: /data/api-keys.json
       PB_LOG_DIR: /data/logs
       PB_MONITOR_ROOT: /data/monitor
+    # 配置和密钥只读挂载，日志和监控目录允许写入。
     volumes:
       - ../../configs:/data/configs:ro
       - ../../api-keys.json:/data/api-keys.json:ro

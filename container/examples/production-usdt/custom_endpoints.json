@@ -1,0 +1,21 @@
+{
+    "_comment": "生产环境使用默认生产域名，不进行重写；仅可使用生产密钥。",
+    "defaults": {
+        "disable_ws": false,
+        "rest": {
+            "rewrite_domains": {},
+            "url_overrides": {},
+            "extra_headers": {}
+        }
+    },
+    "exchanges": {
+        "binanceusdm": {
+            "disable_ws": false,
+            "rest": {
+                "rewrite_domains": {},
+                "url_overrides": {},
+                "extra_headers": {}
+            }
+        }
+    }
+}

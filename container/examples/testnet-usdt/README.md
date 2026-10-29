@@ -1,55 +1,64 @@
-# 币安 Demo（模拟盘，USDT）Passivbot 一键部署套件
+# 币安 USDT 合约测试环境（Demo 模拟盘）
 
-本目录是一套**开箱即用**的币安 Demo 模拟盘部署模板：一台机器人（XMR，USDT 计价，trailing_grid_v7 双向网格）+ 一个监控面板，全部使用相对路径挂载。完整教程见 `docs/binance_demo_api_setup_zh.md`（Demo API Key 申请）与 `docs/deployment_guide_zh.md`（通用部署指南）。
+本目录包含机器人和网页监控面板两项服务。配置边界和完整域名对照见[上级说明](../README.md)。交易密钥、数据和缓存均独立于另一套环境。
 
-> **重点：Demo ≠ 旧版测试网。** `demo.binance.com` / `demo.binancefuture.com` 只是网页入口，USDⓈ-M Futures REST API 是 `demo-fapi.binance.com`。Demo Key 若指向主网或旧版 `testnet.binancefuture.com`，会报 `-2008 Invalid Api-Key ID`。
+## 文件与目录
 
-## 目录内容
-
-| 文件 | 作用 |
+| 路径 | 用途 |
 |---|---|
-| `docker-compose.yaml` | 双服务编排（机器人 + 面板），相对路径挂载 |
-| `api-keys.example.json` | 密钥模板（已启用 `enableDemoTrading`，填完真实值后另存为 api-keys.json，勿提交） |
-| `custom_endpoints.json` | Demo 端点重写：`fapi.binance.com → demo-fapi.binance.com`，并禁用 WebSocket |
-| `configs/pb_xmr.json` | 完整机器人配置（1014 行实盘参数，`live.user` 已对齐 `binance_my_user_01`） |
-| `notify/notify.json` | 邮件通知模板（面板 web 模式下可直接改） |
+| `docker-compose.yaml` | 双服务编排，全部中文注释，宿主机相对路径挂载 |
+| `.env.example` | 部署变量模板，普通参数已有默认值，密码和授权码留空 |
+| `.env` | 本地部署设置，已被版本控制忽略 |
+| `api-keys.example.json` | 对应环境的密钥模板，密钥值留空 |
+| `api-keys.json` | 用户填写的本地密钥，只读挂载，禁止提交 |
+| `configs/pb_xmr.json` | 完整 XMR 双向策略配置，默认账户为 `binance_my_user_01` |
+| `custom_endpoints.json` | 对应环境的端点与连接设置 |
+| `notify/notify.json` | 邮件通知模板，网页模式下可保存修改 |
+| `logs/`、`monitor/`、`caches/` | 机器人运行后生成的持久数据 |
 
-## 部署步骤
+## 准备配置
+
+在本目录执行；已有 `.env` 或密钥文件时直接编辑，避免覆盖。
 
 ```bash
-# 1. 进入本目录
-cd container/examples/testnet-usdt
-
-# 2. 生成密钥文件并填入 Demo Key（从 demo.binance.com / demo.binancefuture.com 的 API 管理创建，见教程）
-cp api-keys.example.json api-keys.json
+# 首次部署时创建本地环境文件。
+cp -n .env.example .env
+# 首次部署时创建密钥文件，随后填写该环境自己的 key 和 secret。
+cp -n api-keys.example.json api-keys.json
+# 必须填写 PB_MONITOR_PASSWORD；普通设置按需修改。
+vi .env
 vi api-keys.json
-
-# 3. 设置面板登录密码（编辑 monitor 服务的 PB_MONITOR_PASSWORD）
-
-# 4. 按你的实际访问地址修改 monitor 的 --allowed-origin（当前为内网示例 192.168.0.38）
-
-# 5. 启动
-docker compose pull
-docker compose up -d
-docker logs -f passivbot        # 看到 exchangeInfo 加载成功、无 ERROR 即正常
+# 限制本地私有文件的读取权限。
+chmod 600 .env api-keys.json
+# 预先创建运行目录，面板读取成交缓存的子目录。
+mkdir -p logs monitor caches/fill_events
 ```
 
-浏览器打开 `http://<你的IP>:8765/dashboard`，用面板账户登录即可看到 XMR 机器人。
+交易密钥保存在 `api-keys.json`，不在 `.env` 重复保存。账户键名必须与 `.env` 的 `PB_USER` 一致，同时应保持策略中的 `live.user` 一致；启动时 `PB_USER` 会作为命令行账户参数传入。密钥无默认值，必须自行填写。面板登录密码同样无默认值，不填写时 Compose 直接报错。
 
-## Demo 环境三个必查项
+示例策略包含完整参数，但不代表适合你的资金和风险承受能力；启动前审查币种、杠杆、仓位及风险设置。
 
-1. `custom_endpoints.json` 重写目标是 `demo-fapi.binance.com`，且值只写域名、不带 `https://`；
-2. `api-keys.json` 中该 Key 的 `options.enableDemoTrading` 为 `true`（否则 ccxt 会调用主网现货 `sapi`，初始化报 `-2008`）；
-3. 机器人服务已挂载 `custom_endpoints.json`，且 `live.custom_endpoints_path` 保持 `null`（自动发现 `configs/custom_endpoints.json`）。
+## 离线检查与启动
 
-## 上生产前必改（三件套）
+```bash
+# 只解析配置，不启动服务，也不访问交易所账户。
+docker compose config --quiet
 
-1. `api-keys.json`：换主网 Key，并删除 `enableDemoTrading`（或设为 `false`）；
-2. 删除 compose 中 `custom_endpoints.json` 的挂载行（或清空其 `rewrite_domains`）——否则连的还是 Demo 模拟盘；
-3. 确认 `configs/pb_xmr.json` 的 `live.user` 与 compose 的 `PB_USER`、api-keys.json 顶层键名三者一致。
+# 以下命令由部署者在确认环境、密钥和策略后执行，将启动交易机器人。
+docker compose pull
+docker compose up -d
+# 使用服务名查看日志，无需固定容器名称。
+docker compose logs -f passivbot
+```
 
-## 安全提醒
+默认面板地址为 `http://localhost:8765/dashboard`。从其他机器访问时，在 `.env` 设置 `PB_MONITOR_BIND_IP=0.0.0.0`，并将 `PB_MONITOR_ALLOWED_ORIGIN` 改为浏览器实际访问的协议、主机与端口；只修改端口映射不会自动修改允许来源。容器内部端口始终为 `8765`。
 
-- Demo API Key 也请勿提交到 git（本目录 `.gitignore` 生效范围内的 `api-keys.json` 不会被提交）；
-- API Key 权限只开"读取 + 合约交易"，任何环境都不要开提现；
-- Demo 账户余额即为仓位计算基数（本套件配置未设 `balance_override`）。
+配置检查用 `--quiet`，避免将包含面板密码的展开配置打印到终端或日志。测试与生产必须分别在自己的目录执行命令。
+
+## 环境与通知
+
+本目录固定将合约 REST 重写到 `demo-fapi.binance.com`，客户端辅助现货 REST 重写到 `demo-api.binance.com`。密钥模板中的 `options.enableDemoTrading` 为 `true`；必须使用 Demo 环境创建的密钥。交易所连接的 WebSocket 已关闭，使用 REST 轮询。不要通过删除一行挂载来切换生产，使用独立的 [production-usdt](../production-usdt/README.md) 套件。
+
+默认 `PB_NOTIFY_MODE=web` 允许在已登录的网页中配置通知。邮件模板中的服务器与收件人需要自行修改；未配置邮件授权码时通知处于未配置状态，面板仍可启动并显示配置错误。填写 `.env` 中的 `PB_MONITOR_SMTP_PASSWORD` 后重建面板容器以使新环境变量生效。`file` 模式要求通知文件完整有效，否则面板启动失败；`off` 完全关闭通知。
+
+通知目录可写，支持网页原子保存；监控数据和成交缓存对面板只读，交易密钥不会挂载给面板。

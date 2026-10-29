@@ -1,0 +1,13 @@
+{
+    "_comment_1": "生产环境（真实交易）密钥模板：复制为 api-keys.json 后填写 key 和 secret；空值没有默认密钥。",
+    "_comment_2": "账户标识必须与 .env 中的 PB_USER 一致；真实密钥文件禁止提交。",
+    "binance_mainnet_01": {
+        "exchange": "binance",
+        "quote": "USDT",
+        "key": "",
+        "secret": "",
+        "options": {
+            "enableDemoTrading": false
+        }
+    }
+}

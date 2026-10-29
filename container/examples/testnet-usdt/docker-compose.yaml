@@ -1,53 +1,93 @@
+# 币安 USDT 合约测试环境（Demo 模拟盘）：机器人与监控面板使用独立服务。
+# 部署参数由同目录 .env 设置；普通参数有默认值，密码必须自行填写。
+# 宿主机挂载源全部相对于本文件；容器内路径为固定接口，不开放成环境变量。
+name: ${COMPOSE_PROJECT_NAME:-passivbot-demo}
+
+# 两个服务共用运行设置；不指定固定容器名，避免测试与生产同时部署时冲突。
+x-runtime: &runtime
+  image: ${PB_IMAGE:-ouyang6559/passivbot-live:latest}
+  restart: unless-stopped
+  init: true
+  # 为机器人清理连接和写入状态预留退出时间。
+  stop_grace_period: 60s
+  logging:
+    driver: json-file
+    options:
+      # 限制容器控制台日志大小，机器人业务日志另存于宿主机日志目录。
+      max-size: "10m"
+      max-file: "3"
+
 services:
+  # 机器人只接收它实际消费的环境变量，不向容器整体注入 .env。
   passivbot:
-    image: ouyang6559/passivbot-live:latest
-    container_name: passivbot
-    restart: unless-stopped
+    <<: *runtime
+    working_dir: /app
     environment:
-      PB_USER: binance_my_user_01            # 机器人标识：必须与 api-keys.json 顶层键名一致
-      PB_CONFIG_PATH: /data/configs/pb_xmr.json
+      PB_USER: ${PB_USER:-binance_my_user_01}
+      PB_CONFIG_PATH: /data/config.json
       PB_API_KEYS_PATH: /data/api-keys.json
       PB_LOG_DIR: /data/logs
-      PB_MONITOR_ENABLED: "true"             # 写监控数据，面板靠它
+      PB_MONITOR_ENABLED: "true"
       PB_MONITOR_ROOT: /data/monitor
-      PB_FILL_CACHE_ROOT: /app/caches/fill_events
-      PB_DEFAULT_QUOTE: USDT                 # 计价货币：USDT 或 USDC
     volumes:
-      - ./configs:/data/configs:ro
-      - ./api-keys.json:/data/api-keys.json:ro
-      - ./custom_endpoints.json:/app/configs/custom_endpoints.json:ro   # ★ 测试网重写；上生产删除本行
+      # 只开放配置文件名；容器中的配置路径始终固定。
+      - type: bind
+        source: ./configs/${PB_CONFIG_FILE:-pb_xmr.json}
+        target: /data/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # 密钥单独存于本地文件，只读挂载；不放入镜像、命令或仓库。
+      - type: bind
+        source: ./api-keys.json
+        target: /data/api-keys.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # 测试环境固定使用 Demo 端点并禁用交易所连接的 WebSocket，保留 REST 轮询。
+      - type: bind
+        source: ./custom_endpoints.json
+        target: /app/configs/custom_endpoints.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # 持久化业务数据；成交缓存由程序写入 /app/caches/fill_events。
       - ./logs:/data/logs
       - ./monitor:/data/monitor
-      - ./caches/fill_events:/app/caches/fill_events
+      - ./caches:/app/caches
 
+  # 面板只读取机器人数据，不挂载交易密钥，也不需要依赖机器人启动成功。
   monitor:
-    image: ouyang6559/passivbot-live:latest
-    container_name: monitor              # 控制面板（网页仪表盘），不是第二个机器人
-    restart: unless-stopped
-    depends_on: [passivbot]
+    <<: *runtime
     entrypoint: ["python", "-m", "tools.monitor_relay"]
     command:
-      - "--host"
-      - "0.0.0.0"
-      - "--port"
+      # 容器内部监听地址、端口和目录固定，宿主机发布端口可在 .env 修改。
+      - --host
+      - 0.0.0.0
+      - --port
       - "8765"
-      - "--monitor-root"
-      - "/data/monitor"
-      - "--fill-cache-root"
-      - "/data/caches/fill_events"
-      - "--allowed-origin"
-      - "http://192.168.0.38:8765"            # ★ 改成你实际访问面板的 IP 或域名（必须与浏览器地址完全一致，含端口）
-      - "--notify-config"
-      - "/data/notify/notify.json"
-      - "--notify-mode"
-      - "web"                                 # 邮件通知：off=禁用 / file=仅配置文件 / web=网页可改
+      - --monitor-root
+      - /data/monitor
+      - --fill-cache-root
+      - /data/caches/fill_events
+      - --allowed-origin
+      - ${PB_MONITOR_ALLOWED_ORIGIN:-http://localhost:8765}
+      - --notify-config
+      - /data/notify/notify.json
+      - --notify-mode
+      - ${PB_NOTIFY_MODE:-web}
     environment:
-      PB_PNL_TIMEZONE: Asia/Shanghai          # 盈亏按本地时区切日
-      PB_MONITOR_USERNAME: admin              # 面板登录账户
-      PB_MONITOR_PASSWORD: 改成你的面板密码    # ★ 必改；面板 web 模式保存设置/发测试邮件都要求已登录
+      PB_PNL_TIMEZONE: ${PB_PNL_TIMEZONE:-Asia/Shanghai}
+      PB_MONITOR_USERNAME: ${PB_MONITOR_USERNAME:-admin}
+      # 面板密码没有默认值；未填写时配置检查立即失败。
+      PB_MONITOR_PASSWORD: ${PB_MONITOR_PASSWORD:?请在 .env 中设置面板登录密码}
+      # 邮件授权码不设默认值；仅在启用邮件通知时填写。
+      PB_MONITOR_SMTP_PASSWORD: ${PB_MONITOR_SMTP_PASSWORD-}
     volumes:
       - ./monitor:/data/monitor:ro
       - ./caches/fill_events:/data/caches/fill_events:ro
-      - ./notify/notify.json:/data/notify/notify.json
+      # 目录可写，支持面板通过原子替换保存通知配置。
+      - ./notify:/data/notify
     ports:
-      - "8765:8765"
+      # 默认只允许本机访问；远程访问需修改监听地址和允许来源。
+      - "${PB_MONITOR_BIND_IP:-127.0.0.1}:${PB_MONITOR_PORT:-8765}:8765"

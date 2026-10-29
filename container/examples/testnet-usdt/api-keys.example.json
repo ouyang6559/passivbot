@@ -1,14 +1,13 @@
 {
-    "_comment_1": "币安 Demo 模拟盘（demo.binance.com / demo.binancefuture.com）api-keys 模板：cp api-keys.example.json api-keys.json 后把中文占位替换成真实值",
-    "_comment_2": "Demo Key 在该网页的 API 管理创建（HMAC 系统生成，勾选读取+合约）",
-    "_comment_3": "顶层键名 binance_my_user_01 必须与 docker-compose.yaml 的 PB_USER 完全一致",
-    "_comment_4": "enableDemoTrading 必须为 true：Demo Key 不能调用主网现货 sapi，否则初始化报 -2008",
-    "_comment_5": "本文件是严格 JSON：双引号、无尾逗号、UTF-8 无 BOM；填入真实 Key 后勿提交 git",
+    "_comment_1": "测试环境（Demo 模拟盘）密钥模板：复制为 api-keys.json 后填写 key 和 secret；空值没有默认密钥。",
+    "_comment_2": "账户标识必须与 .env 中的 PB_USER 一致；真实密钥文件禁止提交。",
     "binance_my_user_01": {
         "exchange": "binance",
         "quote": "USDT",
-        "key": "在这里填入币安 Demo API 密钥 Key",
-        "secret": "在这里填入币安 Demo API 私钥 Secret",
-        "options": { "enableDemoTrading": true }
+        "key": "",
+        "secret": "",
+        "options": {
+            "enableDemoTrading": true
+        }
     }
 }
