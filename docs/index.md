@@ -11,6 +11,7 @@ after the latest tagged release. See [Releases and development versions](release
 Common workflows:
 
 - [Running live](live.md)
+- [Binance Demo to production (Chinese)](binance_demo_to_production_zh.md)
 - [Backtesting](backtesting.md)
 - [Optimizing](optimizing.md)
 - [Tools](tools.md)
