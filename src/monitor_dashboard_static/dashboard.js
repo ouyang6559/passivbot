@@ -1035,7 +1035,7 @@
       "brand-mark", "brand-strong", "brand-small",
       "connection-bar", "connection-relay", "connection-text", "connection-retry", "connection-update",
       "language-toggle", "language-select", "settings-origin",
-      "login-gate", "login-form", "login-username", "login-password", "login-remember", "login-error", "logout-button", "login-submit",
+      "login-gate", "login-title", "login-form", "login-username", "login-password", "login-remember", "login-error", "logout-button", "login-submit",
       "coin-search", "coin-load", "coin-copy", "coin-picker-status", "coin-picker-results", "coin-picker-selected", "coin-picker-count",
       "container-manager-status", "container-manager-message", "container-list",
       "notify-status", "notify-message", "notify-form", "notify-summary", "notify-save", "notify-test",

@@ -31,6 +31,22 @@ const htmlPath = path.join(ROOT, 'src/monitor_dashboard_static/index.html');
 const P = globalThis.PassivbotMonitor;
 assert.ok(P, 'PassivbotMonitor export missing');
 
+/* ------------------------- DOM 缓存完整性 ------------------------- */
+
+const jsSource = fs.readFileSync(jsPath, 'utf8');
+const idsStart = jsSource.indexOf('var ids = [');
+const idsEnd = jsSource.indexOf('];', idsStart);
+assert.ok(idsStart >= 0 && idsEnd > idsStart, 'cacheElements ids list not found');
+const idsBlock = jsSource.slice(idsStart, idsEnd);
+const cachedKeys = new Set(
+  [...idsBlock.matchAll(/"([^"]+)"/g)].map((m) =>
+    m[1].replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())
+  )
+);
+const elsRefs = [...jsSource.matchAll(/[^A-Za-z0-9_]els\.([A-Za-z0-9_]+)/g)].map((m) => m[1]);
+const uncached = [...new Set(elsRefs)].filter((key) => !cachedKeys.has(key));
+assert.deepEqual(uncached, [], 'els refs missing from cacheElements ids: ' + uncached.join(', '));
+
 /* ------------------------------- i18n ------------------------------- */
 
 function flatten(obj, prefix) {
@@ -64,6 +80,8 @@ assert.notEqual(P.translate('zh-CN', 'nav.dashboard'), 'nav.dashboard');
 assert.equal(P.translate('en', 'does.not.exist'), 'does.not.exist');
 assert.equal(P.translate('en', 'pnl.longProfit'), 'Long profit');
 assert.equal(P.translate('zh-CN', 'pnl.longLoss'), '多头亏损成交');
+assert.equal(P.translate('zh-CN', 'auth.title', { name: 'Passivbot Monitor' }), '登录 Passivbot Monitor');
+assert.ok(!P.translate('en', 'auth.title', { name: 'Passivbot Monitor' }).includes('{{'));
 // 这四列按净盈亏正负拆分，不得再标注为按订单类型识别的“止损减仓”。
 for (const sideKey of ['pnl.longProfit', 'pnl.longLoss', 'pnl.shortProfit', 'pnl.shortLoss']) {
   assert.ok(!P.translate('zh-CN', sideKey).includes('止损'), sideKey + ' must not claim stop-loss');
