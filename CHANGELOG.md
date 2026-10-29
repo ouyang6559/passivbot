@@ -6,6 +6,10 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Redesign the Binance USDT deployment examples as separate Demo and production kits,
+  with Chinese configuration comments, deployment-only `.env` settings and sensible defaults,
+  required private credentials, relative host binds and isolated persistent data. Keep container
+  paths fixed, share the actual fill cache with the dashboard, and allow atomic notification saves.
 - Add a ready-to-run Binance testnet (USDT) deployment kit at
   `container/examples/testnet-usdt/`: docker-compose with relative-path binds, the testnet
   endpoint rewrite, a full sanitized XMR dual-side config aligned to `binance_my_user_01`,
