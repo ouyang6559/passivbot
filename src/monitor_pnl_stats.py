@@ -124,6 +124,8 @@ def _empty_symbol_bucket(symbol: str) -> Dict[str, Any]:
         "gross": 0.0,
         "fee": 0.0,
         "net": 0.0,
+        "volume": 0.0,
+        "volume_by_quote": {},
         "trades": 0,
         "wins": 0,
         "losses": 0,
@@ -144,6 +146,8 @@ def _empty_bucket(period: str) -> Dict[str, Any]:
         "gross": 0.0,
         "fee": 0.0,
         "net": 0.0,
+        "volume": 0.0,
+        "volume_by_quote": {},
         "trades": 0,
         "wins": 0,
         "losses": 0,
@@ -158,6 +162,44 @@ def _empty_bucket(period: str) -> Dict[str, Any]:
         "short_loss": 0.0,
         "symbols": {},
     }
+
+
+def _quote_currency_from_symbol(symbol: str) -> str:
+    """Extract the quote currency from a symbol like ``BTC/USDT:USDT``."""
+    text = str(symbol or "")
+    if "/" not in text:
+        return ""
+    quote = text.split("/", 1)[1].split(":", 1)[0].strip().upper()
+    return quote
+
+
+def _quote_notional(ev: Any) -> float:
+    """Quote-denominated fill notional: ``abs(qty * price * c_mult)``.
+
+    ``qty`` is a signed contract quantity, so the absolute product keeps volume
+    additive and positive. ``c_mult`` converts contracts to base-asset units and
+    matches the fill-events notional fallback; invalid or non-finite inputs
+    contribute zero.
+    """
+    try:
+        qty = float(getattr(ev, "qty", 0.0) or 0.0)
+        price = float(getattr(ev, "price", 0.0) or 0.0)
+        c_mult = float(getattr(ev, "c_mult", 1.0) or 1.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if c_mult <= 0.0:
+        return 0.0
+    volume = abs(qty * price * c_mult)
+    return volume if math.isfinite(volume) else 0.0
+
+
+def _accumulate_quote_volume(
+    bucket: Dict[str, Any], *, quote: str, volume: float
+) -> None:
+    if not quote or not volume:
+        return
+    by_quote = bucket.setdefault("volume_by_quote", {})
+    by_quote[quote] = float(by_quote.get(quote, 0.0) + volume)
 
 
 def _accumulate_side_split(
@@ -182,6 +224,8 @@ def _accumulate_symbol(
     gross: float,
     fee: float,
     net: float,
+    volume: float,
+    quote: str,
     side: str,
     position_side: str,
 ) -> None:
@@ -189,6 +233,8 @@ def _accumulate_symbol(
     sb["gross"] = float(sb["gross"] + gross)
     sb["fee"] = float(sb["fee"] + fee)
     sb["net"] = float(sb["net"] + net)
+    sb["volume"] = float(sb["volume"] + volume)
+    _accumulate_quote_volume(sb, quote=quote, volume=volume)
     sb["trades"] += 1
     if net > 0.0:
         sb["wins"] += 1
@@ -306,6 +352,8 @@ def aggregate_events(
     gross_total = 0.0
     fee_total = 0.0
     net_total = 0.0
+    volume_total = 0.0
+    volume_by_quote_total: Dict[str, float] = {}
     trades = 0
     buys = 0
     sells = 0
@@ -362,13 +410,20 @@ def aggregate_events(
 
         gross = float(getattr(ev, "pnl", 0.0) or 0.0)
         fee = float(getattr(ev, "fee_paid", 0.0) or 0.0)
+        volume = _quote_notional(ev)
         symbol = str(getattr(ev, "symbol", "") or "")
+        quote = _quote_currency_from_symbol(symbol)
         side = str(getattr(ev, "side", "") or "").lower()
         position_side = str(getattr(ev, "position_side", "") or "").lower()
 
         gross_total = float(gross_total + gross)
         fee_total = float(fee_total + fee)
         net_total = float(net_total + net)
+        volume_total = float(volume_total + volume)
+        if quote and volume:
+            volume_by_quote_total[quote] = float(
+                volume_by_quote_total.get(quote, 0.0) + volume
+            )
         trades += 1
         if side == "buy":
             buys += 1
@@ -388,6 +443,8 @@ def aggregate_events(
             bucket["gross"] = float(bucket["gross"] + gross)
             bucket["fee"] = float(bucket["fee"] + fee)
             bucket["net"] = float(bucket["net"] + net)
+            bucket["volume"] = float(bucket["volume"] + volume)
+            _accumulate_quote_volume(bucket, quote=quote, volume=volume)
             bucket["trades"] += 1
             if net > 0.0:
                 bucket["wins"] += 1
@@ -397,7 +454,8 @@ def aggregate_events(
                 bucket, net=net, position_side=position_side
             )
             _accumulate_symbol(
-                bucket, symbol=symbol, gross=gross, fee=fee, net=net, side=side,
+                bucket, symbol=symbol, gross=gross, fee=fee, net=net,
+                volume=volume, quote=quote, side=side,
                 position_side=position_side,
             )
 
@@ -407,6 +465,8 @@ def aggregate_events(
                 tb["gross"] = float(tb["gross"] + gross)
                 tb["fee"] = float(tb["fee"] + fee)
                 tb["net"] = float(tb["net"] + net)
+                tb["volume"] = float(tb["volume"] + volume)
+                _accumulate_quote_volume(tb, quote=quote, volume=volume)
                 tb["trades"] += 1
                 if net > 0.0:
                     tb["wins"] += 1
@@ -416,7 +476,8 @@ def aggregate_events(
                     tb, net=net, position_side=position_side
                 )
                 _accumulate_symbol(
-                    tb, symbol=symbol, gross=gross, fee=fee, net=net, side=side,
+                    tb, symbol=symbol, gross=gross, fee=fee, net=net,
+                    volume=volume, quote=quote, side=side,
                     position_side=position_side,
                 )
 
@@ -427,6 +488,8 @@ def aggregate_events(
                 "gross": 0.0,
                 "fee": 0.0,
                 "net": 0.0,
+                "volume": 0.0,
+                "volume_by_quote": {},
                 "trades": 0,
                 "buys": 0,
                 "sells": 0,
@@ -437,6 +500,8 @@ def aggregate_events(
         symbol_bucket["gross"] = float(symbol_bucket["gross"] + gross)
         symbol_bucket["fee"] = float(symbol_bucket["fee"] + fee)
         symbol_bucket["net"] = float(symbol_bucket["net"] + net)
+        symbol_bucket["volume"] = float(symbol_bucket["volume"] + volume)
+        _accumulate_quote_volume(symbol_bucket, quote=quote, volume=volume)
         symbol_bucket["trades"] += 1
         if side == "buy":
             symbol_bucket["buys"] += 1
@@ -471,6 +536,8 @@ def aggregate_events(
             "gross_pnl": gross_total,
             "fee_paid": fee_total,
             "net_pnl": net_total,
+            "volume": volume_total,
+            "volume_by_quote": volume_by_quote_total,
             "trades": trades,
             "buys": buys,
             "sells": sells,

@@ -148,12 +148,17 @@ const periodAccount = {
   weekly: [{ period: '2026-W07', net: 18, cum_net: 18 }],
   monthly: [{ period: '2026-02', net: 18, cum_net: 18 }],
   trailing_60d: {
-    gross: 13, fee: -1, net: 12, trades: 2, wins: 1, losses: 1,
+    gross: 13, fee: -1, net: 12, volume: 500, trades: 2, wins: 1, losses: 1,
+    volume_by_quote: { USDT: 400, USDC: 100 },
     pending_pnl_count: 1, synthetic_pnl_count: 0, unrecognized_pnl_count: 0,
   },
 };
 assert.equal(P.pnlSummaryForPeriod(periodAccount, 'daily').net_pnl, 3);
 assert.equal(P.pnlSummaryForPeriod(periodAccount, 'trailing_60d').net_pnl, 12);
+assert.equal(P.pnlSummaryForPeriod(periodAccount, 'trailing_60d').volume, 500);
+assert.deepEqual(P.pnlSummaryForPeriod(periodAccount, 'trailing_60d').volume_by_quote, { USDT: 400, USDC: 100 });
+assert.equal(P.formatVolumeBreakdown(500, { USDT: 400, USDC: 100 }), '500.00 (USDC 100.00 · USDT 400.00)');
+assert.equal(P.formatVolumeBreakdown(500, {}), '500.00');
 assert.equal(P.pnlSummaryForPeriod(periodAccount, 'trailing_60d').win_rate, 0.5);
 assert.deepEqual(P.pnlCurvePointsForPeriod(periodAccount, 'weekly'), [
   { label: '2026-W07', value: 18 },

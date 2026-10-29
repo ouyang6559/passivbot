@@ -63,6 +63,9 @@ class _FakeEvent:
         self.position_side = payload.get("position_side", "")
         self.pnl = payload["pnl"]
         self.fee_paid = payload["fee_paid"]
+        self.qty = payload.get("qty", 0.0)
+        self.price = payload.get("price", 0.0)
+        self.c_mult = payload.get("c_mult", 1.0)
         self.pnl_status = payload.get("pnl_status", "complete")
         self.pnl_source = payload.get("pnl_source", "authoritative")
 
@@ -135,6 +138,8 @@ def test_aggregate_daily_weekly_monthly_and_fee_split():
     assert summary["gross_pnl"] == pytest.approx(80.0)
     assert summary["fee_paid"] == pytest.approx(-1.5)
     assert summary["net_pnl"] == pytest.approx(78.5)
+    assert summary["volume"] == pytest.approx(300.0)
+    assert summary["volume_by_quote"] == {"USDT": 300.0}
     assert summary["trades"] == 3
     assert summary["buys"] == 2
     assert summary["sells"] == 1
@@ -153,6 +158,8 @@ def test_aggregate_daily_weekly_monthly_and_fee_split():
     assert daily[0]["net"] == pytest.approx(99.5)
     assert daily[1]["net"] == pytest.approx(-50.4)
     assert daily[2]["net"] == pytest.approx(29.4)
+    assert [row["volume"] for row in daily] == pytest.approx([100.0, 100.0, 100.0])
+    assert daily[0]["volume_by_quote"] == {"USDT": 100.0}
     assert [row["cum_net"] for row in daily] == pytest.approx(
         [99.5, 49.1, 78.5]
     )
@@ -163,6 +170,8 @@ def test_aggregate_daily_weekly_monthly_and_fee_split():
     assert [row["period"] for row in weekly] == ["2026-W14", "2026-W15"]
     assert weekly[0]["trades"] == 2
     assert weekly[0]["net"] == pytest.approx(49.1)
+    assert weekly[0]["volume"] == pytest.approx(200.0)
+    assert weekly[0]["volume_by_quote"] == {"USDT": 200.0}
     assert weekly[1]["cum_net"] == pytest.approx(78.5)
 
     monthly = stats["monthly"]
@@ -183,12 +192,16 @@ def test_symbol_ranking_and_win_rate():
     ]
     btc = symbols[0]
     assert btc["net"] == pytest.approx(49.1)
+    assert btc["volume"] == pytest.approx(200.0)
+    assert btc["volume_by_quote"] == {"USDT": 200.0}
     assert btc["trades"] == 2
     assert btc["wins"] == 1
     assert btc["losses"] == 1
     assert btc["win_rate"] == pytest.approx(0.5)
     eth = symbols[1]
     assert eth["net"] == pytest.approx(29.4)
+    assert eth["volume"] == pytest.approx(100.0)
+    assert eth["volume_by_quote"] == {"USDT": 100.0}
     assert eth["win_rate"] == pytest.approx(1.0)
 
 
@@ -313,6 +326,63 @@ def test_pending_and_synthetic_rows_are_visible_but_excluded_from_totals(monkeyp
     assert stats["trailing_60d"]["unrecognized_pnl_count"] == 1
 
 
+def test_volume_sums_absolute_quote_notional_for_authoritative_rows_only():
+    buy = _event(TS_DAY3, event_id="buy", pnl=0.0, fee_paid=0.0)
+    buy["qty"] = -2.0
+    buy["price"] = 50.0
+    pending = _event(
+        TS_DAY3,
+        event_id="pending",
+        pnl=0.0,
+        fee_paid=0.0,
+        pnl_status="pending",
+        pnl_source="pending",
+    )
+    pending["qty"] = 1000.0
+    pending["price"] = 10.0
+
+    stats = aggregate_events(_events([buy, pending]), baseline_equity=1000.0)
+
+    assert stats["summary"]["volume"] == pytest.approx(100.0)
+    assert stats["daily"][-1]["volume"] == pytest.approx(100.0)
+    assert stats["trailing_60d"]["volume"] == pytest.approx(100.0)
+    assert stats["symbols"][0]["volume"] == pytest.approx(100.0)
+
+
+def test_volume_breakdown_by_quote_currency():
+    usdt = _event(TS_DAY3, event_id="usdt", symbol="BTC/USDT:USDT", pnl=1.0, fee_paid=0.0)
+    usdt["qty"] = 2.0
+    usdt["price"] = 100.0
+    usdc = _event(TS_DAY3, event_id="usdc", symbol="ETH/USDC:USDC", pnl=1.0, fee_paid=0.0)
+    usdc["qty"] = 3.0
+    usdc["price"] = 10.0
+
+    stats = aggregate_events(_events([usdt, usdc]), baseline_equity=1000.0)
+
+    assert stats["summary"]["volume"] == pytest.approx(230.0)
+    assert stats["summary"]["volume_by_quote"] == {"USDT": 200.0, "USDC": 30.0}
+    assert stats["daily"][-1]["volume_by_quote"] == {"USDT": 200.0, "USDC": 30.0}
+    assert stats["trailing_60d"]["volume_by_quote"] == {"USDT": 200.0, "USDC": 30.0}
+    breakdown = {row["symbol"]: row["volume_by_quote"] for row in stats["symbols"]}
+    assert breakdown == {
+        "BTC/USDT:USDT": {"USDT": 200.0},
+        "ETH/USDC:USDC": {"USDC": 30.0},
+    }
+
+
+def test_volume_scales_with_contract_multiplier():
+    event = _event(TS_DAY3, symbol="1000PEPE/USDT:USDT", pnl=1.0, fee_paid=0.0)
+    event["qty"] = 100.0
+    event["price"] = 0.001
+    event["c_mult"] = 1000.0
+
+    stats = aggregate_events(_events([event]), baseline_equity=1000.0)
+
+    assert stats["summary"]["volume"] == pytest.approx(100.0)
+    assert stats["daily"][-1]["volume"] == pytest.approx(100.0)
+    assert stats["trailing_60d"]["volume"] == pytest.approx(100.0)
+
+
 def test_return_rate_unavailable_without_baseline():
     stats = aggregate_events(_events(_base_events()), baseline_equity=None)
     assert stats["daily"]
@@ -405,6 +475,8 @@ def test_trailing_windows_and_period_net_ratio():
     for key in ("trailing_60d", "trailing_90d", "trailing_180d", "trailing_365d"):
         bucket = stats[key]
         assert bucket["net"] == pytest.approx(total_net)
+        assert bucket["volume"] == pytest.approx(300.0)
+        assert bucket["volume_by_quote"] == {"USDT": 300.0}
         assert bucket["trades"] == 3
         assert bucket["return_rate"] == pytest.approx(total_net / 1000.0)
         assert bucket["net_ratio"] == pytest.approx(1.0)

@@ -175,7 +175,11 @@ The dashboard includes a `PnL Statistics` panel backed by the relay's read-only
    (`pnl + fee_paid`) count authoritative rows only. Pending/synthetic/unrecognized rows are
    surfaced as separate counts and never enter totals.
 3. The panel shows summary cards, daily/weekly/monthly period tables with cumulative net PnL,
-   a cumulative return curve, and per-symbol rankings (net, gross, fees, trades, win/loss).
+   a cumulative return curve, and per-symbol rankings (net, gross, fees, trades, quote volume,
+   win/loss). Traded volume is the sum of `abs(qty * price * c_mult)` over authoritative
+   fills for the selected period; pending/synthetic rows never contribute. Each bucket also
+   exposes `volume_by_quote` (for example `{"USDT": 1010.0}`), and the dashboard renders the total with
+   the USDT/USDC breakdown inline.
 4. Return rate divides cumulative net PnL by the latest monitor equity. The starting
    balance is not reconstructed, so this is not a return on initial capital; deposits or
    withdrawals inside the cache coverage window also distort it. When the snapshot equity

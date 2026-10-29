@@ -10,6 +10,12 @@ since the latest release tag; these features may already be available when insta
   with Chinese configuration comments, deployment-only `.env` settings and sensible defaults,
   required private credentials, relative host binds and isolated persistent data. Keep container
   paths fixed, share the actual fill cache with the dashboard, and allow atomic notification saves.
+
+- Add per-period traded volume (quote notional) to the dashboard PnL Statistics panel:
+  summary cards, daily/weekly/monthly/trailing period tables and per-symbol rows show the sum
+  of `abs(qty * price * c_mult)` over authoritative fills for the selected period, split by
+  quote currency (`volume_by_quote`, rendering USDT/USDC breakdowns inline). Pending, synthetic
+  and unrecognized rows never contribute, matching the existing PnL totals contract.
 - Add a ready-to-run Binance testnet (USDT) deployment kit at
   `container/examples/testnet-usdt/`: docker-compose with relative-path binds, the testnet
   endpoint rewrite, a full sanitized XMR dual-side config aligned to `binance_my_user_01`,

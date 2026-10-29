@@ -160,6 +160,7 @@
         grossPnl: "Gross PnL",
         fees: "Fees",
         trades: "Fills",
+        volume: "Volume (quote)",
         winRate: "Profitable fills",
         period: "Period",
         netShare: "Net %",
@@ -345,6 +346,7 @@
         grossPnl: "毛盈亏",
         fees: "手续费",
         trades: "成交笔数",
+        volume: "交易量（计价币）",
         winRate: "盈利成交占比",
         period: "周期",
         netShare: "净占比",
@@ -462,6 +464,17 @@
   function formatNumber(value, digits) {
     if (isMissing(value)) return PLACEHOLDER;
     return Number(value).toFixed(digits === undefined ? 2 : digits);
+  }
+
+  function formatVolumeBreakdown(total, byQuote) {
+    var parts = [];
+    Object.keys(byQuote || {}).sort().forEach(function (quote) {
+      var value = Number(byQuote[quote]);
+      if (!isFinite(value) || value === 0) return;
+      parts.push(quote + " " + formatNumber(value, 2));
+    });
+    var totalText = formatNumber(total, 2);
+    return parts.length ? totalText + " (" + parts.join(" · ") + ")" : totalText;
   }
 
   function formatRatioPercent(value, digits) {
@@ -592,6 +605,8 @@
       gross_pnl: bucket.gross,
       fee_paid: bucket.fee,
       net_pnl: bucket.net,
+      volume: bucket.volume,
+      volume_by_quote: bucket.volume_by_quote || {},
       trades: bucket.trades,
       wins: wins,
       losses: losses,
@@ -927,6 +942,7 @@
     formatUptime: formatUptime,
     formatRelativeTime: formatRelativeTime,
     formatSigned: formatSigned,
+    formatVolumeBreakdown: formatVolumeBreakdown,
     signedToneClass: signedToneClass,
     shortSymbol: shortSymbol,
     fmtCompact: fmtCompact,
@@ -1821,8 +1837,8 @@
     els.pnlSummaryCards.appendChild(emptyNode(message));
     els.pnlCurve.innerHTML = "";
     els.pnlCurve.appendChild(emptyNode(message));
-    els.pnlPeriodBody.innerHTML = rowEmpty(8, message);
-    els.pnlSymbolsBody.innerHTML = rowEmpty(17, message);
+    els.pnlPeriodBody.innerHTML = rowEmpty(13, message);
+    els.pnlSymbolsBody.innerHTML = rowEmpty(18, message);
   }
 
   function renderPnlMeta(account) {
@@ -1863,6 +1879,7 @@
       [t("pnl.grossPnl"), formatSigned(summary.gross_pnl, 2), signedToneClass(summary.gross_pnl)],
       [t("pnl.fees"), formatSigned(summary.fee_paid, 2), ""],
       [t("pnl.trades"), formatNumber(summary.trades, 0), ""],
+      [t("pnl.volume"), formatVolumeBreakdown(summary.volume, summary.volume_by_quote), ""],
       [t("pnl.winRate"), isMissing(summary.win_rate) ? PLACEHOLDER : formatRatioPercent(summary.win_rate, 1), ""],
       [t("pnl.winLoss"), formatNumber(summary.wins, 0) + " / " + formatNumber(summary.losses, 0), ""]
     ];
@@ -1884,7 +1901,7 @@
     var limit = PNL_ROW_LIMITS[period] || 60;
     var visible = rows.slice(-limit).reverse();
     if (!visible.length) {
-      els.pnlPeriodBody.innerHTML = rowEmpty(12, t("pnl.emptyPeriods"));
+      els.pnlPeriodBody.innerHTML = rowEmpty(13, t("pnl.emptyPeriods"));
       return;
     }
     els.pnlPeriodBody.innerHTML = visible.map(function (row) {
@@ -1901,6 +1918,7 @@
         + cellHtml(t("pnl.cumulative"), formatSigned(row.cum_net, 2), "num " + signedToneClass(row.cum_net))
         + cellHtml(t("pnl.returnRate"), isMissing(row.return_rate) ? PLACEHOLDER : formatRatioPercent(row.return_rate, 2), "num " + signedToneClass(row.return_rate))
         + cellHtml(t("pnl.trades"), formatNumber(row.trades, 0), "num")
+        + cellHtml(t("pnl.volume"), formatVolumeBreakdown(row.volume, row.volume_by_quote), "num")
         + "</tr>";
     }).join("");
   }
@@ -1908,7 +1926,7 @@
   function renderPnlSymbols(account) {
     var rows = pnlPeriodSymbolRows(account, store.pnl.period).slice(0, PNL_SYMBOL_LIMIT);
     if (!rows.length) {
-      els.pnlSymbolsBody.innerHTML = rowEmpty(17, t("pnl.emptySymbols"));
+      els.pnlSymbolsBody.innerHTML = rowEmpty(18, t("pnl.emptySymbols"));
       return;
     }
     els.pnlSymbolsBody.innerHTML = rows.map(function (row) {
@@ -1928,6 +1946,7 @@
         + cellHtml(t("pnl.fees"), formatSigned(row.fee, 2), "num")
         + cellHtml(t("pnl.feeShare"), isMissing(row.fee_ratio) ? PLACEHOLDER : formatRatioPercent(row.fee_ratio, 2), "num")
         + cellHtml(t("pnl.trades"), formatNumber(row.trades, 0), "num")
+        + cellHtml(t("pnl.volume"), formatVolumeBreakdown(row.volume, row.volume_by_quote), "num")
         + cellHtml(t("pnl.winLoss"), formatNumber(row.wins, 0) + " / " + formatNumber(row.losses, 0), "num")
         + cellHtml(t("pnl.winRate"), isMissing(row.win_rate) ? PLACEHOLDER : formatRatioPercent(row.win_rate, 1), "num")
         + "</tr>";

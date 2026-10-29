@@ -57,6 +57,14 @@
     endpoint: bounded env-sourced name/mark plus a scheme-restricted logo URL (`http(s)` or
     `data:image/` only, others ignored). The dashboard treats it as inert display data applied
     pre-authentication; it never widens relay authority.
+16. Period, trailing and symbol buckets expose `volume` and `volume_by_quote`: the total and the
+    per-quote breakdown of absolute quote notional (`abs(qty * price * c_mult)`, where `c_mult`
+    is the fill's contract multiplier) over authoritative fills only. The quote currency is
+    derived from the symbol (`BASE/QUOTE:SETTLE`), so USDT and USDC
+    fills are kept separate and never summed into a single unitless number. Volume is
+    quote-denominated turnover, not base-asset quantity; pending/synthetic/unrecognized rows never
+    contribute, and unparseable or non-finite `qty`/`price` contribute zero. The dashboard renders
+    the total with the quote breakdown inline.
 
 ## Validation
 
@@ -67,7 +75,7 @@
 5. Dashboard routes should serve expected static assets without binding sockets.
 6. Browser dashboard should remain multi-bot first-class even when query params are used for initial focus.
 7. `/pnl_stats` should work without binding sockets: filtered and unfiltered bundles, both-filters-required errors, unknown-root 404, missing-cache unavailability without directory creation, and baseline equity from the persisted snapshot.
-8. PnL aggregation tests should cover period buckets, symbol ranking, fee/net splits, pending/synthetic exclusion, null-baseline return rates, and legacy-contract cache rejection. Fills tests should cover newest-first ordering, limit capping, the symbol filter, pending-row flagging, unavailable caches without directory creation, and endpoint account-selection errors.
+8. PnL aggregation tests should cover period buckets, symbol ranking, fee/net splits, pending/synthetic exclusion, null-baseline return rates, quote-volume sums, and legacy-contract cache rejection. Fills tests should cover newest-first ordering, limit capping, the symbol filter, pending-row flagging, unavailable caches without directory creation, and endpoint account-selection errors.
 9. The dashboard PnL curve helper should stay a self-contained function exercisable by the node slice smoke.
 10. Period symbol rows should reconcile long/short gross PnL and fees to explicit position-side
     fills, and their displayed shares should use the selected period totals.
