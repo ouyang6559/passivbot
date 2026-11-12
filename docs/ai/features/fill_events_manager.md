@@ -69,6 +69,21 @@ strategy inputs; HSL still uses the Rust best-effort reconciler independently.
    evidence. Acceptance outside that comparison but within one full tick emits one
    warning and `fill.position_price_tolerance_used` with bounded numeric discrepancy
    context after confirmation clears; larger discrepancies remain pending.
+   When the pending confirmation retains the previously observed authoritative
+   position snapshot, a singleton anchor fill that replays onto that previous
+   state and reproduces the current authoritative position proves the
+   transition for reductions and re-entries of an already-open position (match
+   kind `fill_bridge_previous_state`). The previous state comes from the
+   positions snapshot that opened the confirmation, never from the fill cache,
+   so polluted cached residue cannot satisfy it; multi-fill cohorts remain
+   fail-closed. A confirmation that still cannot converge after
+   `TRAILING_FILL_CONFIRMATION_TIMEOUT_MS` (30 seconds) AND at least one fair
+   post-snapshot fill refresh resumes trailing from the authoritative position
+   snapshot: the snapshot fill epoch becomes `position:<update_ts>`, the
+   extrema window restarts at that boundary, and the fallback emits the
+   `resume_with_position_anchored_boundary` warning plus a
+   `trailing.fill_confirmation_timeout` diagnostic. Without the fair refresh,
+   confirmation stays pending; no fill data is fabricated.
 10. A degraded synthetic PnL row inside the configured live risk lookback is not
     authoritative merely because cache metadata proves time coverage. Refetch bounded
     windows around each such row, preserving the pre-repair incremental checkpoint and

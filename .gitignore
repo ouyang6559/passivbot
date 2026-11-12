@@ -393,5 +393,9 @@ pareto_plots/
 # Git worktrees
 .worktrees/
 
+# Local AI assistant artifacts
+.trae/
+.zcode/
+
 # Fake-live/monitor test artifacts
 /monitor/

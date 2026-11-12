@@ -93,6 +93,7 @@ The code-owned registries live in `src/live/event_bus.py`. Payload and emission 
 - `snapshot.built`
 - `state.refresh_progress`
 - `state.refresh_timing`
+- `trailing.fill_confirmation_timeout`
 - `trailing.status`
 - `unstuck.selection`
 - `unstuck.status`

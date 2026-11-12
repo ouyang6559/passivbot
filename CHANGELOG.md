@@ -6,6 +6,20 @@ since the latest release tag; these features may already be available when insta
 
 ## Unreleased
 
+- Fix trailing closes being deferred indefinitely when both long and short are enabled on
+  the same symbol. Every position change arms a fail-closed fill confirmation, and the
+  reduction fill of a trailing close itself (or a coalesced fill cohort) could never
+  satisfy it, so both sides repeatedly re-armed the gate and
+  `position_fill_confirmation_pending` blocked real-time closes. Two bounded additions:
+  a singleton anchor fill that replays onto the previously observed authoritative
+  position snapshot and reproduces the current position is now accepted as confirmation
+  evidence (`fill_bridge_previous_state`), and a confirmation that still cannot converge
+  after 30 seconds with at least one fair post-snapshot fill refresh resumes trailing
+  from the authoritative position snapshot with the
+  `resume_with_position_anchored_boundary` warning and a
+  `trailing.fill_confirmation_timeout` diagnostic. No fill data is fabricated;
+  multi-fill cohorts without the bridge evidence remain fail-closed until the timeout.
+
 - Restore trailing confirmation on exchanges that report a position update timestamp
   without a position open time (for example Binance USDT-M). When a cached fill chain
   keeps a stale residue the exchange no longer reports, a single additive anchor fill

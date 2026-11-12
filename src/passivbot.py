@@ -456,6 +456,12 @@ from pure_funcs import (
 )
 
 ONE_MIN_MS = 60_000
+# Bounded wait for a trailing fill confirmation to converge after a position
+# change. The confirmation is fail-closed by design; this timeout only releases
+# it to the documented position-anchored fallback after the fill cache has had
+# at least one fair refresh, so a reduction fill or coalesced cohort that can
+# never satisfy the predicate cannot defer trailing closes indefinitely.
+TRAILING_FILL_CONFIRMATION_TIMEOUT_MS = 30_000
 _FORAGER_TERMINAL_EMPTY_RETRY_MS = 15 * ONE_MIN_MS
 _FORAGER_TRANSIENT_FAILURE_RETRY_MS = ONE_MIN_MS
 _COMPLETED_CANDLE_SYMBOL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:/._-]{0,159}")
@@ -1439,6 +1445,8 @@ class Passivbot:
         self._trailing_fill_refresh_started_generation = 0
         self._trailing_fill_fetch_generation = 0
         self._trailing_fill_refresh_generation = 0
+        self._trailing_pending_fill_confirmation_started_ms = {}
+        self._trailing_pending_previous_position_states = {}
         self._authoritative_barrier_last_log_key = None
         self._authoritative_barrier_last_log_ms = 0
         self.freshness_ledger = FreshnessLedger(now_ms=utc_ms())
@@ -8488,6 +8496,14 @@ class Passivbot:
             qty_tolerance=qty_tolerance,
         ):
             return "position_update_boundary"
+        if self._fill_bridge_previous_state_matches_state(
+            symbol,
+            pside,
+            state,
+            anchor,
+            qty_tolerance=qty_tolerance,
+        ):
+            return "fill_bridge_previous_state"
         return None
 
     def _position_open_fill_replay_matches_state(
@@ -8728,6 +8744,120 @@ class Passivbot:
             price, position_price, strict_price_tolerance
         )
 
+    def _fill_bridge_previous_state_matches_state(
+        self,
+        symbol: str,
+        pside: str,
+        state: tuple[float, float],
+        anchor: dict,
+        *,
+        qty_tolerance: float,
+    ) -> bool:
+        """Replay the anchor fill onto the previously observed position state.
+
+        The boundary recoveries above only prove positions observed from zero.
+        A trailing close's own reduction fill, or a re-entry that grows an
+        already-open position, mutates a non-zero position; replaying that
+        singleton fill onto the last committed authoritative position snapshot
+        must reproduce the current exchange state. The previous state comes
+        from the positions snapshot that opened this confirmation, never from
+        the fill cache, so a polluted cached residue cannot satisfy this
+        predicate. A multi-fill cohort remains fail-closed: replaying more
+        than one cached fill can reconcile to the same final state despite an
+        omitted reduction/re-entry pair.
+        """
+        previous_state = (
+            getattr(self, "_trailing_pending_previous_position_states", {}) or {}
+        ).get((symbol, pside))
+        if previous_state is None:
+            return False
+        manager = getattr(self, "_pnls_manager", None)
+        if manager is None:
+            return False
+        anchor_ts = int(anchor.get("timestamp") or 0)
+        if anchor_ts <= 0:
+            return False
+        try:
+            events = [
+                event
+                for event in manager.get_events()
+                if str(getattr(event, "symbol", "")) == symbol
+                and str(getattr(event, "position_side", "")).lower() == pside
+                and 0 < int(getattr(event, "timestamp", 0) or 0) <= anchor_ts
+            ]
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return False
+        if not events:
+            return False
+        events.sort(key=lambda event: int(event.timestamp))
+        latest_event = events[-1]
+        if self._fill_position_change_epoch(latest_event) != str(
+            anchor.get("epoch") or ""
+        ):
+            return False
+        source_ids = [
+            str(source_id)
+            for source_id in (getattr(latest_event, "source_ids", None) or [])
+            if source_id
+        ]
+        if len(source_ids) != 1:
+            return False
+        try:
+            qty = float(latest_event.qty)
+            price = float(latest_event.price)
+            event_c_mult = float(getattr(latest_event, "c_mult", 1.0) or 1.0)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return False
+        if (
+            not all(math.isfinite(value) for value in (qty, price, event_c_mult))
+            or price <= 0.0
+            or event_c_mult <= 0.0
+        ):
+            return False
+        position_size, position_price = state
+        previous_size, previous_price = float(previous_state[0]), float(
+            previous_state[1]
+        )
+        position_c_mult = abs(
+            float(getattr(self, "c_mults", {}).get(symbol, 1.0) or 1.0)
+        )
+        effective_qty = qty * event_c_mult
+        if pside == "short":
+            add_amount = max(-effective_qty, 0.0)
+            reduce_amount = max(effective_qty, 0.0)
+        else:
+            add_amount = max(effective_qty, 0.0)
+            reduce_amount = max(-effective_qty, 0.0)
+        replay_size = abs(previous_size) * position_c_mult
+        replay_price = previous_price
+        if add_amount > 0.0:
+            replay_price = (
+                price
+                if replay_size <= 0.0
+                else (replay_size * replay_price + add_amount * price)
+                / (replay_size + add_amount)
+            )
+            replay_size += add_amount
+        if reduce_amount > 0.0:
+            replay_size = max(0.0, replay_size - reduce_amount)
+            if replay_size <= 1e-12:
+                replay_size = 0.0
+                replay_price = 0.0
+        expected_size = abs(position_size) * position_c_mult
+        effective_price_tick = self._effective_position_price_tick(
+            symbol, position_price, replay_price
+        )
+        strict_price_tolerance = max(
+            effective_price_tick * 0.5,
+            abs(position_price) * 1e-9,
+            1e-12,
+        )
+        return abs(replay_size - expected_size) <= qty_tolerance and (
+            self._within_absolute_tolerance(
+                replay_price, position_price, strict_price_tolerance
+            )
+        )
+
     def _emit_position_open_fill_recovery_used(
         self, symbol: str, pside: str, anchor: dict
     ) -> None:
@@ -8785,6 +8915,70 @@ class Passivbot:
                     "position_update_timestamp": int(update_ts),
                     "fill_timestamp": int(anchor_ts),
                     "cohort_fill_count": 1,
+                },
+                ts_ms=utc_ms(),
+                symbol=symbol,
+                pside=pside,
+            ),
+        )
+
+    def _emit_fill_bridge_recovery_used(
+        self, symbol: str, pside: str, anchor: dict
+    ) -> None:
+        """Report previous-state bridge recovery only after confirmation clears."""
+        anchor_ts = int(anchor.get("timestamp") or 0)
+        logging.warning(
+            "[fills] confirmed position change from previous-state fill bridge | "
+            "symbol=%s pside=%s fill_ts=%s",
+            self._log_symbol(symbol),
+            pside,
+            anchor_ts,
+        )
+        emit_diagnostic_event(
+            self,
+            DiagnosticEvent.build(
+                EventTypes.FILL_POSITION_OPEN_BOUNDARY_RECOVERY_USED,
+                ("diagnostic", "fills", "recovery", "fallback"),
+                {
+                    "recovery": "fill_bridge_previous_state",
+                    "fill_timestamp": int(anchor_ts),
+                    "cohort_fill_count": 1,
+                },
+                ts_ms=utc_ms(),
+                symbol=symbol,
+                pside=pside,
+            ),
+        )
+
+    def _emit_trailing_confirmation_timeout(
+        self,
+        symbol: str,
+        pside: str,
+        failed_predicates: list[str],
+        boundary_epoch: str,
+        waited_ms: int,
+    ) -> None:
+        """Report the documented bounded fallback for a stuck fill confirmation."""
+        logging.warning(
+            "[trailing] fill confirmation timeout | symbol=%s pside=%s "
+            "action=resume_with_position_anchored_boundary waited_ms=%d "
+            "failed_predicates=%s boundary_epoch=%s",
+            self._log_symbol(symbol),
+            pside,
+            waited_ms,
+            failed_predicates,
+            boundary_epoch,
+        )
+        emit_diagnostic_event(
+            self,
+            DiagnosticEvent.build(
+                EventTypes.TRAILING_FILL_CONFIRMATION_TIMEOUT,
+                ("diagnostic", "trailing", "recovery", "fallback"),
+                {
+                    "action": "resume_with_position_anchored_boundary",
+                    "waited_ms": int(waited_ms),
+                    "failed_predicates": list(failed_predicates),
+                    "boundary_epoch": boundary_epoch,
                 },
                 ts_ms=utc_ms(),
                 symbol=symbol,
@@ -9040,6 +9234,12 @@ class Passivbot:
         pending_position_states = dict(
             getattr(self, "_trailing_pending_position_states", {}) or {}
         )
+        pending_started_ms = dict(
+            getattr(self, "_trailing_pending_fill_confirmation_started_ms", {}) or {}
+        )
+        pending_previous_states = dict(
+            getattr(self, "_trailing_pending_previous_position_states", {}) or {}
+        )
         associated_fill_epochs = dict(
             getattr(self, "_trailing_position_snapshot_fill_epochs", {}) or {}
         )
@@ -9089,6 +9289,47 @@ class Passivbot:
                         if position_match_kind is None:
                             failed_predicates.append("fill_after_state_mismatch")
                     if failed_predicates:
+                        started_ms = pending_started_ms.get(epoch_key)
+                        waited_ms = (
+                            None
+                            if started_ms is None
+                            else int(utc_ms()) - int(started_ms)
+                        )
+                        fair_refresh_done = (
+                            minimum_fill_generation is None
+                            or fill_fetch_generation >= int(minimum_fill_generation)
+                        )
+                        if (
+                            waited_ms is not None
+                            and waited_ms > TRAILING_FILL_CONFIRMATION_TIMEOUT_MS
+                            and fair_refresh_done
+                        ):
+                            # Documented bounded fallback (docs/ai/features/
+                            # trailing_diagnostics.md): the fill cache had at
+                            # least one fair refresh yet the predicate still
+                            # cannot converge. Resume trailing from the
+                            # authoritative position snapshot instead of
+                            # deferring trailing closes indefinitely. The
+                            # extrema window restarts at the position update
+                            # boundary; no fill data is fabricated.
+                            boundary_epoch = "position:{}".format(
+                                self._position_update_timestamp_ms(symbol, pside)
+                                or utc_ms()
+                            )
+                            self._emit_trailing_confirmation_timeout(
+                                symbol,
+                                pside,
+                                failed_predicates,
+                                boundary_epoch,
+                                waited_ms,
+                            )
+                            pending_fill_confirmations.pop(epoch_key, None)
+                            pending_fill_min_generations.pop(epoch_key, None)
+                            pending_position_states.pop(epoch_key, None)
+                            pending_started_ms.pop(epoch_key, None)
+                            pending_previous_states.pop(epoch_key, None)
+                            associated_fill_epochs[epoch_key] = boundary_epoch
+                            continue
                         position_update_timestamp = self._position_update_timestamp_ms(
                             symbol, pside
                         )
@@ -9100,6 +9341,7 @@ class Passivbot:
                             "position_update_timestamp_ms": position_update_timestamp,
                             "fill_refresh_generation": fill_fetch_generation,
                             "minimum_fill_refresh_generation": minimum_fill_generation,
+                            "confirmation_started_ms": started_ms,
                             "fill_precedes_position_update": bool(
                                 current_timestamp is not None
                                 and position_update_timestamp is not None
@@ -9134,6 +9376,8 @@ class Passivbot:
                         self._emit_position_update_fill_recovery_used(
                             symbol, pside, anchor
                         )
+                    elif position_match_kind == "fill_bridge_previous_state":
+                        self._emit_fill_bridge_recovery_used(symbol, pside, anchor)
                     elif position_match_kind == "recorded_after_state_price_tolerance":
                         self._emit_bounded_fill_position_price_discrepancy(
                             symbol,
@@ -9144,6 +9388,8 @@ class Passivbot:
                     pending_fill_confirmations.pop(epoch_key, None)
                     pending_fill_min_generations.pop(epoch_key, None)
                     pending_position_states.pop(epoch_key, None)
+                    pending_started_ms.pop(epoch_key, None)
+                    pending_previous_states.pop(epoch_key, None)
                     associated_fill_epochs[epoch_key] = current_epoch
                 if anchor is None:
                     self.trailing_prices[symbol][
@@ -9162,6 +9408,8 @@ class Passivbot:
         self._trailing_pending_fill_confirmations = pending_fill_confirmations
         self._trailing_pending_fill_min_generations = pending_fill_min_generations
         self._trailing_pending_position_states = pending_position_states
+        self._trailing_pending_fill_confirmation_started_ms = pending_started_ms
+        self._trailing_pending_previous_position_states = pending_previous_states
         self._trailing_position_snapshot_fill_epochs = associated_fill_epochs
         self._trailing_fill_confirmation_diagnostics = confirmation_diagnostics
         if not confirmation_diagnostics:
@@ -14287,6 +14535,12 @@ class Passivbot:
         pending_position_states = dict(
             getattr(self, "_trailing_pending_position_states", {}) or {}
         )
+        pending_started_ms = dict(
+            getattr(self, "_trailing_pending_fill_confirmation_started_ms", {}) or {}
+        )
+        pending_previous_states = dict(
+            getattr(self, "_trailing_pending_previous_position_states", {}) or {}
+        )
         fill_refresh_started_generation = max(
             int(getattr(self, "_trailing_fill_refresh_started_generation", 0) or 0),
             int(getattr(self, "_trailing_fill_fetch_generation", 0) or 0),
@@ -14308,11 +14562,21 @@ class Passivbot:
                         fill_refresh_started_generation + 1
                     )
                     pending_position_states[key] = position_state[key]
+                    # Keep the episode-start evidence: the previous state and
+                    # timeout anchor refer to the transition that first opened
+                    # this confirmation, not to later refreshes of the same
+                    # pending episode.
+                    pending_started_ms.setdefault(key, int(utc_ms()))
+                    pending_previous_states.setdefault(
+                        key, previous_position_state.get(key, (0.0, 0.0))
+                    )
                     request_post_position_fill_confirmation = True
                 else:
                     pending.pop(key, None)
                     pending_min_fill_generations.pop(key, None)
                     pending_position_states.pop(key, None)
+                    pending_started_ms.pop(key, None)
+                    pending_previous_states.pop(key, None)
         else:
             previous_snapshot_fill_epochs = dict(current_fill_epochs)
             for key, state in position_state.items():
@@ -14329,6 +14593,7 @@ class Passivbot:
                 pending[key] = None
                 pending_min_fill_generations[key] = fill_refresh_started_generation + 1
                 pending_position_states[key] = state
+                pending_started_ms.setdefault(key, int(utc_ms()))
                 request_post_position_fill_confirmation = True
         if request_post_position_fill_confirmation:
             self._request_authoritative_confirmation({"fills"})
@@ -14336,6 +14601,8 @@ class Passivbot:
         self._trailing_pending_fill_confirmations = pending
         self._trailing_pending_fill_min_generations = pending_min_fill_generations
         self._trailing_pending_position_states = pending_position_states
+        self._trailing_pending_fill_confirmation_started_ms = pending_started_ms
+        self._trailing_pending_previous_position_states = pending_previous_states
         return fetched_positions_old, self.fetched_positions
 
     def _normalize_balance_diagnostics(self, _raw_balance) -> dict:

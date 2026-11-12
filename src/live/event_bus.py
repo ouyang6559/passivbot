@@ -248,6 +248,7 @@ class EventTypes:
     HSL_COOLDOWN_STARTED = "hsl.cooldown_started"
     HSL_COOLDOWN_ENDED = "hsl.cooldown_ended"
     TRAILING_STATUS = "trailing.status"
+    TRAILING_FILL_CONFIRMATION_TIMEOUT = "trailing.fill_confirmation_timeout"
     UNSTUCK_STATUS = "unstuck.status"
     UNSTUCK_SELECTION = "unstuck.selection"
     RISK_ENTRY_COOLDOWN_DELTA_ANCHORED = "risk.entry_cooldown_delta_anchored"
@@ -574,6 +575,7 @@ PHASE1_EVENT_TYPES = {
     EventTypes.HSL_COOLDOWN_STARTED,
     EventTypes.HSL_COOLDOWN_ENDED,
     EventTypes.TRAILING_STATUS,
+    EventTypes.TRAILING_FILL_CONFIRMATION_TIMEOUT,
     EventTypes.UNSTUCK_STATUS,
     EventTypes.UNSTUCK_SELECTION,
     EventTypes.RISK_ENTRY_COOLDOWN_DELTA_ANCHORED,
@@ -1406,6 +1408,9 @@ DEFAULT_ROUTES: dict[str, EventRoute] = {
     EventTypes.HSL_COOLDOWN_STARTED: EventRoute(console=False, text=False),
     EventTypes.HSL_COOLDOWN_ENDED: EventRoute(console=False, text=False),
     EventTypes.TRAILING_STATUS: EventRoute(console=True, text=True),
+    EventTypes.TRAILING_FILL_CONFIRMATION_TIMEOUT: EventRoute(
+        console=True, text=True
+    ),
     EventTypes.UNSTUCK_STATUS: EventRoute(console=True, text=True),
     EventTypes.UNSTUCK_SELECTION: EventRoute(console=True, text=True),
     EventTypes.RISK_ENTRY_COOLDOWN_DELTA_ANCHORED: EventRoute(
