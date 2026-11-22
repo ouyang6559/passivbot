@@ -20,15 +20,6 @@ since the latest release tag; these features may already be available when insta
   `trailing.fill_confirmation_timeout` diagnostic. No fill data is fabricated;
   multi-fill cohorts without the bridge evidence remain fail-closed until the timeout.
 
-- Restore trailing confirmation on exchanges that report a position update timestamp
-  without a position open time (for example Binance USDT-M). When a cached fill chain
-  keeps a stale residue the exchange no longer reports, a single additive anchor fill
-  whose replay from flat reproduces the exchange size and price is accepted as
-  confirmation evidence, and recovery is reported through a
-  `FILL_POSITION_OPEN_BOUNDARY_RECOVERY_USED` diagnostic with
-  `recovery=position_update_single_fill`. Coalesced fill cohorts, reduction fills and
-  snapshots predating the anchor fill remain fail-closed.
-
 - Redesign the Binance USDT deployment examples as separate Demo and production kits,
   with Chinese configuration comments, deployment-only `.env` settings and sensible defaults,
   required private credentials, relative host binds and isolated persistent data. Keep container
@@ -171,6 +162,65 @@ since the latest release tag; these features may already be available when insta
   local fill-events cache through a new read-only `GET /pnl_stats` endpoint
   (`--fill-cache-root`, default `caches/fill_events`); authoritative PnL only counts toward
   totals, and missing or legacy caches report explicit unavailability instead of zeros.
+- Label pre-submit live order summaries as create candidates, including market orders.
+  Use execution outcomes to see which orders were acknowledged, skipped, or deferred.
+
+- Preserve completed planning, ordinary execution and protective work across all
+  bounded internal passes of an offline fake-live replay step. This prevents
+  scheduler-dependent repeatability failures while retaining strict readiness,
+  pending-work and exchange-result comparisons. Live execution is unchanged.
+
+- Stop CPU backtests and exact optimizer evaluations from reading a never-updated
+  volume or volatility EMA when two settings share the same span. A strategy
+  volatility span equal to the other side's unused forager volatility span, or equal
+  spans where only one side uses the forager volume, forager volatility, or strategy
+  volatility input, previously resolved to the idle side's stale value. Such
+  backtests now use the maintained EMA, as live trading does; affected results
+  change. GPU optimizer candidates whose strategy volatility span lands on the
+  other side's unused forager volatility span no longer count as proxy/exact
+  constraint disagreement.
+
+- Apply the same punctuation boundaries to Bearer and Basic authentication values
+  and other credential echoes. Drop diagnostic reasons when a payload delimiter
+  interrupts an unfinished quoted value.
+
+- Prevent credential values starting with punctuation or containing a payload delimiter
+  from appearing in live exchange diagnostics.
+
+- Redact ambiguously quoted credentials and credentials echoed before negative validity
+  messages in live exchange diagnostics.
+
+- Redact authorization and cookie values echoed without field separators in exchange errors.
+  Bound credential-label matching on long reasons and preserve common stock rejection messages.
+
+- Include sanitized Hyperliquid rejection reasons in live order events, including an
+  unrecognized API wallet. Preserve useful rejection wording and redact authentication
+  values and embedded request payloads.
+
+- Sign Lighter cancels and modifications with the exact order index. Indexes above the
+  binary64 integer range are no longer rounded before they reach the signer.
+
+- Stop the live process after sustained order creation failure. Five or more failed creates
+  with a failed attempt at least one hour into the streak trigger a nonzero exit, with bounded
+  confirmation for ambiguous results. A confirmed Hyperliquid API-wallet rejection stops
+  immediately with an actionable event.
+
+- Select suite datasets using their real source exchanges, so a single-exchange
+  scenario uses its own history when a combined dataset is also prepared. Preserve
+  the combined portfolio for scenarios matching its source pool, even when other
+  scenarios add exchanges, with partial coverage, aggregated candles and matching
+  saved dataset fingerprints. Align each portfolio's preloaded dates and coins
+  with its scenarios, and preserve individual data-exchange identities when
+  market settings come from another venue.
+
+- Recover trailing confirmation on Binance USDT-M when stale cached position
+  residue prevents replay from matching the exchange. Recovery requires a fresh,
+  complete trade query at the exact position update millisecond, one identified
+  additive fill matching the position, and post-snapshot confirmation. Later
+  updates, conflicting opening times, incomplete or multi-fill cohorts remain
+  pending. Historical fills and PnL are preserved; successful recovery emits
+  `fill.position_open_boundary_recovery_used` with
+  `recovery=position_update_fresh_single_fill`.
 
 - Authorize routine, evidence-backed replies in existing PR review threads for assigned
   implementation and review work without per-reply approval, preserving explicit user restrictions,

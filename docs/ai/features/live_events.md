@@ -403,6 +403,10 @@ returned create list, or any planning, execution, order, and risk decision.
 
 ## Connector Call Boundary
 
+The console create-candidate summary lists orders selected before final write admission.
+Candidates can still be skipped. Use the connector call and outcome events to distinguish
+local admission, exchange acknowledgement, and failed or skipped orders.
+
 `execution.create_connector_call_started` and `execution.cancel_connector_call_started` are
 emitted immediately before the concrete `cca.create_order` or `cca.cancel_order` coroutine. They
 prove only that local execution reached the call site—not that bytes were sent or the exchange
@@ -426,7 +430,9 @@ profiles. When an outcome carries an exception object or result, its payload may
 `error_type`, numeric status/code, a constrained exchange error label, and a bounded sanitized
 reason extracted from a structured exchange error payload. Exact top-level mappings, their
 `info` mapping, and up to eight exact OKX per-order `data` mappings use the same sanitizer;
-per-order `sCode`/`sMsg` takes precedence over a generic OKX envelope code/message. This
+per-order OKX fields take precedence over generic envelope details. Hyperliquid's error response
+string and the first error among up to eight per-order statuses are also recognized. An exact
+unrecognized API-wallet response receives a stable label and actionable wording. This
 structured rejection extraction applies only to failed or ambiguous/degraded outcomes; successful
 outcomes must not project connector-native success codes or messages as errors. This operator-facing reason is
 deliberately retained because the exchange's rejection explanation is often required to repair a
@@ -436,7 +442,20 @@ logs remain private operational artifacts and must not be published without revi
 diagnostic projection does not alter event routing, emitter isolation, executor retries or
 re-raises, exchange calls, or trading behavior.
 
+`execution.create_health` reports degradation after five unacknowledged create outcomes,
+recovery on acceptance, or the fatal stop decision. Its bounded fields distinguish total
+failed creates from unconfirmed outcomes and include elapsed seconds, the affected write
+action, the next action, and the latest safe failure details where available. A confirmed
+API-wallet rejection may stop on a create or a cancel with zero preceding create failures.
+
 ## Fill Confirmation Fallbacks
+
+`fill.position_open_boundary_recovery_used` reports a confirmed trailing reset.
+`recovery=position_open_single_fill` uses an explicit opening boundary;
+`recovery=position_update_fresh_single_fill` uses a complete fresh trade cohort
+at the exact position update millisecond. Both are emitted only after all
+confirmation predicates clear. Payloads contain bounded timestamps and cohort
+count, never raw fills. This diagnostic does not authorize historical PnL repair.
 
 `fill.position_price_tolerance_used` records the accepted bounded numeric difference
 between a reconstructed fill after-state price and the authoritative exchange position

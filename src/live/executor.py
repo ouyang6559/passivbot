@@ -1049,6 +1049,9 @@ def record_create_connector_admission(bot, order: dict) -> None:
         ),
         None,
     )
+    guard = getattr(bot, "_create_failure_guard", None)
+    if guard is not None:
+        guard.submitted(order)
     passivbot_cls._record_emitted_order_custom_id(bot, order, status="submitted")
     passivbot_cls._record_order_churn_allowance_attempts(bot, 1, action_kind="create")
     passivbot_cls._emit_execution_order_event(
@@ -1129,7 +1132,7 @@ async def execute_orders_parent(bot, orders: list[dict]) -> list[dict]:
     for order in orders:
         bot.log_order_action(
             order,
-            "posting order",
+            "selecting create",
             context=order.get("_context", "plan_sync"),
             level=logging.DEBUG,
             delta=order.get("_delta"),
@@ -1139,7 +1142,7 @@ async def execute_orders_parent(bot, orders: list[dict]) -> list[dict]:
                 order, context=order.get("_context", "plan_sync")
             )
         grouped_orders[order["symbol"]].append(order)
-    bot._log_order_action_summary(grouped_orders, "post")
+    bot._log_order_action_summary(grouped_orders, "create candidate")
     wave = getattr(bot, "_order_wave_in_progress", None)
     connector_call_context = {
         "action": "create",
@@ -1149,6 +1152,9 @@ async def execute_orders_parent(bot, orders: list[dict]) -> list[dict]:
     bot._execution_connector_call_context = connector_call_context
     try:
         res = await bot.execute_orders(orders)
+        guard = getattr(bot, "_create_failure_guard", None)
+        if guard is not None:
+            guard.check(bot)
     except (RestartBotException, FatalBotException):
         # Batch results were not classified; do not publish a partial cycle trace.
         bot._fresh_entry_eligibility_trace = None

@@ -63,6 +63,7 @@ from live import (
     reconciler,
     state_refresh,
 )
+from live.create_failure_guard import CreateFailureGuard
 from live.diagnostic_safety import bounded_traceback_detail as _bounded_traceback_detail
 from live import balance_validation, hsl_live
 from live.order_churn_gate import (
@@ -126,7 +127,11 @@ from live.market_snapshot import (
     SHARED_QUOTE_CANCEL_GRACE_SECONDS,
 )
 from live.planning_snapshot import PlanningSnapshot
-from passivbot_exceptions import RestartBotException, FatalBotException
+from passivbot_exceptions import (
+    FatalBotException,
+    FatalOrderWriteError,
+    RestartBotException,
+)
 from live import exchange_params
 import passivbot_monitor as pb_monitor
 from typing import Dict, Iterable, Tuple, List, Optional, Any, Callable
@@ -1255,11 +1260,16 @@ class Passivbot:
         for _action, _order, error in failures:
             if isinstance(error, FatalBotException):
                 raise error
+        guard = getattr(self, "_create_failure_guard", None)
         for action, order, error in failures:
+            if guard is not None:
+                guard.check_write_error(self, action, error)
             symbol = order.get("symbol") if isinstance(order, dict) else None
             if symbol:
                 self._activate_exchange_symbol_unavailable_cooldown(str(symbol), error)
             self._log_order_write_failure(action=action, order=order, error=error)
+        if guard is not None and any(action == "create" for action, _, _ in failures):
+            guard.check(self)
         try:
             await self.restart_bot_on_too_many_errors()
         except BaseException:
@@ -1326,6 +1336,7 @@ class Passivbot:
         require_runtime_support(config, supported_modes=("coin", "pside", "unified"))
         require_live_balance_support(config)
         self.config = config
+        self._create_failure_guard = CreateFailureGuard()
         try:
             lvl_raw = get_optional_config_value(config, "logging.level", 1)
             lvl = int(float(lvl_raw)) if lvl_raw is not None else 1
@@ -1353,7 +1364,7 @@ class Passivbot:
         self.action_str_max_len = max(
             len(a)
             for a in [
-                "posting order",
+                "selecting create",
                 "cancelling order",
                 "removed order",
                 "added order",
@@ -7422,7 +7433,7 @@ class Passivbot:
     def _log_market_execution_notice(
         self, order, *, context: str | None = None
     ) -> None:
-        """Emit an unsuppressed INFO log for every live market order submission."""
+        """Flag market orders selected before final connector admission."""
 
         def _fmt(val):
             try:
@@ -7433,7 +7444,7 @@ class Passivbot:
         symbol = order.get("symbol", "?") if isinstance(order, dict) else "?"
         coin = symbol_to_coin(symbol, verbose=False) or symbol
         msg = (
-            "[order] MARKET order submission | "
+            "[order] MARKET create candidate | "
             f"symbol={coin} side={order.get('side', '?')} "
             f"pside={order.get('position_side', '?')} qty={_fmt(order.get('qty', '?'))} "
             f"ref_price={_fmt(order.get('price', '?'))} "
@@ -8555,6 +8566,8 @@ class Passivbot:
         if not events:
             return False
         events.sort(key=lambda event: int(event.timestamp))
+        if sum(int(event.timestamp) == anchor_ts for event in events) != 1:
+            return False
 
         # Start at the first additive fill tied closely to the exchange's
         # opening timestamp. A distant first event means the available history
@@ -8602,56 +8615,8 @@ class Passivbot:
         ):
             return False
 
-        psize = 0.0
-        pprice = 0.0
-        for event in events:
-            try:
-                qty = float(event.qty)
-                price = float(event.price)
-                c_mult = float(getattr(event, "c_mult", 1.0) or 1.0)
-            except (AttributeError, TypeError, ValueError, OverflowError):
-                return False
-            if (
-                not all(math.isfinite(value) for value in (qty, price, c_mult))
-                or price <= 0.0
-                or c_mult <= 0.0
-            ):
-                return False
-            effective_qty = qty * c_mult
-            if pside == "short":
-                add_amount = max(-effective_qty, 0.0)
-                reduce_amount = max(effective_qty, 0.0)
-            else:
-                add_amount = max(effective_qty, 0.0)
-                reduce_amount = max(-effective_qty, 0.0)
-            if add_amount > 0.0:
-                pprice = (
-                    price
-                    if psize <= 0.0
-                    else (psize * pprice + add_amount * price) / (psize + add_amount)
-                )
-                psize += add_amount
-            if reduce_amount > 0.0:
-                psize = max(0.0, psize - reduce_amount)
-                if psize <= 1e-12:
-                    psize = 0.0
-                    pprice = 0.0
-
-        position_size, position_price = state
-        c_mult = abs(float(getattr(self, "c_mults", {}).get(symbol, 1.0) or 1.0))
-        expected_size = abs(position_size) * c_mult
-        effective_price_tick = self._effective_position_price_tick(
-            symbol, position_price, pprice
-        )
-        strict_price_tolerance = max(
-            effective_price_tick * 0.5,
-            abs(position_price) * 1e-9,
-            1e-12,
-        )
-        return abs(
-            psize - expected_size
-        ) <= qty_tolerance and self._within_absolute_tolerance(
-            pprice, position_price, strict_price_tolerance
+        return self._singleton_fill_replay_matches_state(
+            symbol, pside, state, anchor, latest_event, qty_tolerance=qty_tolerance
         )
 
     def _position_update_boundary_single_fill_matches_state(
@@ -8663,85 +8628,91 @@ class Passivbot:
         *,
         qty_tolerance: float,
     ) -> bool:
-        """Replay the anchor fill from flat when the exchange proves inclusion.
-
-        Some exchanges (for example Binance USDT-M) expose a position update
-        timestamp but no position open time. A cached fill chain can retain a
-        stale residue after the exchange stops exposing the intervening close,
-        so the recorded after-state never converges and confirmation stays
-        pending forever. When the exchange reports the position updated at or
-        after the anchor fill, the snapshot already includes that fill; if the
-        additive anchor fill replayed from zero reproduces the position size
-        and price, the prior size must have been zero and the cached residue is
-        stale. Only a singleton additive fill qualifies, so a coalesced cohort
-        or a reduction remains fail-closed.
-        """
+        """Use a fresh complete update-time cohort, never timestamp equality alone."""
         position = self.positions.get(symbol, {}).get(pside, {})
         update_ts = self._position_update_timestamp_from_row(position)
+        open_ts = self._position_open_timestamp_from_row(position)
         anchor_ts = int(anchor.get("timestamp") or 0)
-        if update_ts is None or anchor_ts <= 0 or int(update_ts) < anchor_ts:
-            return False
-        manager = getattr(self, "_pnls_manager", None)
-        if manager is None:
-            return False
-        try:
-            events = [
-                event
-                for event in manager.get_events()
-                if str(getattr(event, "symbol", "")) == symbol
-                and str(getattr(event, "position_side", "")).lower() == pside
-                and 0 < int(getattr(event, "timestamp", 0) or 0) <= anchor_ts
-            ]
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            return False
-        if not events:
-            return False
-        events.sort(key=lambda event: int(event.timestamp))
-        latest_event = events[-1]
-        if self._fill_position_change_epoch(latest_event) != str(
-            anchor.get("epoch") or ""
+        if (
+            anchor_ts <= 0
+            or update_ts != anchor_ts
+            or (open_ts is not None and open_ts != anchor_ts)
         ):
             return False
-        source_ids = [
-            str(source_id)
-            for source_id in (getattr(latest_event, "source_ids", None) or [])
-            if source_id
+        receipt = getattr(self, "_trailing_reset_evidence", {}).get((symbol, pside))
+        if receipt is None:
+            return False
+        generation, manager, evidence = receipt
+        minimum_generation = getattr(
+            self, "_trailing_pending_fill_min_generations", {}
+        ).get((symbol, pside))
+        if (
+            manager is not getattr(self, "_pnls_manager", None)
+            or minimum_generation is None
+            or generation < minimum_generation
+            or evidence.start_ms != anchor_ts
+            or evidence.end_ms != anchor_ts
+        ):
+            return False
+        # The fresh response must not hide a contradictory cached cohort.
+        cohort = [
+            event
+            for event in manager.get_events()
+            if event.symbol == symbol
+            and event.position_side == pside
+            and int(event.timestamp) == anchor_ts
         ]
-        if len(source_ids) != 1:
+        if (
+            len(cohort) != 1
+            or len(cohort[0].source_ids) != 1
+            or set(cohort[0].source_ids) != set(evidence.fill.source_ids)
+            or any(
+                getattr(cohort[0], field) != getattr(evidence.fill, field)
+                for field in ("qty", "price", "c_mult", "side")
+            )
+        ):
+            return False
+        return self._singleton_fill_replay_matches_state(
+            symbol, pside, state, anchor, evidence.fill, qty_tolerance=qty_tolerance
+        )
+
+    def _singleton_fill_replay_matches_state(
+        self, symbol, pside, state, anchor, event, *, qty_tolerance
+    ) -> bool:
+        """Shared numeric/identity check after the caller proves a boundary."""
+        if (
+            not getattr(event, "id", None)
+            or len(getattr(event, "source_ids", None) or []) != 1
+            or self._fill_position_change_epoch(event) != str(anchor.get("epoch") or "")
+        ):
             return False
         try:
-            qty = float(latest_event.qty)
-            price = float(latest_event.price)
-            event_c_mult = float(getattr(latest_event, "c_mult", 1.0) or 1.0)
+            qty = float(event.qty)
+            price = float(event.price)
+            event_c_mult = float(event.c_mult)
         except (AttributeError, TypeError, ValueError, OverflowError):
             return False
         if (
             not all(math.isfinite(value) for value in (qty, price, event_c_mult))
             or price <= 0.0
             or event_c_mult <= 0.0
+            or event.side != ("buy" if pside == "long" else "sell")
+            or (pside == "long" and qty <= 0.0)
+            or (pside == "short" and qty >= 0.0)
         ):
             return False
-        is_add = (pside == "long" and qty > 0.0) or (pside == "short" and qty < 0.0)
-        if not is_add:
-            return False
         position_size, position_price = state
-        position_c_mult = abs(
-            float(getattr(self, "c_mults", {}).get(symbol, 1.0) or 1.0)
-        )
-        replay_size = abs(qty) * event_c_mult
-        expected_size = abs(position_size) * position_c_mult
+        position_c_mult = abs(float(self.c_mults[symbol]))
         effective_price_tick = self._effective_position_price_tick(
             symbol, position_price, price
         )
-        strict_price_tolerance = max(
-            effective_price_tick * 0.5,
-            abs(position_price) * 1e-9,
-            1e-12,
+        price_tolerance = max(
+            effective_price_tick * 0.5, abs(position_price) * 1e-9, 1e-12
         )
         return abs(
-            replay_size - expected_size
+            abs(qty) * event_c_mult - abs(position_size) * position_c_mult
         ) <= qty_tolerance and self._within_absolute_tolerance(
-            price, position_price, strict_price_tolerance
+            price, position_price, price_tolerance
         )
 
     def _fill_bridge_previous_state_matches_state(
@@ -8858,6 +8829,66 @@ class Passivbot:
             )
         )
 
+    async def _refresh_trailing_reset_evidence(self, generation: int) -> None:
+        """Query bounded reset evidence under the existing fill single-flight lock.
+
+        Limit each recovery pass to four unresolved coin-sides. Existing history
+        recovery/backoff continues independently if no boundary can be proven.
+        """
+        manager = self._pnls_manager
+        acquire = getattr(manager, "fetch_trailing_reset_evidence", None)
+        if not callable(acquire):
+            return
+        receipts = {}
+        attempts = 0
+        anchors = self._latest_fill_position_change_anchors()
+        pending = sorted(
+            getattr(self, "_trailing_fill_confirmation_diagnostics", {}).items()
+        )
+        cursor = getattr(self, "_trailing_reset_probe_cursor", None)
+        if cursor is not None:
+            pending = [item for item in pending if item[0] > cursor] + [
+                item for item in pending if item[0] <= cursor
+            ]
+        for key, detail in pending:
+            if "fill_after_state_mismatch" not in detail.get("failed_predicates", []):
+                continue
+            if "post_snapshot_fill_refresh_pending" in detail.get(
+                "failed_predicates", []
+            ):
+                continue
+            symbol, pside = key
+            position = self.positions.get(symbol, {}).get(pside, {})
+            anchor = anchors.get(key)
+            timestamp = self._position_update_timestamp_from_row(position)
+            open_ts = self._position_open_timestamp_from_row(position)
+            if (
+                anchor is None
+                or timestamp != anchor["timestamp"]
+                or (open_ts is not None and open_ts != timestamp)
+            ):
+                continue
+            self._trailing_reset_probe_cursor = key
+            try:
+                evidence = await acquire(symbol, pside, int(timestamp))
+            except (ccxt_errors.BaseError, ValueError) as exc:
+                # This optional proof is unavailable; ordinary fills/PnL and
+                # independent risk consumers retain their existing readiness.
+                logging.warning(
+                    "[fills] trailing reset query unavailable | symbol=%s pside=%s "
+                    "error_type=%s action=keep_trailing_pending",
+                    self._log_symbol(symbol),
+                    pside,
+                    bounded_exception_type(exc),
+                )
+                evidence = None
+            if evidence is not None:
+                receipts[key] = (generation, manager, evidence)
+            attempts += 1
+            if attempts >= 4:
+                break
+        self._trailing_reset_evidence = receipts
+
     def _emit_position_open_fill_recovery_used(
         self, symbol: str, pside: str, anchor: dict
     ) -> None:
@@ -8899,7 +8930,8 @@ class Passivbot:
         anchor_ts = int(anchor.get("timestamp") or 0)
         logging.warning(
             "[fills] recovered polluted cached after-state from explicit position "
-            "update boundary | symbol=%s pside=%s fill_ts=%s position_update_ts=%s",
+            "update boundary confirmed by a complete fresh trade cohort | "
+            "symbol=%s pside=%s fill_ts=%s position_update_ts=%s",
             self._log_symbol(symbol),
             pside,
             anchor_ts,
@@ -8911,7 +8943,7 @@ class Passivbot:
                 EventTypes.FILL_POSITION_OPEN_BOUNDARY_RECOVERY_USED,
                 ("diagnostic", "fills", "recovery", "fallback"),
                 {
-                    "recovery": "position_update_single_fill",
+                    "recovery": "position_update_fresh_single_fill",
                     "position_update_timestamp": int(update_ts),
                     "fill_timestamp": int(anchor_ts),
                     "cohort_fill_count": 1,
@@ -12430,6 +12462,19 @@ class Passivbot:
                 continue
             symbol, pside = str(raw_key[0]), str(raw_key[1])
             cohort = (symbol, pside)
+            if cohort in getattr(self, "_trailing_reset_evidence", {}):
+                expected = getattr(self, "_trailing_pending_position_states", {}).get(
+                    cohort
+                )
+                anchor = self._latest_fill_position_change_anchors().get(cohort)
+                if (
+                    expected is not None
+                    and self._fill_anchor_position_state_match_kind(
+                        symbol, pside, expected, anchor
+                    )
+                    == "position_update_boundary"
+                ):
+                    continue  # A fresh reset proof needs no broad history repair.
             cohort_state = dict(previous_cohort_states.get(cohort, {}) or {})
             cohort_states[cohort] = cohort_state
             # First satisfy the mandatory fetch generation after the position
@@ -12593,6 +12638,7 @@ class Passivbot:
             + 1
         )
         self._trailing_fill_refresh_started_generation = fill_refresh_attempt_generation
+        self._trailing_reset_evidence = {}
         refresh_started_ms = utc_ms()
         ledger = self._ensure_freshness_ledger()
         position_observation = ledger.surfaces["positions"]
@@ -12939,6 +12985,10 @@ class Passivbot:
                     # bounded recent path. Potentially expensive history
                     # widening is reserved for the nonblocking trailing
                     # recovery prefetch.
+                    if trailing_recovery_refresh:
+                        await self._refresh_trailing_reset_evidence(
+                            fill_refresh_attempt_generation
+                        )
                     recovery_start_ms = (
                         self._trailing_fill_history_recovery_start_ms(pnl_age_limit)
                         if trailing_recovery_refresh
@@ -13001,6 +13051,15 @@ class Passivbot:
 
             # Find and log new events (those not in cache before refresh)
             all_events = self._pnls_manager.get_events()
+            guard = getattr(self, "_create_failure_guard", None)
+            if guard is not None and fill_fetch_completed:
+                guard.confirm(
+                    self,
+                    (
+                        (event.symbol, getattr(event, "client_order_id", ""))
+                        for event in reversed(all_events)
+                    ),
+                )
             flush_enriched_events()
             # Trailing fill confirmation only needs proof that a fill-cache
             # refresh completed after the position snapshot. Keep this
@@ -14729,6 +14788,15 @@ class Passivbot:
         if not hasattr(self, "state_change_detected_by_symbol"):
             self.state_change_detected_by_symbol = set()
         self.fetched_open_orders = open_orders
+        guard = getattr(self, "_create_failure_guard", None)
+        if guard is not None:
+            guard.confirm(
+                self,
+                (
+                    (order.get("symbol"), reconciler.extract_order_custom_id(order))
+                    for order in open_orders
+                ),
+            )
         self._record_authoritative_surface(
             "open_orders", self._open_orders_signature(open_orders)
         )
@@ -20683,8 +20751,20 @@ class Passivbot:
             action="create",
             connector_route="base",
         )
-        executed = await self.cca.create_order(**params)
-        return executed
+        guard = getattr(self, "_create_failure_guard", None)
+        try:
+            executed = await self.cca.create_order(**params)
+        except Exception as exc:
+            if guard is not None:
+                guard.completed(self, order, error=exc)
+            raise
+        else:
+            if guard is not None:
+                guard.completed(self, order, result=executed)
+            return executed
+        finally:
+            if guard is not None:
+                guard.cancelled(order)
 
     async def execute_orders(self, orders: [dict]) -> [dict]:
         """Execute a batch of order creations using the helper pipeline."""
@@ -21033,6 +21113,7 @@ async def _run_live(startup_context: dict):
     cooldown_secs = 60
     restarts = []
     failure_state = {}
+    create_failure_guard = CreateFailureGuard()
     while True:
 
         startup_context["stage"] = "setup_bot"
@@ -21040,6 +21121,7 @@ async def _run_live(startup_context: dict):
         bot = setup_bot(config)
         globals()["bot"] = bot
         bot._process_failure_state = failure_state
+        bot._create_failure_guard = create_failure_guard
         startup_context["stage"] = "bot_lifecycle"
         fatal_error = None
         try:
@@ -21079,6 +21161,8 @@ async def _run_live(startup_context: dict):
         if bot.stop_signal_received:
             logging.info("Bot stopped via signal; exiting main loop.")
             break
+        if isinstance(fatal_error, FatalOrderWriteError):
+            raise SystemExit(1)
         if fatal_error is not None:
             break
 
