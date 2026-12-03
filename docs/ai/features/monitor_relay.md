@@ -4,7 +4,7 @@
 
 1. The relay is read-only and must not affect bot runtime behavior or trading decisions.
 2. The monitor root on disk remains the source of truth; the relay is a network view over that data.
-3. WebSocket clients must receive a snapshot first, then live-forward event/history messages.
+3. WebSocket clients receive a snapshot first, then recent replay and live event/history updates.
 4. Relay failures must stay contained to the relay process and must not require bot-process changes.
 5. Browser WebSocket requests must have a configured allowed origin before any monitor data is loaded or sent. HTTP Host headers must match configured origin authorities, preventing DNS rebinding. Originless native clients remain supported; these checks are not authentication. Proxy origins are configured explicitly, without trusting forwarded headers.
 6. `GET /pnl_stats` reads the local fill-events cache offline (no credentials, no bot, no network) and must stay observability-only. It applies the fill-events contract: authoritative rows only in totals, pending/synthetic/unrecognized rows surfaced separately, and legacy-contract or unreadable caches reported as `available: false` with a bounded reason instead of invented statistics. `GET /fills` reads the same cache with the same failure semantics for the per-account fills list: exactly one account is selected, the row count is hard-capped, rows are newest-first, and every row carries its `pnl_class` so consumers color authoritative PnL only.
@@ -65,6 +65,11 @@
     quote-denominated turnover, not base-asset quantity; pending/synthetic/unrecognized rows never
     contribute, and unparseable or non-finite `qty`/`price` contribute zero. The dashboard renders
     the total with the quote breakdown inline.
+
+8. Subscribe before sending snapshots and replay so new messages reach the bounded live queue.
+   Replay and queued live delivery may overlap. Queue overflow still requires resync.
+9. The request handler consumes WebSocket control frames while a separate sender publishes messages.
+   A disconnected client releases its subscription even if no new rows are available.
 
 ## Validation
 

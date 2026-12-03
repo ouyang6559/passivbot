@@ -118,10 +118,14 @@ test values on both sides; the console sink must not invent a generic threshold 
 
 HSL console state includes every scope's identity, action/tier, availability and unavailable
 reason, plus whether estimates are in use. Estimation-reason churn and ordinary numeric/timestamp
-movement remain structured detail. Current-observation freshness, account availability and severity changes print
-immediately; equivalent degraded observations get an event-driven repeat summary at most every
-five minutes. No reminder is generated without a new observation. Presentation state is bounded,
-resets on restart, and advances its delivery checkpoint only after a successful sink write.
+movement remain structured detail. Account availability, severity and material scope changes print
+immediately. When only the previous observation's deadline elapsed and there is no recorded RED,
+scope, account, or candle-source failure, show the first expiry and summarize equivalent repeats
+at most every five minutes across intervening current observations. A visible expiry still makes
+the next current observation visible. Other equivalent degraded observations get an event-driven
+repeat summary at most every five minutes. No reminder is generated without a new observation.
+Presentation state is bounded, resets on restart, and advances its delivery checkpoint only
+after a successful sink write.
 
 ### Incident Projection
 
@@ -244,6 +248,17 @@ required observations or confirmations are missing. Summary scheduling lateness 
 activity remain in the durable health event and dedicated action/position records. Long health
 summaries split into bounded, individually timestamped records. Diagnostic projection failure must
 leave the base heartbeat visible with readiness unavailable.
+
+In cycle events, `execution_owner="hsl"` identifies the shared live execution loop, including
+when HSL is disabled. `ordinary_executed=true` records that an admitted ordinary plan returned
+from the executor. Empty plans, pre-create skips and connector deferrals can all produce this
+outcome without an exchange write. Use order submission and acknowledgement events to trace writes.
+
+The heartbeat reports the age of the last accepted ordinary plan. After five minutes of
+continuing cycles without acceptance, a pending preparation with no observed deferral produces
+one warning with its age. An observed stall reports the most recent deferral when available and
+logs recovery on the next acceptance. Every ordinary-plan discard emits a structured deferral.
+Other staged waits and repeated console messages retain their 15-second same-key throttle.
 
 A prior GREEN/inactive HSL observation may expire immediately before an unchanged fresh observation
 replaces it. The producer marks only this proven replacement case; both events retain their durable

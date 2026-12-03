@@ -6,7 +6,7 @@ services:
       context: ../..
       dockerfile: Dockerfile_live
     image: passivbot-live:latest
-    restart: unless-stopped
+    restart: on-failure:5
     # 机器人账户必须与密钥文件中的顶层键名一致。
     environment:
       PB_USER: ${PB_USER:?请在 .env 中设置 PB_USER}

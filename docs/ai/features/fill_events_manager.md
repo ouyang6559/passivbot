@@ -2,7 +2,7 @@
 
 ## Contract
 
-All trading writes also share the [bounded position-to-fill settling gate](equity_hard_stop_loss.md#bounded-position-to-fill-settling).
+All trading writes also share the [bounded position-to-fill settling gate](equity_hard_stop_loss.md#inputs-and-execution).
 It schedules tail fetches after position changes and temporarily defers affected coin-sides;
 it is not the trailing reconstruction or historical-PnL proof described below. A successful
 qualifying fetch need not contain the expected fill. Its 15-second maximum cannot be renewed by
@@ -237,7 +237,10 @@ logs, runtime windows, and immutable manifests.
    chained additions in the same nonzero timestamp cohort only when the raw close component
    explicitly reports PnL. A normalized default of zero does not prove zero realized PnL. A matching
    position size at a later timestamp does not prove continuity across a potentially incomplete
-   history window. If the chain is ambiguous, keep the existing order and do not choose a different
+   history window. An explicitly covered suffix can carry a raw flat opening's basis through
+   consecutive additive fills with matching exchange sizes and complete raw components. An
+   incomplete component, a size mismatch, or a reduction breaks that proof.
+   If the chain is ambiguous, keep the existing order and do not choose a different
    anchor from mutable exchange position state. Hyperliquid's incremental overlap counts timestamp
    cohorts rather than individual executions and uses the earlier of that cohort anchor and the
    time-based refresh checkpoint. A same-millisecond burst or an older cohort therefore cannot be
