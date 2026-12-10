@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +56,80 @@ async def _prime_and_finalize_ws_row(
 
 
 @pytest.mark.asyncio
+async def test_urgent_ema_uses_ws_close_before_rest_grace(tmp_path, monkeypatch):
+    symbol = "BTC/USDT:USDT"
+    boundary = 100 * ONE_MIN_MS
+    cm = CandlestickManager(
+        exchange=SimpleNamespace(id="bybit"), cache_dir=str(tmp_path),
+        urgent_1m_symbols_provider=lambda: [symbol],
+    )
+    cm._now_ms_callback = lambda: boundary + 1_000
+    cm._persist_batch(
+        symbol,
+        _candles((boundary - 2 * ONE_MIN_MS, 100, 100, 100, 100, 1)),
+        timeframe="1m", merge_cache=True, last_refresh_ms=boundary - 5_000,
+    )
+    assert await _prime_and_finalize_ws_row(
+        cm, symbol, [boundary - ONE_MIN_MS, 101, 102, 101, 102, 3]
+    ) == 1
+
+    async def unexpected_rest(*args, **kwargs):
+        pytest.fail("canonical WS candle should satisfy the live EMA read")
+
+    monkeypatch.setattr(cm, "_fetch_ohlcv_paginated", unexpected_rest)
+    metrics = await cm.get_latest_ema_metric_spans(symbol, {"close": [1]}, max_age_ms=60_000)
+    assert metrics["close"][1.0] == pytest.approx(102.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("returns_candle", [True, False])
+async def test_urgent_minute_boundary_poll_waits_for_grace_and_coalesces(
+    tmp_path, monkeypatch, returns_candle
+):
+    symbol = "BTC/USDT:USDT"
+    boundary = 100 * ONE_MIN_MS
+    now_ms = boundary + 1_999
+    cm = CandlestickManager(
+        exchange=SimpleNamespace(id="bybit"), cache_dir=str(tmp_path),
+        urgent_1m_symbols_provider=lambda: [symbol],
+    )
+    cm._now_ms_callback = lambda: now_ms
+    monkeypatch.setattr("candlestick_manager._utc_now_ms", lambda: now_ms)
+    previous_ts = boundary - 2 * ONE_MIN_MS
+    latest_ts = boundary - ONE_MIN_MS
+    cm._persist_batch(
+        symbol, _candles((previous_ts, 100, 100, 100, 100, 1)),
+        timeframe="1m", merge_cache=True, last_refresh_ms=boundary - 30_000,
+    )
+    fetches = []
+
+    async def fetch(called_symbol, start, end, **kwargs):
+        fetches.append((called_symbol, start, end))
+        await asyncio.sleep(0)
+        if returns_candle:
+            return _candles((latest_ts, 100, 102, 100, 102, 1))
+        return _candles()
+
+    monkeypatch.setattr(cm, "_fetch_ohlcv_paginated", fetch)
+    request = dict(start_ts=previous_ts, end_ts=latest_ts, max_age_ms=60_000)
+    during_grace = await cm.get_candles(symbol, **request)
+    assert list(during_grace["ts"]) == [previous_ts]
+    now_ms += 1
+    cache_only = await cm.get_candles(symbol, allow_remote_fetch=False, **request)
+    assert list(cache_only["ts"]) == [previous_ts]
+    assert fetches == []
+
+    first, second = await asyncio.gather(
+        cm.get_candles(symbol, **request), cm.get_candles(symbol, **request)
+    )
+    expected = [previous_ts, latest_ts] if returns_candle else [previous_ts]
+    assert list(first["ts"]) == list(second["ts"]) == expected
+    assert list((await cm.get_candles(symbol, **request))["ts"]) == expected
+    assert len(fetches) == 1
+    assert fetches[0][0] == symbol and fetches[0][2] == boundary
+
+
+@pytest.mark.asyncio
 async def test_ws_requires_canonical_basis_then_persists_only_finalized_rows(
     tmp_path,
 ):
@@ -106,6 +181,46 @@ async def test_ws_requires_canonical_basis_then_persists_only_finalized_rows(
         3 * ONE_MIN_MS,
         4 * ONE_MIN_MS,
     ]
+
+
+@pytest.mark.asyncio
+async def test_ws_checks_canonical_basis_only_for_finalized_candidates(tmp_path, monkeypatch):
+    symbol = "BTC/USDT:USDT"
+    cm = _manager(tmp_path, now_ms=3 * ONE_MIN_MS)
+    cm._persist_batch(
+        symbol,
+        _candles((ONE_MIN_MS, 100, 100, 100, 100, 1)),
+        timeframe="1m",
+        merge_cache=True,
+    )
+    checked = []
+    get_last_final_ts = cm.get_last_final_ts
+
+    def check_basis(*args, **kwargs):
+        checked.append(args[0])
+        return get_last_final_ts(*args, **kwargs)
+
+    monkeypatch.setattr(cm, "get_last_final_ts", check_basis)
+    opening = [2 * ONE_MIN_MS, 100, 101, 99, 100.5, 2]
+    updated = [2 * ONE_MIN_MS, 100, 102, 99, 101.5, 3]
+    assert await cm.ingest_live_ws_ohlcv(
+        symbol, [opening], now_ms=2 * ONE_MIN_MS + 1_000
+    ) == 0
+    assert await cm.ingest_live_ws_ohlcv(
+        symbol, [updated], now_ms=2 * ONE_MIN_MS + 2_000
+    ) == 0
+    assert await cm.ingest_live_ws_ohlcv(
+        symbol, [updated], now_ms=2 * ONE_MIN_MS + 3_000
+    ) == 0
+    assert checked == []
+
+    successor = [3 * ONE_MIN_MS, 101.5, 102, 101, 101.7, 1]
+    assert await cm.ingest_live_ws_ohlcv(
+        symbol, [successor], now_ms=3 * ONE_MIN_MS + 1_000
+    ) == 1
+    assert checked == [symbol]
+    disk = cm._load_from_disk(symbol, 2 * ONE_MIN_MS, 2 * ONE_MIN_MS, timeframe="1m")
+    assert disk[disk["ts"] == 2 * ONE_MIN_MS]["c"].tolist() == [101.5]
 
 
 @pytest.mark.asyncio
@@ -634,14 +749,14 @@ async def test_ws_failed_existing_shard_read_preserves_history(
     if failure == "corrupt":
         shard.write_bytes(b"invalid numpy shard")
     else:
-        load = np.load
+        open_file = builtins.open
 
-        def unreadable(file, *args, **kwargs):
-            if Path(file.name) == shard:
+        def unreadable(file, mode="r", *args, **kwargs):
+            if isinstance(file, (str, Path)) and Path(file) == shard and mode == "rb":
                 raise PermissionError("unreadable fixture")
-            return load(file, *args, **kwargs)
+            return open_file(file, mode, *args, **kwargs)
 
-        monkeypatch.setattr(np, "load", unreadable)
+        monkeypatch.setattr(builtins, "open", unreadable)
     original_bytes = {path: path.read_bytes() for path in [primary, legacy] if path and path.exists()}
     expected_error = ValueError if failure == "corrupt" else PermissionError
     with pytest.raises(expected_error):
@@ -664,17 +779,18 @@ async def test_ws_merge_read_failure_after_successful_canonical_read(tmp_path, m
     cm._persist_batch(symbol, basis, timeframe="1m", merge_cache=True)
     shard = Path(cm._shard_path(symbol, "1970-01-01", timeframe="1m"))
     original_bytes = shard.read_bytes()
-    load = np.load
+    open_file = builtins.open
     reads = 0
 
-    def fail_second_read(file, *args, **kwargs):
+    def fail_second_read(file, mode="r", *args, **kwargs):
         nonlocal reads
-        reads += 1
-        if reads == 2:
-            raise PermissionError("merge read unavailable")
-        return load(file, *args, **kwargs)
+        if isinstance(file, (str, Path)) and Path(file) == shard and mode == "rb":
+            reads += 1
+            if reads == 2:
+                raise PermissionError("merge read unavailable")
+        return open_file(file, mode, *args, **kwargs)
 
-    monkeypatch.setattr(np, "load", fail_second_read)
+    monkeypatch.setattr(builtins, "open", fail_second_read)
     with pytest.raises(PermissionError):
         await _prime_and_finalize_ws_row(
             cm, symbol, [2 * ONE_MIN_MS, 100, 101, 99, 100.5, 2]
@@ -705,14 +821,14 @@ async def test_ws_merge_reads_actual_shard_after_another_manager_publishes_day(
     original_bytes = shard.read_bytes()
     row = [midnight + ONE_MIN_MS, 101, 103, 100, 102, 3]
     if unreadable:
-        load = np.load
+        open_file = builtins.open
 
-        def fail_read(file, *args, **kwargs):
-            if Path(file.name) == shard:
+        def fail_read(file, mode="r", *args, **kwargs):
+            if isinstance(file, (str, Path)) and Path(file) == shard and mode == "rb":
                 raise PermissionError("newly discovered target unavailable")
-            return load(file, *args, **kwargs)
+            return open_file(file, mode, *args, **kwargs)
 
-        monkeypatch.setattr(np, "load", fail_read)
+        monkeypatch.setattr(builtins, "open", fail_read)
         with pytest.raises(PermissionError):
             await _prime_and_finalize_ws_row(cm, symbol, row)
         assert shard.read_bytes() == original_bytes
@@ -988,8 +1104,10 @@ def test_zero_ohlcv_budget_disables_forager_ws_network_path():
     bot = SimpleNamespace(
         config={
             "live": {
-                "enable_forager_ws_candles": True,
-                "max_ohlcv_fetches_per_minute": 0,
+                "candles": {
+                    "enable_forager_ws_candles": True,
+                    "max_ohlcv_fetches_per_minute": 0,
+                }
             }
         },
         ws_enabled=True,
@@ -1014,8 +1132,10 @@ def test_ws_disabled_or_unsupported_preserves_rest_only_mode(
     bot = SimpleNamespace(
         config={
             "live": {
-                "enable_forager_ws_candles": feature_enabled,
-                "max_ohlcv_fetches_per_minute": 30,
+                "candles": {
+                    "enable_forager_ws_candles": feature_enabled,
+                    "max_ohlcv_fetches_per_minute": 30,
+                }
             }
         },
         ws_enabled=ws_enabled,
@@ -1086,10 +1206,10 @@ async def test_ws_failures_identify_stage_and_preserve_rest_fallback_cooldown(
 
 
 @pytest.mark.asyncio
-async def test_dynamic_subscriptions_follow_flat_forager_universe():
+async def test_dynamic_subscriptions_keep_urgent_symbols_when_forager_scope_changes():
     ccp = _BlockingCCP()
     bot = SimpleNamespace(
-        config={"live": {"enable_forager_ws_candles": True}},
+        config={"live": {"candles": {"enable_forager_ws_candles": True}}},
         ws_enabled=True,
         ccp=ccp,
         cm=SimpleNamespace(ingest_live_ws_ohlcv=lambda *_args: 0),
@@ -1106,10 +1226,10 @@ async def test_dynamic_subscriptions_follow_flat_forager_universe():
     added, removed = await candle_ws.reconcile_forager_ws_tasks(bot, tasks)
     await asyncio.sleep(0)
 
-    assert added == {"A/USDT:USDT"}
+    assert added == {"A/USDT:USDT", "ACTIVE/USDT:USDT"}
     assert removed == set()
-    assert set(tasks) == {"A/USDT:USDT"}
-    assert ccp.started == ["A/USDT:USDT"]
+    assert set(tasks) == {"A/USDT:USDT", "ACTIVE/USDT:USDT"}
+    assert set(ccp.started) == set(tasks)
 
     bot.approved_coins_minus_ignored_coins = {
         "long": {"B/USDT:USDT"},
@@ -1120,12 +1240,32 @@ async def test_dynamic_subscriptions_follow_flat_forager_universe():
 
     assert added == {"B/USDT:USDT"}
     assert removed == {"A/USDT:USDT"}
-    assert set(tasks) == {"B/USDT:USDT"}
+    assert set(tasks) == {"B/USDT:USDT", "ACTIVE/USDT:USDT"}
     assert ccp.unwatched == ["A/USDT:USDT"]
 
     for task in tasks.values():
         task.cancel()
     await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+
+@pytest.mark.parametrize("forager_mode", [True, False])
+def test_ws_subscription_cap_prioritizes_held_and_open_order_symbols(monkeypatch, forager_mode):
+    monkeypatch.setattr(candle_ws, "_MAX_1M_SUBSCRIPTIONS", 4)
+    bot = SimpleNamespace(
+        config={}, ws_enabled=True,
+        ccp=SimpleNamespace(has={"watchOHLCV": True}, watch_ohlcv=lambda *_args: None),
+        approved_coins_minus_ignored_coins={"long": {"A", "B"}},
+        is_forager_mode=lambda _side: forager_mode,
+        _urgent_active_candle_symbols=lambda: ["C", "Y", "Z"],
+        get_symbols_with_pos=lambda: {"Z"},
+        open_orders={"Y": [{}]},
+    )
+    expected = {"C", "Y", "Z"}
+    if forager_mode:
+        expected.add("A")
+    assert candle_ws.desired_forager_ws_symbols(bot) == expected
+    monkeypatch.setattr(candle_ws, "_MAX_1M_SUBSCRIPTIONS", 2)
+    assert candle_ws.desired_forager_ws_symbols(bot) == {"Y", "Z"}
 
 
 @pytest.mark.asyncio
@@ -1237,7 +1377,7 @@ async def test_reconcile_cancellation_keeps_removed_watcher_owned():
     watcher = asyncio.create_task(asyncio.Event().wait())
     tasks = {symbol: watcher}
     bot = SimpleNamespace(
-        config={"live": {"enable_forager_ws_candles": True}},
+        config={"live": {"candles": {"enable_forager_ws_candles": True}}},
         ws_enabled=True,
         ccp=_BlockingBulkCCP(),
         cm=SimpleNamespace(clear_live_ws_ohlcv_state=lambda _symbol: None),
@@ -1507,7 +1647,7 @@ async def test_reconcile_retires_removed_watchers_in_one_bulk_unsubscribe():
 
     ccp = _BulkWakeupCCP()
     bot = SimpleNamespace(
-        config={"live": {"enable_forager_ws_candles": True}},
+        config={"live": {"candles": {"enable_forager_ws_candles": True}}},
         ws_enabled=True,
         ccp=ccp,
         cm=SimpleNamespace(
@@ -1539,10 +1679,13 @@ async def test_reconcile_retires_removed_watchers_in_one_bulk_unsubscribe():
 @pytest.mark.asyncio
 async def test_ws_maintainer_starts_before_forager_mode_becomes_active():
     bot = Passivbot.__new__(Passivbot)
+    bot._schedule_first_timestamp_refresh = lambda: None
     bot.config = {
         "live": {
-            "enable_forager_ws_candles": True,
-            "max_ohlcv_fetches_per_minute": 30,
+            "candles": {
+                "enable_forager_ws_candles": True,
+                "max_ohlcv_fetches_per_minute": 30,
+            }
         }
     }
     bot.ws_enabled = True
@@ -1572,7 +1715,7 @@ async def test_ws_maintainer_starts_before_forager_mode_becomes_active():
 
 def test_ws_tail_rest_audit_is_periodic_and_one_minute_only():
     bot = SimpleNamespace(
-        config={"live": {"forager_ws_candle_rest_audit_minutes": 30}}
+        config={"live": {"candles": {"forager_ws_candle_rest_audit_minutes": 30}}}
     )
     now_ms = 100 * ONE_MIN_MS
     health = {
@@ -1641,10 +1784,13 @@ async def test_forager_due_ws_audit_forces_rest_overlap(monkeypatch):
 
     class _AuditBot:
         config = {
+            "bot": {"portfolio": {"warmup": {"max_minutes": None}}},
             "live": {
-                "max_ohlcv_fetches_per_minute": 4,
-                "max_forager_candle_refresh_seconds": 0,
-                "forager_ws_candle_rest_audit_minutes": 30,
+                "candles": {
+                    "max_ohlcv_fetches_per_minute": 4,
+                    "max_forager_candle_refresh_seconds": 0,
+                    "forager_ws_candle_rest_audit_minutes": 30,
+                }
             }
         }
         approved_coins_minus_ignored_coins = {"long": {symbol}, "short": set()}
@@ -1710,6 +1856,96 @@ async def test_forager_due_ws_audit_forces_rest_overlap(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_active_refresh_due_ws_audit_forces_rest_overlap(monkeypatch):
+    import passivbot as passivbot_module
+
+    symbol = "BTC/USDT:USDT"
+    now_ms = 100 * ONE_MIN_MS
+    monkeypatch.setattr(passivbot_module, "utc_ms", lambda: now_ms)
+    monkeypatch.setattr(
+        Passivbot,
+        "_urgent_active_candle_symbols",
+        lambda _bot: [symbol],
+    )
+    monkeypatch.setattr(
+        Passivbot,
+        "_completed_candle_freshness_signature",
+        lambda *_args, **_kwargs: ("sig", []),
+    )
+
+    class _AuditCM:
+        default_window_candles = 120
+
+        def __init__(self):
+            self.refresh_calls = []
+
+        def is_rate_limited(self):
+            return False
+
+        def get_completed_candle_health(self, *_args, **_kwargs):
+            return {}
+
+        async def refresh(self, called_symbol, **kwargs):
+            self.refresh_calls.append((called_symbol, kwargs))
+
+        async def get_candles(self, *_args, **_kwargs):
+            raise AssertionError("due WS audit on active symbol must force REST overlap")
+
+    class _Ledger:
+        def __init__(self):
+            self.stamped = []
+
+        def stamp(self, *args, **kwargs):
+            self.stamped.append((args, kwargs))
+
+    ledger = _Ledger()
+    bot = SimpleNamespace(
+        config={
+            "live": {
+                "candles": {
+                    "forager_ws_candle_rest_audit_minutes": 30,
+                }
+            }
+        },
+        stop_signal_received=False,
+        _shutdown_in_progress=False,
+        cm=_AuditCM(),
+        _get_fetch_delay_seconds=lambda: 0.0,
+        _maybe_log_candle_refresh=lambda *args, **kwargs: None,
+        _ensure_freshness_ledger=lambda: ledger,
+    )
+    health = {
+        "coverage_ok": True,
+        "age_ms": 0,
+        "last_cached_ts": now_ms - ONE_MIN_MS,
+        "missing_candles": 0,
+        "tail_gap_candles": 0,
+        "tail_only": False,
+        "leading_gap_only": False,
+        "no_basis": False,
+        "last_refresh_ms": now_ms - 31 * ONE_MIN_MS,
+        "last_ws_persist_ms": now_ms - ONE_MIN_MS,
+        "ws_persisted_contributed_to_tail": True,
+    }
+    monkeypatch.setattr(
+        Passivbot,
+        "_candidate_candle_surface_health",
+        lambda *_args, **_kwargs: dict(health),
+    )
+
+    assert await Passivbot.update_ohlcvs_1m_for_actives(bot) is True
+    assert bot.cm.refresh_calls == [
+        (
+            symbol,
+            {
+                "through_ts": now_ms - ONE_MIN_MS,
+                "force_overlap": True,
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
 async def test_force_overlap_refresh_fetches_when_canonical_tail_is_fresh(
     tmp_path,
 ):
@@ -1727,6 +1963,7 @@ async def test_force_overlap_refresh_fetches_when_canonical_tail_is_fresh(
         merge_cache=True,
         last_refresh_ms=ONE_MIN_MS,
     )
+    cm._record_verified_gap(symbol, 2 * ONE_MIN_MS, 2 * ONE_MIN_MS)
     calls = []
 
     async def fetch(symbol_arg, start_ts, end_ts, **kwargs):
@@ -1750,7 +1987,7 @@ async def test_force_overlap_refresh_fetches_when_canonical_tail_is_fresh(
         force_overlap=True,
     )
 
-    assert len(calls) == 1
+    assert calls == [(symbol, 0, 5 * ONE_MIN_MS)]
     disk = cm._load_from_disk(
         symbol,
         4 * ONE_MIN_MS,
@@ -1796,6 +2033,54 @@ async def test_shared_network_failure_preserves_each_symbol_and_recovery(monkeyp
     assert [e['status'] for e in events] == ['failed']*3 + ['recovered']*3
     assert all(e['event_type'] == EventTypes.CANDLE_WEBSOCKET_STATUS for e in events)
     assert bot._console_candle_receive is None
+
+
+def test_malformed_receive_repeats_keep_durable_events_and_distinct_network_warnings(
+    monkeypatch, caplog
+):
+    from ccxt.base.errors import NetworkError
+    from live import candle_ws_health
+    from live.event_bus import ListEventSink, LiveEventPipeline
+
+    now = 0.0
+    monkeypatch.setattr(candle_ws_health, "time", SimpleNamespace(monotonic=lambda: now))
+    durable = ListEventSink()
+    pipeline = LiveEventPipeline(structured_sinks=[durable])
+    bot = SimpleNamespace(_live_event_pipeline=pipeline)
+    observe = candle_ws_health.observe_receive_status
+    malformed = candle_ws_health.MalformedCandleFallback("private malformed payload")
+    transport = NetworkError("private request URL")
+    try:
+        with caplog.at_level(logging.INFO):
+            observe(bot, "BTC", error=malformed)
+            now = 1.0
+            observe(bot, "ETH", error=transport)
+            now = 100.0
+            observe(bot, "ETH", error=transport)
+            now = 301.0
+            observe(bot, "BTC", error=malformed)
+            now = 302.0
+            observe(bot, "ETH", error=transport)
+            observe(bot, "ETH", recovered=True)
+            observe(bot, "BTC", recovered=True)
+            observe(bot, "BTC", error=malformed)
+        assert pipeline.flush()
+    finally:
+        pipeline.close()
+
+    warnings = [record.message for record in caplog.records if record.levelno == logging.WARNING]
+    assert ["cause=malformed_kline" in message for message in warnings] == [
+        True, False, False, True,
+    ]
+    assert "failures=2" in warnings[1]
+    assert "receive recovered symbols=2 failures=5" in caplog.text
+    assert "private" not in caplog.text
+    assert [event.data["receive_status"] for event in durable.events] == [
+        "failed", "failed", "failed", "failed", "failed", "recovered", "recovered", "failed",
+    ]
+    assert [event.data.get("receive_cause") for event in durable.events] == [
+        "malformed_kline", None, None, "malformed_kline", None, None, None, "malformed_kline",
+    ]
 
 
 @pytest.mark.asyncio

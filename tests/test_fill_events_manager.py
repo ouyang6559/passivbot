@@ -137,8 +137,12 @@ class _FakeBitgetAPI:
     async def private_mix_get_v2_mix_order_fill_history(self, params: Dict[str, object]):
         self.history_calls.append(dict(params))
         if not self._batches:
-            return {"data": {"fillList": []}}
-        return {"data": {"fillList": self._batches.pop(0)}}
+            return {"code": "00000", "data": {"fillList": []}}
+        rows = self._batches.pop(0)
+        data = {"fillList": rows}
+        if len(rows) == int(params["limit"]):
+            data["endId"] = str(len(self._batches))
+        return {"code": "00000", "data": data}
 
     async def private_mix_get_v2_mix_order_detail(self, params: Dict[str, object]):
         self.detail_calls.append(dict(params))
@@ -148,8 +152,12 @@ class _FakeBitgetAPI:
     async def private_uta_get_v3_trade_fills(self, params: Dict[str, object]):
         self.history_calls.append(dict(params))
         if not self._batches:
-            return {"data": {"list": []}}
-        return {"data": {"list": self._batches.pop(0)}}
+            return {"code": "00000", "data": {"list": []}}
+        rows = self._batches.pop(0)
+        data = {"list": rows}
+        if len(rows) == int(params["limit"]):
+            data["cursor"] = str(len(self._batches))
+        return {"code": "00000", "data": data}
 
 
 class _StaticFetcher(BaseFetcher):
@@ -799,6 +807,900 @@ async def test_binance_fetcher_classifies_late_unsupported_symbol_marker():
     assert fetcher._unsupported_symbols == {"BTC/USDT:USDT"}
 
 
+_BINANCE_COVERAGE_START_MS = 1_700_000_000_000
+
+
+def _binance_coverage_resolve(value):
+    if value in (None, ""):
+        return ""
+    if str(value) in {"BTCUSDT", "BTC/USDT:USDT"}:
+        return "BTC/USDT:USDT"
+    return str(value)
+
+
+def _binance_income_row(tran_id: str, timestamp: int) -> Dict[str, Any]:
+    return {
+        "tranId": tran_id,
+        "tradeId": f"income-{tran_id}",
+        "time": timestamp,
+        "income": "1.5",
+        "symbol": "BTCUSDT",
+        "asset": "USDT",
+        "positionSide": "LONG",
+    }
+
+
+def _binance_trade_row(trade_id: str, timestamp: int) -> Dict[str, Any]:
+    return {
+        "id": trade_id,
+        "timestamp": timestamp,
+        "symbol": "BTC/USDT:USDT",
+        "side": "buy",
+        "amount": 0.01,
+        "price": 100.0,
+        "order": f"order-{trade_id}",
+        "info": {"id": trade_id, "time": timestamp, "positionSide": "LONG"},
+    }
+
+
+class _ScriptedBinanceHistoryAPI:
+    """Return oldest-first pages in reverse wire order so the cursor must use max timestamp."""
+
+    def __init__(self, income_rows, trade_rows) -> None:
+        self.income_rows = list(income_rows)
+        self.trade_rows = list(trade_rows)
+        self.income_calls: List[Dict[str, Any]] = []
+        self.trade_calls: List[Dict[str, Any]] = []
+
+    async def fapiprivate_get_income(self, params):
+        params = dict(params)
+        self.income_calls.append(params)
+        if params.get("incomeType") != "REALIZED_PNL":
+            return []
+        if "startTime" not in params:
+            return list(reversed(self.income_rows[: int(params["limit"])]))
+        start = int(params["startTime"])
+        end = int(params["endTime"])
+        matched = [
+            row for row in self.income_rows if start <= int(row["time"]) <= end
+        ]
+        matched.sort(key=lambda row: (int(row["time"]), str(row["tranId"])))
+        return list(reversed(matched[: int(params["limit"])]))
+
+    async def fetch_my_trades(self, symbol, limit=None, params=None):
+        params = dict(params or {})
+        self.trade_calls.append({"symbol": symbol, "limit": limit, "params": params})
+        if "startTime" not in params:
+            return list(reversed(self.trade_rows[: int(limit or len(self.trade_rows))]))
+        start = int(params["startTime"])
+        end = int(params["endTime"])
+        matched = [
+            row for row in self.trade_rows if start <= int(row["timestamp"]) <= end
+        ]
+        matched.sort(key=lambda row: (int(row["timestamp"]), str(row["id"])))
+        return list(reversed(matched[: int(limit or len(matched))]))
+
+
+class _NewestOmittedBinanceHistoryAPI(_ScriptedBinanceHistoryAPI):
+    """Omitted-range pages are the newest slice; bounded pages stay oldest-first."""
+
+    async def fapiprivate_get_income(self, params):
+        params = dict(params)
+        self.income_calls.append(params)
+        if params.get("incomeType") != "REALIZED_PNL":
+            return []
+        limit = int(params["limit"])
+        if "startTime" not in params:
+            return list(reversed(self.income_rows[-limit:]))
+        start = int(params["startTime"])
+        end = int(params["endTime"])
+        matched = [row for row in self.income_rows if start <= int(row["time"]) <= end]
+        matched.sort(key=lambda row: (int(row["time"]), str(row["tranId"])))
+        return list(reversed(matched[:limit]))
+
+    async def fetch_my_trades(self, symbol, limit=None, params=None):
+        params = dict(params or {})
+        self.trade_calls.append({"symbol": symbol, "limit": limit, "params": params})
+        page_limit = int(limit or len(self.trade_rows) or 0)
+        if "startTime" not in params:
+            return list(reversed(self.trade_rows[-page_limit:] if page_limit else []))
+        start = int(params["startTime"])
+        end = int(params["endTime"])
+        matched = [
+            row for row in self.trade_rows if start <= int(row["timestamp"]) <= end
+        ]
+        matched.sort(key=lambda row: (int(row["timestamp"]), str(row["id"])))
+        return list(reversed(matched[:page_limit]))
+
+
+def _binance_coverage_fetcher(api, **kwargs) -> BinanceFetcher:
+    return BinanceFetcher(
+        api=api,
+        symbol_resolver=_binance_coverage_resolve,
+        now_func=kwargs.get("now_func", lambda: _BINANCE_COVERAGE_START_MS + 60_000),
+        positions_provider=kwargs.get("positions_provider", lambda: ["BTC/USDT:USDT"]),
+        open_orders_provider=kwargs.get("open_orders_provider", lambda: []),
+        stop_requested=kwargs.get("stop_requested", lambda: False),
+        income_limit=kwargs.get("income_limit", 2),
+        trade_limit=kwargs.get("trade_limit", 2),
+    )
+
+
+def _binance_coverage_manager(tmp_path: Path, fetcher: BinanceFetcher) -> FillEventsManager:
+    return FillEventsManager(
+        exchange="binance",
+        user="coverage",
+        fetcher=fetcher,
+        cache_path=tmp_path / "binance-fills",
+    )
+
+
+def _assert_binance_coverage_unproven(manager: FillEventsManager) -> None:
+    assert manager.cache.get_covered_start_ms() == 0
+    assert manager.cache.get_known_gaps() == []
+    status = manager.get_coverage_status(
+        start_ms=_BINANCE_COVERAGE_START_MS,
+        end_ms=_BINANCE_COVERAGE_START_MS + 60_000,
+    )
+    assert status["ready"] is False
+    assert status["reason"] == "window_coverage_not_proven"
+
+
+@pytest.mark.asyncio
+async def test_binance_incremental_overlap_stops_after_each_short_page(tmp_path):
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    start = now_ms - 60_000
+    api = _ScriptedBinanceHistoryAPI(
+        [_binance_income_row("a", start + 1_000)],
+        [_binance_trade_row("t1", start + 2_000)],
+    )
+    manager = _binance_coverage_manager(
+        tmp_path, _binance_coverage_fetcher(api, now_func=lambda: now_ms)
+    )
+    await manager.refresh(start_ms=start)
+    before = [event.id for event in manager.get_events()]
+    api.income_calls.clear()
+    api.trade_calls.clear()
+
+    work = await manager.refresh_latest(last_refresh_overlap_ms=3_600_000)
+
+    assert [event.id for event in manager.get_events()] == before
+    assert work.received_rows == work.duplicate_rows == 2
+    assert (len(api.income_calls), len(api.trade_calls)) == (2, 1)
+    assert [call["incomeType"] for call in api.income_calls] == ["REALIZED_PNL", "COMMISSION"]
+    assert api.trade_calls[0]["symbol"] == "BTC/USDT:USDT"
+
+
+@pytest.mark.asyncio
+async def test_binance_routine_incremental_refresh_always_sweeps_trades(tmp_path):
+    from config import prepare_config
+    from config.hsl import generated_template
+    from config.schema import get_expanded_config_prototype
+    from passivbot import Passivbot
+
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    start = now_ms - 60_000
+    income_row = _binance_income_row("a", start + 1_000)
+    trade_row = _binance_trade_row("a", start + 1_000)
+    api = _ScriptedBinanceHistoryAPI([income_row], [trade_row])
+    fetcher = _binance_coverage_fetcher(
+        api,
+        now_func=lambda: now_ms,
+        positions_provider=lambda: ["BTC/USDT:USDT", "ETH/USDT:USDT"],
+        open_orders_provider=lambda: ["DOGE/USDT:USDT"],
+        income_limit=10,
+        trade_limit=10,
+    )
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+    await manager.refresh_for_lookback(start_ms=start)
+    manager.set_history_scope("window")
+    assert len(api.trade_calls) == 3
+
+    config = generated_template(get_expanded_config_prototype(), "coin")
+    config["live"]["fills"]["fills_recent_overlap_minutes"] = 10.0
+    for side in ("long", "short"):
+        config["bot"][side]["risk"]["hsl"]["enabled"] = False
+        config["bot"][side]["risk"]["unstuck"]["enabled"] = False
+    config["bot"]["portfolio"]["risk"]["loss_realization"]["loss_gate"]["enabled"] = False
+    config = prepare_config(config, verbose=False, target="canonical", runtime=None)
+
+    bot = Passivbot.__new__(Passivbot)
+    bot.config = config
+    bot.exchange = "binance"
+    bot.c_mults = {"BTC/USDT:USDT": 1.0, "ETH/USDT:USDT": 1.0, "DOGE/USDT:USDT": 1.0}
+    bot.coin_overrides = {}
+    bot.positions = {}
+    bot.open_orders = {}
+    bot.stop_signal_received = False
+    bot._pnls_manager = manager
+    bot.init_pnls = AsyncMock()
+    bot.get_exchange_time = lambda: int(now_ms)
+    bot._live_risk_uses_authoritative_pnl = lambda: False
+    bot._max_configured_entry_cooldown_minutes = lambda: 0.0
+    bot._log_new_fill_events = lambda _new_events: None
+    bot._monitor_record_event = lambda *args, **kwargs: None
+    bot._monitor_record_error = lambda *args, **kwargs: None
+    bot.logging_level = 0
+    bot._health_rate_limits = 0
+    bot._authoritative_pending_confirmations = {}
+
+    # A zero-PnL zero-fee execution has no income row; routine incremental refresh must
+    # still sweep fetch_my_trades and ingest it instead of advancing last_refresh_ms past it.
+    zero_fee_trade = _binance_trade_row("zero-fee", start + 5_000)
+    zero_fee_trade["fee"] = {"currency": "USDT", "cost": 0.0}
+    api.income_rows.clear()
+    api.trade_rows.append(zero_fee_trade)
+    api.income_calls.clear()
+    api.trade_calls.clear()
+    assert await bot.update_pnls(source="hsl") is True
+    assert len(api.income_calls) == 2
+    assert len(api.trade_calls) == 3
+    assert "zero-fee" in {event.id for event in manager.get_events()}
+
+    # If an income row arrived before its matching trade row, a subsequent routine refresh
+    # with only already-seen income must still sweep fetch_my_trades and capture the trade.
+    delayed_income = _binance_income_row("delayed", start + 10_000)
+    api.income_rows.append(delayed_income)
+    api.income_calls.clear()
+    api.trade_calls.clear()
+    assert await bot.update_pnls(source="hsl") is True
+    assert len(api.trade_calls) == 3
+
+    delayed_trade = _binance_trade_row("delayed", start + 10_000)
+    api.trade_rows.append(delayed_trade)
+    api.income_calls.clear()
+    api.trade_calls.clear()
+    assert await bot.update_pnls(source="hsl") is True
+    assert len(api.trade_calls) == 3
+    delayed_event = next(ev for ev in manager.get_events() if ev.id == "delayed")
+    assert delayed_event.qty == pytest.approx(float(delayed_trade["amount"]))
+
+
+@pytest.mark.asyncio
+async def test_binance_short_pages_cover_adjacent_history_windows():
+    start = _BINANCE_COVERAGE_START_MS
+    end = start + 9 * 24 * 60 * 60 * 1000
+    api = _ScriptedBinanceHistoryAPI(
+        [_binance_income_row("a", start), _binance_income_row("b", end)],
+        [_binance_trade_row("t1", start), _binance_trade_row("t2", end)],
+    )
+    fetcher = _binance_coverage_fetcher(api)
+
+    events = await fetcher.fetch(start, end, {})
+
+    assert [event["timestamp"] for event in events] == [start, start, end, end]
+    income_windows = [call for call in api.income_calls if call["incomeType"] == "REALIZED_PNL"]
+    trade_windows = [call["params"] for call in api.trade_calls]
+    for windows in (income_windows, trade_windows):
+        assert len(windows) == 2
+        assert windows[0]["startTime"] == start
+        assert windows[1]["startTime"] == windows[0]["endTime"] + 1
+        assert windows[1]["endTime"] == end
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["fapiprivate_get_income", "fetch_my_trades"])
+async def test_binance_empty_object_page_does_not_certify_coverage(tmp_path, endpoint):
+    api = _ScriptedBinanceHistoryAPI([], [])
+    setattr(api, endpoint, AsyncMock(return_value={}))
+    manager = _binance_coverage_manager(tmp_path, _binance_coverage_fetcher(api))
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="page is not a list"):
+        await manager.refresh_for_lookback(start_ms=_BINANCE_COVERAGE_START_MS)
+
+    _assert_binance_coverage_unproven(manager)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bounded", [True, False])
+@pytest.mark.parametrize(
+    ("endpoint", "bad_row"),
+    [
+        (
+            "fapiprivate_get_income",
+            {"tranId": "no-ts", "symbol": "BTCUSDT", "incomeType": "REALIZED_PNL", "income": "1.0"},
+        ),
+        (
+            "fapiprivate_get_income",
+            {"tranId": "bool-ts", "symbol": "BTCUSDT", "incomeType": "REALIZED_PNL", "income": "1.0", "time": True},
+        ),
+        (
+            "fetch_my_trades",
+            {"id": "t-no-ts", "symbol": "BTC/USDT:USDT", "side": "sell", "amount": 1.0, "price": 100.0},
+        ),
+        (
+            "fetch_my_trades",
+            {"id": "t-zero-ts", "symbol": "BTC/USDT:USDT", "side": "sell", "amount": 1.0, "price": 100.0, "timestamp": 0},
+        ),
+    ],
+)
+async def test_binance_short_page_missing_timestamp_does_not_certify_coverage(
+    tmp_path, bounded, endpoint, bad_row
+):
+    api = _ScriptedBinanceHistoryAPI([], [])
+    setattr(api, endpoint, AsyncMock(return_value=[bad_row]))
+    manager = _binance_coverage_manager(tmp_path, _binance_coverage_fetcher(api))
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="lacks a valid timestamp"):
+        if bounded:
+            await manager.refresh_for_lookback(start_ms=_BINANCE_COVERAGE_START_MS)
+        else:
+            await manager.refresh(start_ms=None)
+
+    _assert_binance_coverage_unproven(manager)
+    assert manager.get_events() == []
+
+
+@pytest.mark.asyncio
+async def test_binance_multipage_history_proves_lookback_coverage(tmp_path: Path):
+    start = _BINANCE_COVERAGE_START_MS
+    api = _ScriptedBinanceHistoryAPI(
+        [
+            _binance_income_row("a", start + 1_000),
+            _binance_income_row("b", start + 2_000),
+            _binance_income_row("c", start + 3_000),
+        ],
+        [
+            _binance_trade_row("t1", start + 1_000),
+            _binance_trade_row("t2", start + 2_000),
+            _binance_trade_row("t3", start + 3_000),
+        ],
+    )
+    fetcher = _binance_coverage_fetcher(api)
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+
+    assert await manager.refresh_for_lookback(start_ms=start) is True
+
+    assert {event.id for event in manager.get_events()} == {
+        "income-a",
+        "income-b",
+        "income-c",
+        "t1",
+        "t2",
+        "t3",
+    }
+    assert manager.cache.get_covered_start_ms() == start
+    assert manager.cache.get_known_gaps() == []
+    assert manager.get_coverage_status(start_ms=start, end_ms=start + 60_000)["ready"] is True
+    realized_starts = [
+        call["startTime"]
+        for call in api.income_calls
+        if call.get("incomeType") == "REALIZED_PNL" and "startTime" in call
+    ]
+    trade_starts = [call["params"]["startTime"] for call in api.trade_calls]
+    # Full pages resume on the boundary millisecond instead of skipping it.
+    assert start + 2_000 in realized_starts
+    assert start + 2_001 not in realized_starts
+    assert start + 2_000 in trade_starts
+    assert start + 2_001 not in trade_starts
+
+
+@pytest.mark.asyncio
+async def test_binance_full_page_boundary_keeps_same_millisecond_rows(tmp_path: Path):
+    start = _BINANCE_COVERAGE_START_MS
+    api = _ScriptedBinanceHistoryAPI(
+        [
+            _binance_income_row("a", start + 1_000),
+            _binance_income_row("b", start + 1_500),
+            _binance_income_row("c", start + 2_000),
+            _binance_income_row("e", start + 2_000),
+            _binance_income_row("g", start + 2_000),
+            _binance_income_row("d", start + 4_000),
+        ],
+        [
+            _binance_trade_row("a", start + 1_000),
+            _binance_trade_row("b", start + 1_500),
+            _binance_trade_row("c", start + 2_000),
+            _binance_trade_row("e", start + 2_000),
+            _binance_trade_row("g", start + 2_000),
+            _binance_trade_row("d", start + 4_000),
+        ],
+    )
+    fetcher = _binance_coverage_fetcher(api, income_limit=4, trade_limit=4)
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+
+    assert await manager.refresh_for_lookback(start_ms=start) is True
+
+    assert {event.id for event in manager.get_events()} == {
+        "income-a",
+        "income-b",
+        "income-c",
+        "income-e",
+        "income-g",
+        "income-d",
+        "a",
+        "b",
+        "c",
+        "e",
+        "g",
+        "d",
+    }
+    assert manager.cache.get_covered_start_ms() == start
+    assert manager.get_coverage_status(start_ms=start, end_ms=start + 60_000)["ready"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["income", "trades"])
+async def test_binance_saturated_page_does_not_certify_coverage(tmp_path: Path, surface: str):
+    start = _BINANCE_COVERAGE_START_MS
+    same_ms = start + 2_000
+    income_rows = [] if surface == "trades" else [
+        _binance_income_row("a", same_ms),
+        _binance_income_row("b", same_ms),
+        _binance_income_row("later", start + 4_000),
+    ]
+    trade_rows = [] if surface == "income" else [
+        _binance_trade_row("a", same_ms),
+        _binance_trade_row("b", same_ms),
+        _binance_trade_row("later", start + 4_000),
+    ]
+    fetcher = _binance_coverage_fetcher(
+        _ScriptedBinanceHistoryAPI(income_rows, trade_rows),
+        positions_provider=lambda: [] if surface == "income" else ["BTC/USDT:USDT"],
+    )
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="boundary millisecond"):
+        await manager.refresh_for_lookback(start_ms=start)
+
+    _assert_binance_coverage_unproven(manager)
+    assert manager.get_events() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["income", "trades"])
+async def test_binance_repeated_pagination_params_do_not_certify_coverage(
+    tmp_path: Path, surface: str, monkeypatch
+):
+    start = _BINANCE_COVERAGE_START_MS
+    calls = {"count": 0}
+    real_check = fem._check_pagination_progress
+    surface_name = "_fetch_income" if surface == "income" else "_fetch_symbol_trades"
+
+    def stall_on_second_page(previous, params, context):
+        if surface_name not in str(context):
+            return real_check(previous, params, context)
+        calls["count"] += 1
+        if calls["count"] > 1:
+            return None
+        return real_check(previous, params, context)
+
+    monkeypatch.setattr(fem, "_check_pagination_progress", stall_on_second_page)
+    income_rows = [] if surface == "trades" else [
+        _binance_income_row("a", start + 1_000),
+        _binance_income_row("b", start + 2_000),
+    ]
+    trade_rows = [] if surface == "income" else [
+        _binance_trade_row("t1", start + 1_000),
+        _binance_trade_row("t2", start + 2_000),
+    ]
+    fetcher = _binance_coverage_fetcher(
+        _ScriptedBinanceHistoryAPI(income_rows, trade_rows),
+        positions_provider=lambda: [] if surface == "income" else ["BTC/USDT:USDT"],
+    )
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="repeated the same parameters"):
+        await manager.refresh_for_lookback(start_ms=start)
+
+    _assert_binance_coverage_unproven(manager)
+    assert manager.get_events() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["income", "trades"])
+async def test_binance_unbounded_full_page_does_not_certify_coverage(tmp_path: Path, surface: str):
+    start = _BINANCE_COVERAGE_START_MS
+    income_rows = [_binance_income_row("only", start)] if surface == "income" else []
+    trade_rows = [_binance_trade_row("only", start)] if surface == "trades" else []
+    fetcher = _binance_coverage_fetcher(
+        _ScriptedBinanceHistoryAPI(income_rows, trade_rows),
+        income_limit=1,
+        trade_limit=1,
+        positions_provider=(lambda: ["BTC/USDT:USDT"]) if surface == "trades" else (lambda: []),
+    )
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="without a time bound"):
+        await manager.refresh(start_ms=None, end_ms=None)
+
+    _assert_binance_coverage_unproven(manager)
+
+
+def _binance_advancing_rows(start: int, count: int = 5):
+    income = [
+        _binance_income_row(chr(ord("a") + index), start + (index + 1) * 1_000)
+        for index in range(count)
+    ]
+    trades = [
+        _binance_trade_row(f"t{index + 1}", start + (index + 1) * 1_000)
+        for index in range(count)
+    ]
+    return income, trades
+
+
+def _assert_binance_omitted_range_not_full_history(manager: FillEventsManager) -> None:
+    assert manager.get_history_scope() != "all"
+    assert manager.cache.get_covered_start_ms() == 0
+    status = manager.get_coverage_status(start_ms=None)
+    assert status["ready"] is False
+    assert status["reason"] == "full_history_scope_not_proven"
+
+
+def _history_scope_manager(tmp_path: Path, exchange: str) -> FillEventsManager:
+    return FillEventsManager(
+        exchange=exchange,
+        user="fixture",
+        fetcher=_StaticFetcher([]),
+        cache_path=tmp_path / exchange,
+    )
+
+
+@pytest.mark.parametrize(
+    "exchange",
+    [
+        "binance",
+        "Binance",
+        " binance ",
+        "binanceusdm",
+        "bitget",
+        "bybit",
+        "gateio",
+        "gate",
+        "hyperliquid",
+        "kucoin",
+        "kucoinfutures",
+        "okx",
+        "weex",
+        "WEEX",
+    ],
+)
+@pytest.mark.parametrize("scope", ["all", "ALL", " ALL ", "All"])
+def test_bounded_fill_history_rejects_full_scope(tmp_path: Path, exchange: str, scope: str):
+    manager = _history_scope_manager(tmp_path, exchange)
+    assert manager.get_history_scope() == "unknown"
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="bounded lookback"):
+        manager.set_history_scope(scope)
+    assert manager.get_history_scope() == "unknown"
+    manager.set_history_scope("window")
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="bounded lookback"):
+        manager.set_history_scope(scope)
+    assert manager.get_history_scope() == "window"
+
+
+@pytest.mark.parametrize(
+    "exchange",
+    ["binance", "bitget", "bybit", "gateio", "hyperliquid", "kucoin", "okx", "weex"],
+)
+@pytest.mark.parametrize("scope", ["window", "unknown", " WINDOW ", "Unknown"])
+def test_bounded_fill_history_accepts_window_and_unknown(
+    tmp_path: Path, exchange: str, scope: str
+):
+    manager = _history_scope_manager(tmp_path, exchange)
+    manager.set_history_scope(scope)
+    assert manager.get_history_scope() == scope.strip().lower()
+
+
+@pytest.mark.parametrize("exchange", ["fake", "bitunix", "lighter"])
+@pytest.mark.parametrize("scope", ["all", "ALL", " all "])
+def test_full_fill_history_exchanges_accept_all_scope(
+    tmp_path: Path, exchange: str, scope: str
+):
+    manager = _history_scope_manager(tmp_path, exchange)
+    manager.set_history_scope("window")
+    manager.set_history_scope(scope)
+    assert manager.get_history_scope() == "all"
+
+
+def _seed_persisted_full_history(manager: FillEventsManager) -> None:
+    """Write a current-contract cache that still claims full history."""
+    metadata = {
+        "last_refresh_ms": 0,
+        "oldest_event_ts": 0,
+        "newest_event_ts": 0,
+        "covered_start_ms": 0,
+        "known_gaps": [],
+        "history_scope": "all",
+        "pnl_contract": fem.PNL_CONTRACT_CURRENT,
+    }
+    contract = getattr(manager.cache, "_coverage_contract", None)
+    if contract is not None:
+        metadata["coverage_contract"] = contract
+    manager.cache.metadata_path.write_text(json.dumps(metadata))
+    manager.cache._metadata = None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exchange",
+    [
+        "binance",
+        "Binance",
+        "binanceusdm",
+        "bitget",
+        "bybit",
+        "gateio",
+        "gate",
+        "hyperliquid",
+        "kucoin",
+        "kucoinfutures",
+        "okx",
+        "weex",
+        "WEEX",
+    ],
+)
+async def test_persisted_full_history_scope_is_unknown_on_bounded_venues(
+    tmp_path: Path, exchange: str
+):
+    manager = _history_scope_manager(tmp_path, exchange)
+    _seed_persisted_full_history(manager)
+    await manager.ensure_loaded()
+    start_ms = 1_700_000_000_000
+    end_ms = start_ms + 60_000
+
+    assert manager.get_history_scope() == "unknown"
+    assert manager.cache.get_history_scope() == "unknown"
+    status = manager.get_coverage_status(start_ms=start_ms, end_ms=end_ms)
+    assert status["ready"] is False
+    assert status["history_scope"] == "unknown"
+    assert status["reason"] != "full_history"
+    assert manager.get_coverage_summary()["history_scope"] == "unknown"
+    # The stored field is not a certificate and is not rewritten on load.
+    assert json.loads(manager.cache.metadata_path.read_text())["history_scope"] == "all"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exchange", ["fake", "bitunix", "lighter"])
+async def test_persisted_full_history_scope_remains_on_exhaustive_venues(
+    tmp_path: Path, exchange: str
+):
+    manager = _history_scope_manager(tmp_path, exchange)
+    _seed_persisted_full_history(manager)
+    await manager.ensure_loaded()
+    start_ms = 1_700_000_000_000
+    end_ms = start_ms + 60_000
+
+    assert manager.get_history_scope() == "all"
+    status = manager.get_coverage_status(start_ms=start_ms, end_ms=end_ms)
+    assert status["ready"] is True
+    assert status["history_scope"] == "all"
+    assert status["reason"] == "full_history"
+    assert manager.get_coverage_summary()["history_scope"] == "all"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["income", "trades"])
+@pytest.mark.parametrize("newest_omitted_page", [False, True])
+async def test_binance_unbounded_full_page_paginates_default_window(
+    tmp_path: Path, surface: str, newest_omitted_page: bool
+):
+    start = _BINANCE_COVERAGE_START_MS
+    income_rows, trade_rows = _binance_advancing_rows(start)
+    if surface == "income":
+        trade_rows = []
+    else:
+        income_rows = []
+    api_cls = (
+        _NewestOmittedBinanceHistoryAPI
+        if newest_omitted_page
+        else _ScriptedBinanceHistoryAPI
+    )
+    direct_api = api_cls(income_rows, trade_rows)
+    direct = _binance_coverage_fetcher(
+        direct_api,
+        income_limit=2,
+        trade_limit=2,
+        positions_provider=(lambda: ["BTC/USDT:USDT"]) if surface == "trades" else (lambda: []),
+    )
+    if surface == "income":
+        fetched = await direct._fetch_income_by_type("REALIZED_PNL", None, None)
+        expected_ids = {f"income-{chr(ord('a') + index)}" for index in range(5)}
+    else:
+        fetched = await direct._fetch_symbol_trades("BTC/USDT:USDT", None, None)
+        expected_ids = {f"t{index + 1}" for index in range(5)}
+    assert len(fetched) == len({row["id"] for row in fetched}) == 5
+    assert {row["id"] for row in fetched} == expected_ids
+
+    api = api_cls(list(income_rows), list(trade_rows))
+    fetcher = _binance_coverage_fetcher(
+        api,
+        income_limit=2,
+        trade_limit=2,
+        positions_provider=(lambda: ["BTC/USDT:USDT"]) if surface == "trades" else (lambda: []),
+    )
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+    await manager.refresh_latest()
+
+    assert {event.id for event in manager.get_events()} == expected_ids
+    assert len(manager.get_events()) == 5
+    _assert_binance_omitted_range_not_full_history(manager)
+    window_start = (_BINANCE_COVERAGE_START_MS + 60_000) - 7 * 24 * 60 * 60 * 1000
+    if surface == "income":
+        realized_starts = [
+            call["startTime"]
+            for call in api.income_calls
+            if call.get("incomeType") == "REALIZED_PNL" and "startTime" in call
+        ]
+        assert realized_starts[0] == window_start
+    else:
+        trade_starts = [
+            call["params"]["startTime"]
+            for call in api.trade_calls
+            if "startTime" in call["params"]
+        ]
+        assert trade_starts[0] == window_start
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["income", "trades"])
+async def test_binance_unbounded_saturated_page_stays_unproven(tmp_path: Path, surface: str):
+    start = _BINANCE_COVERAGE_START_MS
+    same_ms = start + 1_000
+    income_rows = [] if surface == "trades" else [
+        _binance_income_row("a", same_ms),
+        _binance_income_row("b", same_ms),
+        _binance_income_row("later", same_ms + 5_000),
+    ]
+    trade_rows = [] if surface == "income" else [
+        _binance_trade_row("a", same_ms),
+        _binance_trade_row("b", same_ms),
+        _binance_trade_row("later", same_ms + 5_000),
+    ]
+    fetcher = _binance_coverage_fetcher(
+        _ScriptedBinanceHistoryAPI(income_rows, trade_rows),
+        income_limit=2,
+        trade_limit=2,
+        positions_provider=(lambda: ["BTC/USDT:USDT"]) if surface == "trades" else (lambda: []),
+    )
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="without a time bound"):
+        await manager.refresh_latest()
+
+    _assert_binance_coverage_unproven(manager)
+    assert manager.get_events() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["income", "trades"])
+async def test_binance_unbounded_page_outside_default_window_stays_unproven(
+    tmp_path: Path, surface: str
+):
+    now_ms = _BINANCE_COVERAGE_START_MS + 60_000
+    older = now_ms - 8 * 24 * 60 * 60 * 1000
+    income_rows = [] if surface == "trades" else [
+        _binance_income_row("old-a", older),
+        _binance_income_row("old-b", older + 1_000),
+    ]
+    trade_rows = [] if surface == "income" else [
+        _binance_trade_row("old-a", older),
+        _binance_trade_row("old-b", older + 1_000),
+    ]
+    fetcher = _binance_coverage_fetcher(
+        _ScriptedBinanceHistoryAPI(income_rows, trade_rows),
+        income_limit=2,
+        trade_limit=2,
+        positions_provider=(lambda: ["BTC/USDT:USDT"]) if surface == "trades" else (lambda: []),
+    )
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="without a time bound"):
+        await manager.refresh(start_ms=None, end_ms=None)
+
+    _assert_binance_coverage_unproven(manager)
+    assert manager.get_events() == []
+
+
+@pytest.mark.asyncio
+async def test_binance_income_since_none_until_set_does_not_raise_type_error():
+    start = _BINANCE_COVERAGE_START_MS
+    until_ms = start + 10_000
+    inside = [
+        _binance_income_row("a", start + 1_000),
+        _binance_income_row("b", start + 2_000),
+        _binance_income_row("c", start + 3_000),
+    ]
+    outside = [
+        _binance_income_row("too-old", until_ms - 8 * 24 * 60 * 60 * 1000),
+        _binance_income_row("too-new", until_ms + 1_000),
+    ]
+    api = _ScriptedBinanceHistoryAPI(inside + outside, [])
+    fetcher = _binance_coverage_fetcher(api, income_limit=2, positions_provider=lambda: [])
+
+    events = await fetcher._fetch_income_by_type("REALIZED_PNL", None, until_ms)
+
+    assert [event["id"] for event in events] == ["income-a", "income-b", "income-c"]
+    assert len(events) == len({event["id"] for event in events})
+    assert all("startTime" in call for call in api.income_calls)
+    assert api.income_calls[0]["startTime"] == max(0, until_ms - 7 * 24 * 60 * 60 * 1000)
+    assert api.income_calls[0]["endTime"] <= until_ms
+
+
+@pytest.mark.asyncio
+async def test_binance_trades_since_none_until_set_uses_seven_day_start():
+    start = _BINANCE_COVERAGE_START_MS
+    until_ms = start + 10_000
+    trades = [
+        _binance_trade_row("too-old", until_ms - 8 * 24 * 60 * 60 * 1000),
+        _binance_trade_row("inside", start + 1_000),
+        _binance_trade_row("too-new", until_ms + 1_000),
+    ]
+    api = _ScriptedBinanceHistoryAPI([], trades)
+    fetcher = _binance_coverage_fetcher(api, trade_limit=2)
+
+    fetched = await fetcher._fetch_symbol_trades("BTC/USDT:USDT", None, until_ms)
+
+    assert [trade["id"] for trade in fetched] == ["inside"]
+    assert api.trade_calls[0]["params"]["startTime"] == max(
+        0, until_ms - 7 * 24 * 60 * 60 * 1000
+    )
+    assert api.trade_calls[0]["params"]["endTime"] <= until_ms
+
+
+@pytest.mark.asyncio
+async def test_binance_short_unbounded_income_page_stays_one_request():
+    api = _ScriptedBinanceHistoryAPI(
+        [_binance_income_row("only", _BINANCE_COVERAGE_START_MS)],
+        [],
+    )
+    fetcher = _binance_coverage_fetcher(api, income_limit=2, positions_provider=lambda: [])
+
+    events = await fetcher._fetch_income_by_type("REALIZED_PNL", None, None)
+
+    assert [event["id"] for event in events] == ["income-only"]
+    assert len(api.income_calls) == 1
+    assert "startTime" not in api.income_calls[0]
+    assert "endTime" not in api.income_calls[0]
+
+
+@pytest.mark.asyncio
+async def test_binance_trade_shutdown_error_does_not_return_empty_coverage(tmp_path: Path):
+    start = _BINANCE_COVERAGE_START_MS
+    stop = {"requested": False}
+
+    class _ShutdownAPI(_ScriptedBinanceHistoryAPI):
+        async def fetch_my_trades(self, symbol, limit=None, params=None):
+            stop["requested"] = True
+            raise RuntimeError("socket closed during trade history")
+
+    fetcher = _binance_coverage_fetcher(
+        _ShutdownAPI([], []),
+        stop_requested=lambda: stop["requested"],
+        positions_provider=lambda: ["BTC/USDT:USDT"],
+    )
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+
+    with pytest.raises(RuntimeError, match="socket closed during trade history"):
+        await manager.refresh_for_lookback(start_ms=start)
+
+    _assert_binance_coverage_unproven(manager)
+    assert manager.get_events() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_name", ["positions", "open_orders"])
+async def test_binance_symbol_provider_failure_does_not_certify_coverage(
+    tmp_path: Path, provider_name: str
+):
+    start = _BINANCE_COVERAGE_START_MS
+
+    def fail():
+        raise RuntimeError(f"{provider_name} unavailable")
+
+    fetcher = _binance_coverage_fetcher(
+        _ScriptedBinanceHistoryAPI([], []),
+        positions_provider=fail if provider_name == "positions" else lambda: [],
+        open_orders_provider=fail if provider_name == "open_orders" else lambda: [],
+    )
+    manager = _binance_coverage_manager(tmp_path, fetcher)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="symbol provider failed"):
+        await manager.refresh_for_lookback(start_ms=start)
+
+    _assert_binance_coverage_unproven(manager)
+    assert manager.get_events() == []
+
+
 @pytest.mark.asyncio
 async def test_binance_fetcher_time_bounds_filtering(monkeypatch):
     """Test that events outside time bounds are filtered."""
@@ -1357,7 +2259,7 @@ def test_fee_policy_falls_back_when_mixed_fee_has_unresolved_non_quote():
                 {"currency": "BNB", "cost": 0.0001},
             ],
         },
-        fee_pct_fallback=0.0002,
+        fallback_fee_fraction=0.0002,
     )
 
     assert fee_paid == pytest.approx(-0.2)
@@ -1375,7 +2277,7 @@ def test_fee_policy_falls_back_to_configured_pct_with_contract_multiplier():
             "c_mult": 10.0,
             "fees": {"currency": "BNB", "cost": 0.0001},
         },
-        fee_pct_fallback=0.0002,
+        fallback_fee_fraction=0.0002,
     )
 
     assert fee_paid == pytest.approx(-0.4)
@@ -1391,7 +2293,7 @@ def test_fee_policy_zero_fallback_means_net_equals_gross_when_fee_unresolved():
             "price": 1000.0,
             "fees": {"currency": "BNB", "cost": 0.0001},
         },
-        fee_pct_fallback=0.0,
+        fallback_fee_fraction=0.0,
     )
 
     assert fee_paid == pytest.approx(0.0)
@@ -1406,8 +2308,8 @@ def test_fee_policy_sanity_replaces_absurd_reported_fee_with_fallback():
             "price": 1000.0,
             "fees": {"currency": "USDT", "cost": 10.0},
         },
-        fee_pct_fallback=0.0002,
-        fee_pct_sanity_abs_max=0.001,
+        fallback_fee_fraction=0.0002,
+        max_abs_fee_fraction=0.001,
     )
 
     assert fee_paid == pytest.approx(-0.2)
@@ -1461,8 +2363,8 @@ def test_fee_policy_sums_coalesced_raw_bybit_notional_before_sanity_check():
 
     fee_paid, meta = fem._normalize_fee_paid_from_payload(
         payload,
-        fee_pct_fallback=0.0002,
-        fee_pct_sanity_abs_max=0.001,
+        fallback_fee_fraction=0.0002,
+        max_abs_fee_fraction=0.001,
     )
 
     assert fee_paid == pytest.approx(-0.44935346)
@@ -1550,8 +2452,8 @@ async def test_fee_policy_warning_dedupes_and_logs_original_sanity_ratio(
         user="fee_user",
         fetcher=_StaticFetcher([]),
         cache_path=tmp_path / "fills",
-        fee_pct_fallback=0.0002,
-        fee_pct_sanity_abs_max=0.001,
+        fallback_fee_fraction=0.0002,
+        max_abs_fee_fraction=0.001,
     )
     raw = {
         "id": "duplicate-fee-event",
@@ -1592,7 +2494,7 @@ def test_fee_policy_does_not_trust_fee_source_none_over_fee_entries():
             "fee_source": fem.FEE_SOURCE_NONE,
             "fees": {"currency": "USDT", "cost": 0.25},
         },
-        fee_pct_fallback=0.0002,
+        fallback_fee_fraction=0.0002,
     )
 
     assert fee_paid == pytest.approx(-0.25)
@@ -1624,6 +2526,9 @@ async def test_fee_conversion_cache_does_not_reuse_stale_fill_age(tmp_path: Path
         cache_path=tmp_path,
         fee_conversion_max_age_ms=24 * 60 * 60 * 1000,
     )
+
+    assert await manager._fee_conversion_rate("BNB", "USD", now_ms) is None
+    assert api.calls == 0
 
     stale_fill_ts = now_ms - 2 * 24 * 60 * 60 * 1000
     assert await manager._fee_conversion_rate("BNB", "USDT", stale_fill_ts) is None
@@ -2023,7 +2928,7 @@ async def test_fill_event_cache_rejects_legacy_missing_pnl_contract(tmp_path: Pa
         user="default",
         fetcher=_StaticFetcher([]),
         cache_path=cache_dir,
-        fee_pct_sanity_abs_max=1.0,
+        max_abs_fee_fraction=1.0,
     )
 
     with pytest.raises(FillEventCacheContractError, match="legacy or missing pnl_contract"):
@@ -2057,7 +2962,7 @@ async def test_doctor_reports_unsupported_legacy_cache_without_raising(tmp_path:
         user="default",
         fetcher=_StaticFetcher([]),
         cache_path=cache_dir,
-        fee_pct_sanity_abs_max=1.0,
+        max_abs_fee_fraction=1.0,
     )
 
     report = await manager.run_doctor(auto_repair=True)
@@ -2436,14 +3341,14 @@ async def test_ensure_loaded_persists_repaired_hyperliquid_fee_notional(tmp_path
             "c_mult": 1.0,
             "raw": [
                 {
-                    "source": "fetch_my_trades",
+                    "source": "legacy",
                     "data": {
                         "cost": 106.72464,
                         "fee": {"currency": "USDC", "cost": 0.048026},
                     },
                 },
                 {
-                    "source": "fetch_my_trades",
+                    "source": "legacy",
                     "data": {
                         "cost": 257.26712,
                         "fee": {"currency": "USDC", "cost": 0.11577},
@@ -2558,7 +3463,7 @@ async def test_hyperliquid_metadata_repair_reloads_current_contract_cache(
         )
     cache_dir = tmp_path / "metadata_only_hyperliquid_aggregate"
     cache_dir.mkdir()
-    legacy_coalesced = fem._coalesce_events(components)
+    legacy_coalesced = fem._coalesce_events([early_add, late_add, close])
     if incomplete_aggregate:
         legacy_coalesced[0]["raw"] = legacy_coalesced[0]["raw"][:1]
     (cache_dir / f"{fem._day_key(components[0]['timestamp'])}.json").write_text(
@@ -2637,7 +3542,7 @@ async def test_kucoin_doctor_repairs_legacy_contract_with_backup(tmp_path: Path)
         user="default",
         fetcher=_StaticFetcher([]),
         cache_path=cache_dir,
-        fee_pct_sanity_abs_max=1.0,
+        max_abs_fee_fraction=1.0,
     )
 
     report = await manager.run_doctor(auto_repair=True)
@@ -2717,7 +3622,7 @@ async def test_kucoin_doctor_repair_applies_contract_multiplier(tmp_path: Path):
         user="default",
         fetcher=_StaticFetcher([]),
         cache_path=cache_dir,
-        fee_pct_sanity_abs_max=1.0,
+        max_abs_fee_fraction=1.0,
     )
 
     report = await manager.run_doctor(auto_repair=True)
@@ -3017,8 +3922,16 @@ async def test_bitget_fetcher_paginates_across_sparse_history(monkeypatch):
             "profit": "-1",
         }
     ]
-    raw_batches = [recent, sparse, older, []]
-    api = _FakeBitgetAPI([list(batch) for batch in raw_batches])
+    raw_batches = [recent, sparse, older]
+
+    class SparseApi(_FakeBitgetAPI):
+        async def private_mix_get_v2_mix_order_fill_history(self, params):
+            self.history_calls.append(dict(params))
+            rows = [row for batch in raw_batches for row in batch
+                    if params["startTime"] <= int(row["cTime"]) <= params["endTime"]]
+            return {"code": "00000", "data": {"fillList": rows}}
+
+    api = SparseApi([])
 
     monkeypatch.setattr("src.fill_events_manager.custom_id_to_snake", lambda value: value)
 
@@ -3036,7 +3949,7 @@ async def test_bitget_fetcher_paginates_across_sparse_history(monkeypatch):
 
     fetcher = BitgetFetcher(
         api,
-        history_limit=2,
+        history_limit=100,
         detail_calls_per_minute=5,
         now_func=lambda: end,
         symbol_resolver=resolver,
@@ -3049,8 +3962,10 @@ async def test_bitget_fetcher_paginates_across_sparse_history(monkeypatch):
         on_batch=None,
     )
     ids = [ev["id"] for ev in events]
-    assert "tid-old" in ids
-    assert len(api.history_calls) >= 3
+    assert set(ids) == {row["tradeId"] for batch in raw_batches for row in batch}
+    assert api.history_calls[-1]["startTime"] == start
+    assert all(older_call["endTime"] == recent_call["startTime"] - 1
+               for recent_call, older_call in zip(api.history_calls, api.history_calls[1:]))
 
 
 @pytest.mark.asyncio
@@ -3062,7 +3977,7 @@ async def test_bitget_fetcher_handles_empty_batches(monkeypatch):
             {
                 "tradeId": "tid-gap-old",
                 "orderId": "oid-gap-old",
-                "cTime": str(15 * day),
+                "cTime": str(12 * day),
                 "symbol": "BTCUSDT",
                 "tradeSide": "open",
                 "posMode": "hedge_mode",
@@ -3116,7 +4031,7 @@ async def test_bitget_fetcher_reuses_detail_cache(monkeypatch):
         ]
     ]
     api = _FakeBitgetAPI(fills)
-    clock = _Clock(start_ms=0)
+    clock = _Clock(start_ms=5000)
 
     monkeypatch.setattr("src.fill_events_manager.custom_id_to_snake", lambda value: value)
 
@@ -3295,6 +4210,9 @@ async def test_bitget_uta_fetcher_splits_long_lookback_into_30_day_windows(monke
         ],
         options={"uta": True},
     )
+    # UTA requests the oldest window first and keeps the final window
+    # wide enough for the venue to accept.
+    api._batches = [*reversed(api._batches), []]
     resolver = lambda s: f"{s[:-4]}/USDT:USDT" if s and s.endswith("USDT") else s
     monkeypatch.setattr("src.fill_events_manager.custom_id_to_snake", lambda value: value)
 
@@ -3313,9 +4231,10 @@ async def test_bitget_uta_fetcher_splits_long_lookback_into_30_day_windows(monke
     )
 
     assert [event["id"] for event in events] == ["exec-old", "exec-new"]
-    assert len(api.history_calls) == 2
+    assert len(api.history_calls) == 3
+    assert api.history_calls[0]["startTime"] == 0
     for call in api.history_calls:
-        assert int(call["endTime"]) - int(call["startTime"]) < 30 * day_ms
+        assert 0 < int(call["endTime"]) - int(call["startTime"]) < 30 * day_ms
 
 
 @pytest.mark.asyncio
@@ -3991,7 +4910,7 @@ async def test_bybit_fetcher_deduplicates_duplicate_exec_ids_before_coalescing()
 
     # Simulate Bybit pagination returning the same fill in two pages.
     api = _FakeBybitAPI(
-        trades_batches=[[dict(duplicated_trade)], [dict(duplicated_trade)], []],
+        trades_batches=[[{**duplicated_trade, "info": {**duplicated_trade["info"], "nextPageCursor": "second"}}], [dict(duplicated_trade)], []],
         positions_batches=[[]],
     )
     fetcher = BybitFetcher(api, trade_limit=1)
@@ -4426,7 +5345,7 @@ async def test_hyperliquid_fetcher_basic(monkeypatch):
                 "id": "tid-hl-1",
                 "timestamp": base_ts,
                 "symbol": "BTC/USDC:USDC",
-                "side": "buy",
+                "side": "sell",
                 "amount": 0.1,
                 "price": 30000.0,
                 "info": {
@@ -4441,7 +5360,7 @@ async def test_hyperliquid_fetcher_basic(monkeypatch):
                 "id": "tid-hl-1b",
                 "timestamp": base_ts,
                 "symbol": "BTC/USDC:USDC",
-                "side": "buy",
+                "side": "sell",
                 "amount": 0.2,
                 "price": 30000.0,
                 "info": {
@@ -4485,7 +5404,7 @@ async def test_hyperliquid_fetcher_uses_cache():
                 "side": "sell",
                 "amount": 0.5,
                 "price": 2000.0,
-                "info": {"closedPnl": "-2.0", "dir": "Close Short"},
+                "info": {"closedPnl": "-2.0", "dir": "Close Long"},
             }
         ]
     ]
@@ -4501,6 +5420,223 @@ async def test_hyperliquid_fetcher_uses_cache():
     event = events[0]
     assert event["client_order_id"] == "cached-id"
     assert event["pb_order_type"] == "entry_initial_normal_long"
+
+
+def _hyperliquid_flip_trade(side, start):
+    return {
+        "id": "101",
+        "timestamp": 1_700_000_000_000,
+        "symbol": "BTC/USDC:USDC",
+        "side": side,
+        "amount": 3.0,
+        "price": 100.0,
+        "cost": 300.0,
+        "fee": {"currency": "USDC", "cost": 0.20},
+        "info": {
+            "coin": "BTC",
+            "tid": 101,
+            "time": 1_700_000_000_000,
+            "side": "A" if side == "sell" else "B",
+            "startPosition": str(start),
+            "sz": "3.0",
+            "px": "100.0",
+            "closedPnl": "5.0",
+            "feeToken": "USDC",
+            "fee": "0.17",
+            "builderFee": "0.03",
+            "dir": "ambiguous display",
+        },
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side,start", [("sell", 2), ("buy", -2)])
+async def test_hyperliquid_flip_is_idempotent_through_overlap_and_restart(tmp_path, side, start):
+    trade = _hyperliquid_flip_trade(side, start)
+    timestamp = trade["timestamp"]
+    api = _FakeHyperliquidAPI([[trade], [trade], [trade], [trade]])
+    fetcher = HyperliquidFetcher(api)
+    manager = FillEventsManager(
+        exchange="hyperliquid", user="test", fetcher=fetcher, cache_path=tmp_path
+    )
+
+    for _ in range(2):
+        await manager.refresh(start_ms=timestamp - 1, end_ms=timestamp + 1)
+        close, opening = manager.get_events()
+        assert [close.id, opening.id] == ["101:close", "101:open"]
+        assert [close.source_ids, opening.source_ids] == [["101:close"], ["101:open"]]
+        assert [close.position_side, opening.position_side] == (
+            ["long", "short"] if side == "sell" else ["short", "long"]
+        )
+        assert [abs(close.qty), abs(opening.qty)] == [2.0, 1.0]
+        assert [close.psize, opening.psize] == [0.0, 1.0]
+        assert [close.pprice, opening.pprice] == [0.0, 100.0]
+        assert [close.pnl, opening.pnl] == [5.0, 0.0]
+        assert close.fee_paid == pytest.approx(-0.17 * 2 / 3)
+        assert opening.fee_paid == -0.17 - close.fee_paid
+        assert close.fee_paid + opening.fee_paid == -0.17
+        assert [close.fee_notional, opening.fee_notional] == [200.0, 100.0]
+    snapshot = manager.get_events()
+
+    restarted = FillEventsManager(
+        exchange="hyperliquid", user="test", fetcher=fetcher, cache_path=tmp_path
+    )
+    await restarted.ensure_loaded()
+    assert restarted.get_events() == snapshot
+    await restarted.refresh(start_ms=timestamp - 1, end_ms=timestamp + 1)
+    assert restarted.get_events() == snapshot
+    assert restarted._empty_refresh_proof is not None
+    await restarted.refresh(start_ms=timestamp - 1, end_ms=timestamp + 1)
+    assert restarted.get_events() == snapshot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cached_open_fee,expected_open_fee",
+    [(-0.09999999999999999, -0.1), (-0.10000000000000002, None)],
+    ids=["legacy-proportional", "tampered-by-one-ulp"],
+)
+async def test_hyperliquid_migrates_only_exact_legacy_split_fees(
+    tmp_path, cached_open_fee, expected_open_fee
+):
+    trade = _hyperliquid_flip_trade("sell", 2)
+    trade["info"]["fee"] = "0.30"
+    close, opening = HyperliquidFetcher._normalize_trade_components(trade)
+    close["fees"] = [{"currency": "USDC", "rate": None, "fee_paid": -0.3 * (2 / 3)}]
+    opening["fees"] = [{"currency": "USDC", "rate": None, "fee_paid": cached_open_fee}]
+    cache = FillEventCache(tmp_path)
+    cache.save([FillEvent.from_dict(close), FillEvent.from_dict(opening)])
+    manager = FillEventsManager(
+        exchange="hyperliquid", user="test", fetcher=_StaticFetcher([]), cache_path=tmp_path
+    )
+
+    if expected_open_fee is None:
+        with pytest.raises(FillEventCacheContractError) as exc_info:
+            await manager.ensure_loaded()
+        assert str(exc_info.value.__cause__) == (
+            "cached Hyperliquid split leg disagrees with its source"
+        )
+        assert cache.load()[1].fees == opening["fees"]
+        return
+
+    await manager.ensure_loaded()
+
+    events = manager.get_events()
+    assert [event.id for event in events] == ["101:close", "101:open"]
+    assert events[1].fees == [{"currency": "USDC", "rate": None, "fee_paid": expected_open_fee}]
+    assert sum(event.fees[0]["fee_paid"] for event in events) == -0.3
+    assert cache.load() == events
+
+
+@pytest.mark.asyncio
+async def test_hyperliquid_replays_a_legacy_flip_before_new_overlap(tmp_path):
+    trade = _hyperliquid_flip_trade("sell", 2)
+    timestamp = trade["timestamp"]
+    # Legacy cache represented the entire execution as one short opening.
+    legacy = dict(HyperliquidFetcher._normalize_trade_components(trade)[1])
+    legacy.update(
+        id="101", source_ids=["101"], qty=-3.0, pnl=5.0,
+        fees=trade["fee"], raw=[{"source": "fetch_my_trades", "data": trade}],
+    )
+    cache = FillEventCache(tmp_path)
+    cache.save([FillEvent.from_dict(legacy)])
+    fetcher = HyperliquidFetcher(_FakeHyperliquidAPI([[trade]]))
+    manager = FillEventsManager(
+        exchange="hyperliquid", user="test", fetcher=fetcher, cache_path=tmp_path
+    )
+
+    await manager.ensure_loaded()
+    assert [event.id for event in cache.load()] == ["101:close", "101:open"]
+    await manager.refresh(start_ms=timestamp - 1, end_ms=timestamp + 1)
+    assert [event.id for event in manager.get_events()] == ["101:close", "101:open"]
+    assert sum(event.fee_paid for event in manager.get_events()) == -0.17
+
+
+def test_hyperliquid_flip_fee_fallback_uses_component_notional():
+    trade = _hyperliquid_flip_trade("sell", 2)
+    trade.pop("fee")
+    trade["info"].pop("fee")
+
+    legs = HyperliquidFetcher._normalize_trade_components(trade)
+
+    fees = [
+        fem._normalize_fee_paid_from_payload(
+            leg, fallback_fee_fraction=0.001, quote_currency="USDC"
+        )[0]
+        for leg in legs
+    ]
+    assert fees == pytest.approx([-0.2, -0.1])
+
+
+@pytest.mark.asyncio
+async def test_hyperliquid_rejects_incomplete_cached_flip(tmp_path):
+    trade = _hyperliquid_flip_trade("sell", 2)
+    [close, _opening] = HyperliquidFetcher._normalize_trade_components(trade)
+    cache = FillEventCache(tmp_path)
+    cache.save([FillEvent.from_dict(close)])
+    manager = FillEventsManager(
+        exchange="hyperliquid", user="test", fetcher=_StaticFetcher([]), cache_path=tmp_path
+    )
+
+    with pytest.raises(FillEventCacheContractError, match="cached Hyperliquid position flip"):
+        await manager.ensure_loaded()
+    assert not manager.get_coverage_status(start_ms=trade["timestamp"] - 1)["ready"]
+
+
+@pytest.mark.asyncio
+async def test_hyperliquid_removes_legacy_spot_without_advancing_checkpoint(tmp_path):
+    trade = _hyperliquid_flip_trade("sell", 2)
+    [legacy, _opening] = HyperliquidFetcher._normalize_trade_components(trade)
+    trade["symbol"] = "PURR/USDC"
+    trade["info"]["coin"] = "@107"
+    legacy.update(
+        id="101", source_ids=["101"], symbol=trade["symbol"],
+        raw=[{"source": "fetch_my_trades", "data": trade}],
+    )
+    cache = FillEventCache(tmp_path)
+    cache.save([FillEvent.from_dict(legacy)])
+    cache.update_metadata_from_events(cache.load())
+    checkpoint = cache.load_metadata()["last_refresh_ms"]
+    manager = FillEventsManager(
+        exchange="hyperliquid", user="test", fetcher=_StaticFetcher([]), cache_path=tmp_path
+    )
+
+    await manager.ensure_loaded()
+    assert manager.get_events() == cache.load() == []
+    metadata = manager.cache.load_metadata()
+    assert metadata["last_refresh_ms"] == checkpoint
+    assert metadata["oldest_event_ts"] == metadata["newest_event_ts"] == 0
+
+
+@pytest.mark.asyncio
+async def test_hyperliquid_filters_spot_before_position_replay():
+    trade = _hyperliquid_flip_trade("sell", 2)
+    spot = deepcopy(trade)
+    spot["symbol"] = "PURR/USDC"
+    spot["info"]["coin"] = "@107"
+    api = _FakeHyperliquidAPI([[spot, trade]])
+    fetcher = HyperliquidFetcher(api)
+    events = await fetcher.fetch(trade["timestamp"] - 1, trade["timestamp"] + 1, {})
+    assert [event["id"] for event in events] == ["101:close", "101:open"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["closedPnl", "startPosition"])
+async def test_hyperliquid_uncertain_flip_does_not_confirm_history(tmp_path, missing):
+    trade = _hyperliquid_flip_trade("sell", 2)
+    del trade["info"][missing]
+    timestamp = trade["timestamp"]
+    manager = FillEventsManager(
+        exchange="hyperliquid", user="test",
+        fetcher=HyperliquidFetcher(_FakeHyperliquidAPI([[trade]])), cache_path=tmp_path,
+    )
+
+    with pytest.raises(fem.FillEventDataError, match="Hyperliquid"):
+        await manager.refresh(start_ms=timestamp - 1, end_ms=timestamp + 1)
+
+    assert manager.cache.load() == []
+    assert manager.cache.load_metadata()["last_refresh_ms"] == 0
+    assert not manager.get_coverage_status(start_ms=timestamp - 1)["ready"]
 
 
 # ---------------------------------------------------------------------------
@@ -4550,7 +5686,7 @@ async def test_manager_refresh_persists_and_queries(tmp_path: Path, sample_event
         user="default",
         fetcher=fetcher,
         cache_path=cache_dir,
-        fee_pct_fallback=0.0,
+        fallback_fee_fraction=0.0,
     )
 
     await manager.refresh()
@@ -4863,7 +5999,7 @@ async def test_manager_replaces_synthetic_pnl_when_authoritative_arrives(
         user="default",
         fetcher=fetcher,
         cache_path=cache_dir,
-        fee_pct_fallback=0.0,
+        fallback_fee_fraction=0.0,
     )
 
     await manager.refresh()
@@ -4959,7 +6095,7 @@ async def test_manager_reconciles_cycle_pnl_without_leaving_synthetic_anchor(
         user="default",
         fetcher=fetcher,
         cache_path=cache_dir,
-        fee_pct_fallback=0.0,
+        fallback_fee_fraction=0.0,
     )
 
     with caplog.at_level(logging.WARNING):
@@ -5086,7 +6222,7 @@ async def test_manager_reconciles_multiple_closed_cycles_from_observations(
         user="default",
         fetcher=_StaticFetcher(events, observations=observations),
         cache_path=cache_dir,
-        fee_pct_fallback=0.0,
+        fallback_fee_fraction=0.0,
     )
 
     await manager.refresh()
@@ -5366,7 +6502,7 @@ async def test_manager_targeted_repair_heals_old_degraded_pnl(tmp_path: Path):
         user="default",
         fetcher=fetcher,
         cache_path=cache_dir,
-        fee_pct_fallback=0.0,
+        fallback_fee_fraction=0.0,
     )
 
     await manager.refresh()
@@ -5578,7 +6714,7 @@ async def test_manager_synthesizes_pending_close_pnl_with_contract_value(
         user="default",
         fetcher=_StaticFetcher(events),
         cache_path=tmp_path / "fills_synthetic_exact",
-        fee_pct_sanity_abs_max=1.0,
+        max_abs_fee_fraction=1.0,
     )
 
     with caplog.at_level(logging.WARNING, logger=fem.logger.name):
@@ -5731,6 +6867,7 @@ async def test_manager_cache_load_does_not_advance_last_exchange_refresh(
             "known_gaps": [],
             "history_scope": "window",
             "pnl_contract": fem.PNL_CONTRACT_CURRENT,
+            "coverage_contract": fem.BITGET_FILL_COVERAGE_CONTRACT,
         }
     )
     fetcher = _StaticFetcher([])
@@ -6300,6 +7437,7 @@ async def test_manager_refresh_for_lookback_retries_failed_range_regardless_of_a
     cache.save([event])
     cache.save_metadata(
         {
+            "coverage_contract": "bybit_execution_pages_v1",
             "last_refresh_ms": event_ts,
             "oldest_event_ts": event_ts,
             "newest_event_ts": event_ts,
@@ -6370,6 +7508,7 @@ async def test_manager_known_gap_retry_preserves_checkpoint_when_tail_refresh_fa
     cache.save([event])
     cache.save_metadata(
         {
+            "coverage_contract": "bybit_execution_pages_v1",
             "last_refresh_ms": event_ts,
             "oldest_event_ts": event_ts,
             "newest_event_ts": event_ts,
@@ -6673,6 +7812,135 @@ async def test_manager_refresh_registers_gap_and_reraises_fetch_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("uta", [False, True], ids=["classic", "uta"])
+async def test_bitget_pagination_cap_preserves_unproven_coverage(tmp_path, uta):
+    day_ms = 24 * 60 * 60 * 1000
+    start_ms = day_ms
+    end_ms = (80 if uta else 13_000) * day_ms
+    timestamp = str(end_ms - 1)
+    if uta:
+        row = {
+            "execId": "first-fill",
+            "orderId": "first-order",
+            "createdTime": timestamp,
+            "symbol": "BTCUSDT",
+            "side": "sell",
+            "tradeSide": "open",
+            "execQty": "1",
+            "execPrice": "100",
+            "execPnl": "0",
+        }
+    else:
+        row = {
+            "tradeId": "first-fill",
+            "cTime": timestamp,
+            "symbol": "BTCUSDT",
+            "tradeSide": "open",
+            "posMode": "hedge_mode",
+            "side": "sell",
+            "baseVolume": "1",
+            "price": "100",
+            "profit": "0",
+        }
+    pages = [[dict(row, execId=str(i), createdTime=str(start_ms))] for i in range(401)] if uta else [[row]]
+    api = _FakeBitgetAPI(pages, options={"uta": uta})
+    manager = FillEventsManager(
+        exchange="bitget",
+        user="test",
+        fetcher=BitgetFetcher(api, symbol_resolver=lambda symbol: symbol, history_limit=1 if uta else 100, now_func=lambda: end_ms),
+        cache_path=tmp_path,
+    )
+
+    with pytest.raises(
+        fem.AuthoritativeSurfaceUnavailable, match=r"incomplete history after pagination cap \(400\)"
+    ):
+        await manager.refresh(start_ms=start_ms, end_ms=end_ms)
+
+    assert len(api.history_calls) == 400
+    assert manager.cache.load() == []
+    metadata = manager.cache.load_metadata()
+    assert metadata["last_refresh_ms"] == 0
+    assert not metadata.get("covered_start_ms")
+    [gap] = manager.cache.get_known_gaps()
+    assert (gap["start_ts"], gap["end_ts"], gap["reason"]) == (
+        start_ms,
+        end_ms,
+        GAP_REASON_FETCH_FAILED,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_pages", [False, True], ids=["empty_windows", "full_pages"])
+async def test_bybit_trade_pagination_cap_rejects_incomplete_history(full_pages):
+    def fetch_page(*, params):
+        return [{"timestamp": params["endTime"] - 1}] if full_pages else []
+
+    api = types.SimpleNamespace(fetch_my_trades=AsyncMock(side_effect=fetch_page))
+    fetcher = BybitFetcher(api, trade_limit=1)
+    end_ms = 1_700_000_000_000
+
+    with pytest.raises(
+        fem.AuthoritativeSurfaceUnavailable, match=r"incomplete history after pagination cap \(200\)"
+    ):
+        await fetcher.fetch(1, end_ms, {})
+
+    assert api.fetch_my_trades.await_count == 200
+
+
+@pytest.mark.asyncio
+async def test_bybit_short_final_page_crossing_start_completes_at_cap():
+    day_ms = 24 * 60 * 60 * 1000
+    start_ms = 1_700_000_000_000
+    end_ms = start_ms + 27 * day_ms // 4
+
+    def fetch_page(*, params):
+        if api.fetch_my_trades.await_count == 200:
+            return [{"timestamp": start_ms - 1}]
+        return [{"timestamp": params["endTime"] - i} for i in (1, 2)]
+
+    api = types.SimpleNamespace(fetch_my_trades=AsyncMock(side_effect=fetch_page))
+    fetcher = BybitFetcher(api, trade_limit=2)
+
+    trades = await fetcher._fetch_my_trades(start_ms, end_ms)
+
+    assert len(trades) == 399
+    assert trades[0]["timestamp"] == start_ms - 1
+    assert api.fetch_my_trades.await_count == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [False, True], ids=["unproven", "reaches_end"])
+async def test_hyperliquid_final_page_must_prove_coverage(complete):
+    def fetch_page(*, since, limit, params):
+        timestamp = since + 1
+        return [
+            {
+                "id": str(timestamp),
+                "timestamp": timestamp,
+                "symbol": "BTC/USDC:USDC",
+                "side": "buy",
+                "amount": 1.0,
+                "price": 100.0,
+                "info": {"dir": "Open Long"},
+            }
+        ]
+
+    api = types.SimpleNamespace(fetch_my_trades=AsyncMock(side_effect=fetch_page))
+    fetcher = HyperliquidFetcher(api, trade_limit=1)
+    if complete:
+        events = await fetcher.fetch(1, 200, {})
+        assert len(events) == 199
+        assert events[-1]["timestamp"] == 200
+    else:
+        with pytest.raises(
+            fem.AuthoritativeSurfaceUnavailable, match=r"incomplete history after pagination cap \(200\)"
+        ):
+            await fetcher.fetch(1, 202, {})
+
+    assert api.fetch_my_trades.await_count == 200
+
+
+@pytest.mark.asyncio
 async def test_manager_pnl_repair_failure_does_not_invalidate_fill_coverage(
     tmp_path: Path,
 ):
@@ -6834,6 +8102,17 @@ async def test_okx_fetcher_basic_fetch(monkeypatch):
     assert len(batches) >= 1
 
 
+@pytest.mark.parametrize("pos_side", [None, "", "both"])
+def test_okx_fetcher_rejects_unresolved_position_side(pos_side):
+    raw = _make_okx_fill(trade_id="tid", ts=1_000, pos_side=pos_side)
+    if pos_side is None:
+        del raw["posSide"]
+    fetcher = OkxFetcher(object())
+
+    with pytest.raises(fem.FillEventDataError, match="OKX fill posSide"):
+        fetcher._normalize_fill(raw)
+
+
 @pytest.mark.asyncio
 async def test_okx_fetcher_pagination_with_billid_cursor(monkeypatch):
     """Test pagination using billId cursor for backward traversal."""
@@ -6869,6 +8148,53 @@ async def test_okx_fetcher_pagination_with_billid_cursor(monkeypatch):
     # Second call should have 'after' param with billId from oldest fill in first batch
     assert "after" in api.fills_calls[1]
     assert api.fills_calls[1]["after"] == "bill-2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["recent", "history", "combined"])
+async def test_okx_fetcher_shares_pagination_cap_between_endpoints(scope):
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    historical = scope != "recent"
+    page_start = now_ms - (OkxFetcher._THREE_DAYS_MS if historical else 0) - 60_000
+    batches = [
+        [_make_okx_fill(trade_id=f"trade-{i}", ts=page_start - i)]
+        for i in range(400)
+    ]
+    api = _FakeOkxAPI(
+        fills_batches=[] if historical else batches,
+        fills_history_batches=batches if historical else [],
+    )
+    fetcher = OkxFetcher(api, trade_limit=1)
+    start_ms = page_start - (399 if historical else 400)
+    end_ms = page_start if scope == "history" else now_ms
+
+    # Even a full final page at the inclusive start needs a continuation.
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="pagination cap"):
+        await fetcher.fetch(start_ms, end_ms, {})
+
+    assert len(api.fills_history_calls) == (400 if historical else 0)
+    assert len(api.fills_calls) == (0 if historical else 400)
+
+
+@pytest.mark.asyncio
+async def test_okx_full_final_page_crossing_start_completes_at_cap():
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    newest_ms = now_ms - 60_000
+    batches = [
+        [_make_okx_fill(trade_id=f"trade-{i}", ts=newest_ms - 2 * i)]
+        for i in range(400)
+    ]
+    api = _FakeOkxAPI(batches)
+    fetcher = OkxFetcher(api, trade_limit=1)
+    start_ms = newest_ms - 797  # Falls between the final two fills.
+    emitted = []
+
+    events = await fetcher.fetch(start_ms, now_ms, {}, on_batch=emitted.extend)
+
+    assert len(api.fills_calls) == 400
+    assert len(events) == len(emitted) == 399
+    assert events[0]["timestamp"] == start_ms + 1
+    assert all(event["timestamp"] >= start_ms for event in emitted)
 
 
 @pytest.mark.asyncio
@@ -6913,72 +8239,94 @@ async def test_okx_fetcher_dual_endpoint_old_and_recent(monkeypatch):
     assert len(api.fills_calls) == 1
 
 
+@pytest.mark.parametrize(
+    "side,pnl,evidence,expected",
+    [
+        ("buy", "0", {"subType": "3"}, "long"),
+        ("sell", "0", {"subType": "4"}, "short"),
+        ("sell", "0", {"subType": "5"}, "long"),
+        ("buy", "0", {"subType": "6"}, "short"),
+        ("sell", "0", {"reduceOnly": "true"}, "long"),
+        ("buy", "0", {"reduceOnly": True}, "short"),
+        ("sell", "100", {}, "long"),
+        ("buy", "-50", {}, "short"),
+    ],
+)
+def test_okx_net_fill_requires_position_side_evidence(side, pnl, evidence, expected):
+    raw = _make_okx_fill("net-fill", 1_700_000_000_000, side=side, pnl=pnl, pos_side="net")
+    raw.update(evidence)
+
+    assert OkxFetcher(object())._normalize_fill(raw)["position_side"] == expected
+
+
+@pytest.mark.parametrize(
+    "pnl,evidence",
+    [
+        ("0", {}),
+        ("0", {"subType": "2", "reduceOnly": "false"}),
+        ("0", {"subType": "3"}),
+        ("0", {"subType": "4", "reduceOnly": "true"}),
+        ("5", {"subType": "4"}),
+        ("NaN", {"reduceOnly": True}),
+        ("", {"reduceOnly": True}),
+    ],
+)
+def test_okx_net_fill_rejects_ambiguous_or_contradictory_evidence(pnl, evidence):
+    raw = _make_okx_fill("net-fill", 1_700_000_000_000, side="sell", pnl=pnl, pos_side="net")
+    raw.update(evidence)
+
+    with pytest.raises(fem.FillEventDataError, match="OKX net fill"):
+        OkxFetcher(object())._normalize_fill(raw)
+
+
 @pytest.mark.asyncio
-async def test_okx_fetcher_net_mode_position_side_inference(monkeypatch):
-    """Test net mode position side inference from side + pnl."""
+async def test_okx_unattributed_net_fill_does_not_advance_coverage(tmp_path):
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-
-    fills = [
-        # Opening long: buy with no pnl -> position_side = long
-        _make_okx_fill(
-            trade_id="tid-open-long",
-            ts=now_ms - 3000,
-            side="buy",
-            pnl="0",
-            pos_side="net",
-        ),
-        # Closing long: sell with pnl -> position_side = long (was holding long)
-        _make_okx_fill(
-            trade_id="tid-close-long",
-            ts=now_ms - 2000,
-            side="sell",
-            pnl="100",
-            pos_side="net",
-        ),
-        # Opening short: sell with no pnl -> position_side = short
-        _make_okx_fill(
-            trade_id="tid-open-short",
-            ts=now_ms - 1000,
-            side="sell",
-            pnl="0",
-            pos_side="net",
-        ),
-        # Closing short: buy with pnl -> position_side = short (was holding short)
-        _make_okx_fill(
-            trade_id="tid-close-short",
-            ts=now_ms,
-            side="buy",
-            pnl="50",
-            pos_side="net",
-        ),
-    ]
-
-    api = _FakeOkxAPI([fills])
-    monkeypatch.setattr("src.fill_events_manager.custom_id_to_snake", lambda v: v or "unknown")
-
-    fetcher = OkxFetcher(api, trade_limit=100)
-    detail_cache: Dict[str, Tuple[str, str]] = {}
-
-    events = await fetcher.fetch(
-        since_ms=now_ms - 5000,
-        until_ms=now_ms + 1000,
-        detail_cache=detail_cache,
+    start_ms = now_ms - 1_000
+    valid = _make_okx_fill("valid", now_ms - 100)
+    ambiguous = _make_okx_fill("ambiguous", now_ms - 200, side="sell", pos_side="net")
+    out_of_range = _make_okx_fill("older", start_ms - 1, side="sell", pos_side="net")
+    api = _FakeOkxAPI([[valid, ambiguous], [valid, out_of_range]])
+    manager = FillEventsManager(
+        exchange="okx", user="test", fetcher=OkxFetcher(api), cache_path=tmp_path
     )
 
-    assert len(events) == 4
+    with pytest.raises(fem.FillEventDataError, match="position side is unproven"):
+        await manager.refresh(start_ms=start_ms, end_ms=now_ms)
 
-    # Check position side inference for net mode
-    open_long = next(ev for ev in events if ev["id"] == "tid-open-long")
-    assert open_long["position_side"] == "long"  # buy with no pnl = opening long
+    assert manager.cache.load() == []
+    assert manager.cache.load_metadata()["last_refresh_ms"] == 0
+    assert not manager.get_coverage_status(start_ms=start_ms, end_ms=now_ms)["ready"]
 
-    close_long = next(ev for ev in events if ev["id"] == "tid-close-long")
-    assert close_long["position_side"] == "long"  # sell with pnl = closing long
+    await manager.refresh(start_ms=start_ms, end_ms=now_ms)
 
-    open_short = next(ev for ev in events if ev["id"] == "tid-open-short")
-    assert open_short["position_side"] == "short"  # sell with no pnl = opening short
+    assert [event.id for event in manager.get_events()] == ["valid"]
+    assert manager.cache.load_metadata()["last_refresh_ms"] > 0
+    assert manager.cache.get_known_gaps() == []
 
-    close_short = next(ev for ev in events if ev["id"] == "tid-close-short")
-    assert close_short["position_side"] == "short"  # buy with pnl = closing short
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attributable", [True, False])
+async def test_cached_okx_net_zero_pnl_is_rechecked_before_replay(tmp_path, attributable):
+    raw = _make_okx_fill("net-fill", 1_700_000_000_000, side="sell", pos_side="short")
+    stale = OkxFetcher(object())._normalize_fill(raw)
+    stale["raw"][0]["data"]["posSide"] = "net"
+    if attributable:
+        stale["raw"][0]["data"]["subType"] = "5"
+    cache = FillEventCache(tmp_path)
+    cache.save([FillEvent.from_dict(stale)])
+    manager = FillEventsManager(
+        exchange="okx", user="test", fetcher=_StaticFetcher([]), cache_path=tmp_path
+    )
+
+    if attributable:
+        await manager.ensure_loaded()
+        assert manager.get_events()[0].position_side == "long"
+        assert cache.load()[0].position_side == "long"
+    else:
+        with pytest.raises(FillEventCacheContractError, match="quarantine and rebuild"):
+            await manager.ensure_loaded()
+        assert not manager.get_coverage_status(start_ms=raw["ts"])["ready"]
 
 
 @pytest.mark.asyncio
@@ -7068,8 +8416,8 @@ async def test_okx_fetcher_uses_market_contract_size_for_fee_notional(monkeypatc
     assert events[0]["c_mult"] == pytest.approx(100.0)
     fee_paid, meta = fem._normalize_fee_paid_from_payload(
         events[0],
-        fee_pct_fallback=0.0002,
-        fee_pct_sanity_abs_max=0.001,
+        fallback_fee_fraction=0.0002,
+        max_abs_fee_fraction=0.001,
     )
     assert fee_paid == pytest.approx(-0.004)
     assert meta["fee_notional"] == pytest.approx(20.0)
@@ -7519,7 +8867,7 @@ async def test_manager_reconciles_rapid_lifecycles_by_observation_close_time(
         user="default",
         fetcher=_StaticFetcher(events, observations),
         cache_path=tmp_path / "rapid_cycles",
-        fee_pct_fallback=0.0,
+        fallback_fee_fraction=0.0,
     )
 
     await manager.refresh()
@@ -7560,7 +8908,7 @@ async def test_manager_reconciles_kucoin_net_cycle_pnl_to_gross_close_pnl(tmp_pa
         user="default",
         fetcher=_StaticFetcher(events, observations),
         cache_path=tmp_path / "net_to_gross_cycle",
-        fee_pct_sanity_abs_max=1.0,
+        max_abs_fee_fraction=1.0,
     )
 
     await manager.refresh()
@@ -7617,7 +8965,7 @@ async def test_manager_distributes_kucoin_gross_cycle_delta_across_multiple_clos
         user="default",
         fetcher=_StaticFetcher(events, observations),
         cache_path=tmp_path / "multi_close_net_to_gross",
-        fee_pct_sanity_abs_max=1.0,
+        max_abs_fee_fraction=1.0,
     )
 
     await manager.refresh()
@@ -7661,7 +9009,7 @@ async def test_manager_reconciles_out_of_order_delayed_rows_by_close_time(
         user="default",
         fetcher=_StaticFetcher(events, observations),
         cache_path=tmp_path / "out_of_order_delayed",
-        fee_pct_fallback=0.0,
+        fallback_fee_fraction=0.0,
     )
 
     await manager.refresh()
@@ -7852,7 +9200,7 @@ async def test_refresh_latest_does_not_extend_to_old_synthetic_pnl(tmp_path: Pat
         user="default",
         fetcher=fetcher,
         cache_path=tmp_path / "refresh_latest_synthetic_bound",
-        fee_pct_fallback=0.0,
+        fallback_fee_fraction=0.0,
     )
     manager._events = [FillEvent.from_dict(ev) for ev in events]
     manager._loaded = True
@@ -7962,20 +9310,22 @@ class _FakeGateioAPI:
             # Convert symbol to contract format (BTC/USDT:USDT -> BTC_USDT)
             symbol = t.get("symbol", "")
             contract = symbol.replace("/", "_").replace(":USDT", "") if symbol else ""
-            raw_trades.append(
-                {
-                    "trade_id": t.get("id") or info.get("trade_id"),
-                    "order_id": t.get("order") or info.get("order_id"),
-                    "create_time": str(ts_s),
-                    "contract": contract,
-                    "size": size,
-                    "price": float(t.get("price") or info.get("price") or 0),
-                    "fee": float(t.get("fee", {}).get("cost", 0)) if t.get("fee") else 0,
-                    "text": info.get("text", ""),
-                    "close_size": float(info.get("close_size", 0)),
-                    "role": "maker",
-                }
-            )
+            raw_trade = {
+                "trade_id": t.get("id") or info.get("trade_id"),
+                "order_id": t.get("order") or info.get("order_id"),
+                "create_time": str(ts_s),
+                "contract": contract,
+                "size": size,
+                "price": float(t.get("price") or info.get("price") or 0),
+                "fee": float(t.get("fee", {}).get("cost", 0)) if t.get("fee") else 0,
+                "text": info.get("text", ""),
+                "close_size": float(info.get("close_size", 0)),
+                "role": "maker",
+            }
+            reduce_only = info.get("is_reduce_only", t.get("reduceOnly", False))
+            if reduce_only:
+                raw_trade["is_reduce_only"] = reduce_only
+            raw_trades.append(raw_trade)
         return raw_trades
 
     async def fetch_closed_orders(self, params: Dict[str, Any] = None):
@@ -8172,13 +9522,15 @@ async def test_gateio_fetcher_merges_trades_with_orders(monkeypatch):
 
     assert len(events) == 2
 
-    # Check entry trade
+    # Check entry trade. Missing finished-order pnl must not mark an entry pending.
     entry = events[0]
     assert entry["id"] == "trade-1"
     assert entry["pnl"] == pytest.approx(0.0)
     assert entry["fees"]["cost"] == pytest.approx(0.01)
     assert entry["client_order_id"] == "entry_initial_normal_long"
     assert entry["position_side"] == "long"
+    assert "pnl_status" not in entry
+    assert "pnl_source" not in entry
 
     # Check close trade
     close = events[1]
@@ -8186,6 +9538,8 @@ async def test_gateio_fetcher_merges_trades_with_orders(monkeypatch):
     assert close["pnl"] == pytest.approx(10.5)
     assert close["fees"]["cost"] == pytest.approx(0.01)
     assert close["position_side"] == "long"  # Closing a long position
+    assert close["pnl_status"] == "complete"
+    assert close["pnl_source"] == "authoritative"
 
 
 @pytest.mark.asyncio
@@ -8237,10 +9591,12 @@ async def test_gateio_fetcher_distributes_pnl_proportionally(monkeypatch):
 
     assert len(events) == 2
 
-    # PnL should be distributed 30/70
+    # PnL should be distributed 30/70 and stay authoritative on every child fill.
     pnls = {ev["id"]: ev["pnl"] for ev in events}
     assert pnls["trade-1"] == pytest.approx(30.0)  # 30%
     assert pnls["trade-2"] == pytest.approx(70.0)  # 70%
+    assert {ev["pnl_status"] for ev in events} == {"complete"}
+    assert {ev["pnl_source"] for ev in events} == {"authoritative"}
 
 
 @pytest.mark.asyncio
@@ -8353,8 +9709,8 @@ async def test_gateio_fetcher_uses_market_contract_size_for_fee_notional(monkeyp
     assert events[0]["c_mult"] == pytest.approx(100.0)
     fee_paid, meta = fem._normalize_fee_paid_from_payload(
         events[0],
-        fee_pct_fallback=0.0002,
-        fee_pct_sanity_abs_max=0.001,
+        fallback_fee_fraction=0.0002,
+        max_abs_fee_fraction=0.001,
     )
     assert fee_paid == pytest.approx(-0.004)
     assert meta["fee_notional"] == pytest.approx(20.0)
@@ -8430,6 +9786,907 @@ async def test_gateio_fetcher_position_side_inference(monkeypatch):
     assert events_by_id["close-long"]["position_side"] == "long"
     assert events_by_id["entry-short"]["position_side"] == "short"
     assert events_by_id["close-short"]["position_side"] == "short"
+
+
+def _gateio_order_with_raw_pnl(
+    order_id: str,
+    pnl: Any,
+    *,
+    include_pnl: bool = True,
+    reduce_only: bool = False,
+) -> Dict[str, Any]:
+    info: Dict[str, Any] = {"id": order_id, "text": "", "is_reduce_only": reduce_only}
+    if include_pnl:
+        info["pnl"] = pnl
+    return {
+        "id": order_id,
+        "symbol": "BTC/USDT:USDT",
+        "side": "sell",
+        "amount": 1.0,
+        "timestamp": 1,
+        "clientOrderId": "",
+        "reduceOnly": reduce_only,
+        "info": info,
+    }
+
+
+def _assert_gateio_pending(event: Dict[str, Any]) -> None:
+    assert event["pnl"] == pytest.approx(0.0)
+    assert event["pnl_status"] == "pending"
+    assert event["pnl_source"] == "pending"
+    parsed = FillEvent.from_dict(event)
+    assert parsed.pnl == pytest.approx(0.0)
+    assert parsed.pnl_status == "pending"
+    assert parsed.pnl_source == "pending"
+    assert parsed.pnl_pending
+
+
+def _assert_gateio_authoritative_zero(event: Dict[str, Any]) -> None:
+    assert event["pnl"] == pytest.approx(0.0)
+    assert event["pnl_status"] == "complete"
+    assert event["pnl_source"] == "authoritative"
+    parsed = FillEvent.from_dict(event)
+    assert parsed.pnl == pytest.approx(0.0)
+    assert parsed.pnl_status == "complete"
+    assert parsed.pnl_source == "authoritative"
+    assert not parsed.pnl_pending
+
+
+def test_gateio_missing_closed_order_close_is_pending():
+    trade = _make_gateio_trade(
+        trade_id="close-1",
+        order_id="order-missing",
+        ts=1_700_000_000_000,
+        side="sell",
+        close_size=1.0,
+    )
+    events = GateioFetcher(None)._merge_trades_with_orders([trade], {}, {})
+
+    assert len(events) == 1
+    _assert_gateio_pending(events[0])
+    assert events[0]["position_side"] == "long"
+
+
+def test_gateio_reduce_only_trade_without_order_is_pending():
+    trade = _make_gateio_trade(
+        trade_id="close-1",
+        order_id="order-missing",
+        ts=1_700_000_000_000,
+        side="buy",
+        close_size=0.0,
+    )
+    trade["info"]["is_reduce_only"] = True
+    events = GateioFetcher(None)._merge_trades_with_orders([trade], {}, {})
+
+    assert len(events) == 1
+    _assert_gateio_pending(events[0])
+    assert events[0]["position_side"] == "short"
+
+
+def test_gateio_missing_order_pnl_is_distributed_as_pending():
+    trades = [
+        _make_gateio_trade(
+            trade_id="close-30",
+            order_id="order-1",
+            ts=1_700_000_000_000,
+            side="sell",
+            amount=30.0,
+            close_size=30.0,
+        ),
+        _make_gateio_trade(
+            trade_id="close-70",
+            order_id="order-1",
+            ts=1_700_000_000_100,
+            side="sell",
+            amount=70.0,
+            close_size=70.0,
+        ),
+    ]
+    events = GateioFetcher(None)._merge_trades_with_orders(trades, {}, {})
+
+    assert len(events) == 2
+    assert {event["pnl"] for event in events} == {0.0}
+    assert {event["pnl_status"] for event in events} == {"pending"}
+    assert {event["pnl_source"] for event in events} == {"pending"}
+
+
+@pytest.mark.parametrize(
+    "pnl",
+    [None, "", " ", "nan", "inf", "-inf", float("nan"), float("inf"), "not-a-number", True],
+)
+def test_gateio_close_without_explicit_finite_pnl_is_pending(pnl):
+    trade = _make_gateio_trade(
+        trade_id="close-1",
+        order_id="order-1",
+        ts=1_700_000_000_000,
+        side="sell",
+        close_size=2.0,
+    )
+    order = _gateio_order_with_raw_pnl("order-1", pnl, reduce_only=True)
+    events = GateioFetcher(None)._merge_trades_with_orders([trade], {"order-1": order}, {})
+
+    assert len(events) == 1
+    _assert_gateio_pending(events[0])
+
+
+def test_gateio_close_without_pnl_key_is_pending():
+    trade = _make_gateio_trade(
+        trade_id="close-1",
+        order_id="order-1",
+        ts=1_700_000_000_000,
+        side="sell",
+        close_size=1.0,
+    )
+    order = _gateio_order_with_raw_pnl("order-1", None, include_pnl=False, reduce_only=True)
+    events = GateioFetcher(None)._merge_trades_with_orders([trade], {"order-1": order}, {})
+
+    _assert_gateio_pending(events[0])
+
+
+@pytest.mark.parametrize("pnl", ["0", "0.0", 0, 0.0])
+def test_gateio_explicit_zero_close_pnl_stays_authoritative(pnl):
+    trade = _make_gateio_trade(
+        trade_id="close-1",
+        order_id="order-1",
+        ts=1_700_000_000_000,
+        side="sell",
+        close_size=1.0,
+    )
+    order = _gateio_order_with_raw_pnl("order-1", pnl, reduce_only=True)
+    events = GateioFetcher(None)._merge_trades_with_orders([trade], {"order-1": order}, {})
+
+    _assert_gateio_authoritative_zero(events[0])
+
+
+def test_gateio_entry_without_order_or_pnl_is_not_pending():
+    missing_order = _make_gateio_trade(
+        trade_id="entry-missing",
+        order_id="order-missing",
+        ts=1_700_000_000_000,
+        side="buy",
+        close_size=0.0,
+    )
+    no_pnl = _make_gateio_trade(
+        trade_id="entry-no-pnl",
+        order_id="order-1",
+        ts=1_700_000_000_100,
+        side="sell",
+        close_size=0.0,
+    )
+    order = _gateio_order_with_raw_pnl("order-1", None, include_pnl=False)
+    events = GateioFetcher(None)._merge_trades_with_orders(
+        [missing_order, no_pnl],
+        {"order-1": order},
+        {},
+    )
+
+    by_id = {event["id"]: event for event in events}
+    assert by_id["entry-missing"]["pnl"] == pytest.approx(0.0)
+    assert by_id["entry-no-pnl"]["pnl"] == pytest.approx(0.0)
+    assert by_id["entry-missing"]["position_side"] == "long"
+    assert by_id["entry-no-pnl"]["position_side"] == "short"
+    for event in events:
+        assert "pnl_status" not in event
+        assert "pnl_source" not in event
+
+
+@pytest.mark.asyncio
+async def test_gateio_fetch_short_scan_missing_reducing_order_is_unavailable():
+    now_ms = 1_700_000_000_000
+    trades = [
+        _make_gateio_trade(
+            trade_id="entry-1",
+            order_id="entry-order",
+            ts=now_ms - 100,
+            side="buy",
+            close_size=0.0,
+        ),
+        _make_gateio_trade(
+            trade_id="close-1",
+            order_id="close-order",
+            ts=now_ms - 50,
+            side="sell",
+            close_size=1.0,
+        ),
+    ]
+    api = _FakeGateioAPI([trades], [[_make_gateio_order(order_id="entry-order", ts=now_ms)]])
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="short page") as captured:
+        await fetcher.fetch(since_ms=now_ms - 1_000, until_ms=now_ms, detail_cache={})
+
+    assert captured.value.surface == "fills"
+    assert "close-order" in str(captured.value)
+
+
+@pytest.mark.asyncio
+async def test_gateio_fetch_empty_scan_missing_reduce_only_order_is_unavailable():
+    now_ms = 1_700_000_000_000
+    trade = _make_gateio_trade(
+        trade_id="close-1",
+        order_id="close-order",
+        ts=now_ms - 50,
+        side="buy",
+        close_size=0.0,
+    )
+    trade["info"]["is_reduce_only"] = True
+    api = _FakeGateioAPI([[trade]], [[]])
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="empty page"):
+        await fetcher.fetch(since_ms=now_ms - 1_000, until_ms=now_ms, detail_cache={})
+
+
+@pytest.mark.asyncio
+async def test_gateio_fetch_orders_pagination_cap_missing_reducing_order_is_unavailable():
+    pages = [
+        [
+            {"id": f"p{page}-{index}", "info": {"pnl": "0"}}
+            for index in range(100)
+        ]
+        for page in range(400)
+    ]
+    api = _FakeGateioAPI([], pages)
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="pagination cap") as captured:
+        await fetcher._fetch_orders_for_pnl({"close-order"}, {"close-order"})
+
+    assert len(api.order_calls) == 400
+    assert "1 reducing order(s) without PnL" in str(captured.value)
+
+
+@pytest.mark.asyncio
+async def test_gateio_short_scan_keeps_found_close_and_missing_entry(monkeypatch):
+    now_ms = 1_700_000_000_000
+    trades = [
+        _make_gateio_trade(
+            trade_id="entry-1",
+            order_id="entry-order",
+            ts=now_ms - 100,
+            side="buy",
+            close_size=0.0,
+        ),
+        _make_gateio_trade(
+            trade_id="close-1",
+            order_id="close-order",
+            ts=now_ms - 50,
+            side="sell",
+            amount=2.0,
+            close_size=2.0,
+        ),
+    ]
+    close_order = _gateio_order_with_raw_pnl("close-order", "0", reduce_only=True)
+    api = _FakeGateioAPI([trades], [[close_order]])
+    monkeypatch.setattr("src.fill_events_manager.custom_id_to_snake", lambda value: value or "unknown")
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    events = await fetcher.fetch(since_ms=now_ms - 1_000, until_ms=now_ms, detail_cache={})
+
+    by_id = {event["id"]: event for event in events}
+    assert "pnl_status" not in by_id["entry-1"]
+    assert "pnl_source" not in by_id["entry-1"]
+    assert by_id["entry-1"]["pnl"] == pytest.approx(0.0)
+    _assert_gateio_authoritative_zero(by_id["close-1"])
+    assert len(api.order_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_gateio_entry_only_missing_order_does_not_fail_scan():
+    now_ms = 1_700_000_000_000
+    trade = _make_gateio_trade(
+        trade_id="entry-1",
+        order_id="entry-order",
+        ts=now_ms - 100,
+        side="buy",
+        close_size=0.0,
+    )
+    api = _FakeGateioAPI([[trade]], [[]])
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    events = await fetcher.fetch(since_ms=now_ms - 1_000, until_ms=now_ms, detail_cache={})
+
+    assert len(events) == 1
+    assert events[0]["pnl"] == pytest.approx(0.0)
+    assert events[0]["position_side"] == "long"
+    assert "pnl_status" not in events[0]
+    assert "pnl_source" not in events[0]
+
+
+@pytest.mark.asyncio
+async def test_gateio_entry_only_order_without_pnl_does_not_fail_scan():
+    now_ms = 1_700_000_000_000
+    trade = _make_gateio_trade(
+        trade_id="entry-1",
+        order_id="entry-order",
+        ts=now_ms - 100,
+        side="sell",
+        close_size=0.0,
+    )
+    order = _gateio_order_with_raw_pnl("entry-order", None, include_pnl=False)
+    api = _FakeGateioAPI([[trade]], [[order]])
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    events = await fetcher.fetch(since_ms=now_ms - 1_000, until_ms=now_ms, detail_cache={})
+
+    assert len(events) == 1
+    assert events[0]["pnl"] == pytest.approx(0.0)
+    assert events[0]["position_side"] == "short"
+    assert "pnl_status" not in events[0]
+    assert "pnl_source" not in events[0]
+
+
+@pytest.mark.asyncio
+async def test_gateio_reducing_order_rate_limit_still_sleeps(monkeypatch):
+    class RateLimitedThenEmpty:
+        def __init__(self):
+            self.calls = 0
+
+        async def fetch_closed_orders(self, params=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise RateLimitExceeded("TOO_MANY_REQUESTS")
+            return []
+
+    api = RateLimitedThenEmpty()
+    sleep = AsyncMock()
+    monkeypatch.setattr(fem.asyncio, "sleep", sleep)
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="empty page"):
+        await fetcher._fetch_orders_for_pnl({"close-order"}, {"close-order"})
+
+    assert api.calls == 2
+    sleep.assert_awaited_once_with(1.0)
+
+
+class _WorkingOrderGateioAPI(_FakeGateioAPI):
+    """Fake Gate.io API with a per-order lookup for resting reducing orders."""
+
+    def __init__(
+        self,
+        trades_batches: List[List[Dict[str, Any]]],
+        orders_batches: List[List[Dict[str, Any]]],
+        lookup: Any,
+    ) -> None:
+        super().__init__(trades_batches, orders_batches)
+        self._lookup = lookup
+        self.lookup_calls: List[Tuple[str, Optional[str]]] = []
+
+    async def fetch_order(self, id: str, symbol: Optional[str] = None, params=None):
+        self.lookup_calls.append((id, symbol))
+        result = self._lookup(id, symbol) if callable(self._lookup) else self._lookup
+        if isinstance(result, BaseException):
+            raise result
+        return deepcopy(result)
+
+
+def _gateio_working_order(
+    order_id: str,
+    *,
+    symbol: str = "BTC/USDT:USDT",
+    status: str = "open",
+    raw_status: Optional[str] = None,
+    size: Any = -3,
+    left: Any = -1,
+    raw_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    return {
+        "id": order_id,
+        "symbol": symbol,
+        "status": status,
+        "reduceOnly": True,
+        "info": {
+            "id": order_id if raw_id is None else raw_id,
+            "status": status if raw_status is None else raw_status,
+            "size": size,
+            "left": left,
+            "is_reduce_only": True,
+            "text": "t-close",
+        },
+    }
+
+
+def _gateio_finished_close_order(order_id: str, pnl: Any, *, size: Any, left: Any) -> Dict[str, Any]:
+    order = _gateio_order_with_raw_pnl(order_id, pnl, reduce_only=True)
+    order["status"] = "closed"
+    order["info"].update({"status": "finished", "size": size, "left": left})
+    return order
+
+
+def _gateio_partial_close_trades(now_ms: int) -> List[Dict[str, Any]]:
+    return [
+        _make_gateio_trade(
+            trade_id="entry-1",
+            order_id="entry-order",
+            ts=now_ms - 300,
+            side="buy",
+            amount=3.0,
+            price=100.0,
+            close_size=0.0,
+        ),
+        _make_gateio_trade(
+            trade_id="close-1",
+            order_id="close-order",
+            ts=now_ms - 200,
+            side="sell",
+            amount=2.0,
+            price=110.0,
+            close_size=2.0,
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_gateio_working_partial_close_publishes_pending_structural_fill():
+    now_ms = 1_700_000_000_000
+    entry_order = _make_gateio_order(order_id="entry-order", ts=now_ms, pnl=0)
+    api = _WorkingOrderGateioAPI(
+        [_gateio_partial_close_trades(now_ms)],
+        [[entry_order]],
+        _gateio_working_order("close-order"),
+    )
+    batches: List[List[Dict[str, Any]]] = []
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    events = await fetcher.fetch(
+        since_ms=now_ms - 1_000,
+        until_ms=now_ms,
+        detail_cache={},
+        on_batch=batches.append,
+    )
+
+    assert api.lookup_calls == [("close-order", "BTC/USDT:USDT")]
+    assert [[event["id"] for event in batch] for batch in batches] == [["entry-1", "close-1"]]
+    by_id = {event["id"]: event for event in events}
+    _assert_gateio_pending(by_id["close-1"])
+    assert by_id["close-1"]["position_side"] == "long"
+    assert by_id["close-1"]["qty"] == pytest.approx(2.0)
+    assert "pnl_status" not in by_id["entry-1"]
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        fem.OrderNotFound("ORDER_NOT_FOUND"),
+        _gateio_working_order("close-order", status="closed", raw_status="finished", left=0),
+        _gateio_working_order("close-order", status="canceled", raw_status="finished"),
+        _gateio_working_order("close-order", raw_status="finished"),
+        _gateio_working_order("close-order", status="closed"),
+        _gateio_working_order("close-order", left=-3),
+        _gateio_working_order("close-order", size=None),
+        _gateio_working_order("close-order", left="nan"),
+        _gateio_working_order("close-order", left=0),
+        _gateio_working_order("close-order", left="0"),
+        _gateio_working_order("close-order", size=-3, left=1),
+        _gateio_working_order("close-order", size=3, left=-1),
+        _gateio_working_order("close-order", symbol="ETH/USDT:USDT"),
+        _gateio_working_order("other-order"),
+        _gateio_working_order("close-order", raw_id="other-order"),
+        None,
+        [],
+    ],
+    ids=[
+        "not-found",
+        "finished",
+        "cancelled",
+        "raw-finished",
+        "unified-closed",
+        "unfilled",
+        "missing-size",
+        "nonfinite-left",
+        "open-nothing-left",
+        "open-nothing-left-text",
+        "opposite-sign-left-short",
+        "opposite-sign-left-long",
+        "symbol-mismatch",
+        "id-mismatch",
+        "raw-id-mismatch",
+        "none",
+        "non-dict",
+    ],
+)
+@pytest.mark.asyncio
+async def test_gateio_missing_reducing_order_without_working_proof_fails_closed(lookup):
+    now_ms = 1_700_000_000_000
+    entry_order = _make_gateio_order(order_id="entry-order", ts=now_ms, pnl=0)
+    api = _WorkingOrderGateioAPI(
+        [_gateio_partial_close_trades(now_ms)],
+        [[entry_order]],
+        lookup,
+    )
+    batches: List[List[Dict[str, Any]]] = []
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="short page") as captured:
+        await fetcher.fetch(
+            since_ms=now_ms - 1_000,
+            until_ms=now_ms,
+            detail_cache={},
+            on_batch=batches.append,
+        )
+
+    assert captured.value.surface == "fills"
+    assert "close-order" in str(captured.value)
+    assert "working-order proof" in str(captured.value)
+    assert api.lookup_calls == [("close-order", "BTC/USDT:USDT")]
+    assert batches == []
+
+
+@pytest.mark.asyncio
+async def test_gateio_working_order_lookup_failure_fails_closed_without_error_text():
+    now_ms = 1_700_000_000_000
+    secret = "api_key=gateio-hostile-string"
+    failure = RuntimeError(secret)
+    api = _WorkingOrderGateioAPI(
+        [_gateio_partial_close_trades(now_ms)],
+        [[_make_gateio_order(order_id="entry-order", ts=now_ms, pnl=0)]],
+        failure,
+    )
+    batches: List[List[Dict[str, Any]]] = []
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="lookup failed") as captured:
+        await fetcher.fetch(
+            since_ms=now_ms - 1_000,
+            until_ms=now_ms,
+            detail_cache={},
+            on_batch=batches.append,
+        )
+
+    assert captured.value.__cause__ is failure
+    assert "error_type=RuntimeError" in str(captured.value)
+    assert secret not in str(captured.value)
+    assert batches == []
+
+
+@pytest.mark.asyncio
+async def test_gateio_rate_limited_working_order_lookup_fails_closed():
+    api = _WorkingOrderGateioAPI([], [[]], RateLimitExceeded("TOO_MANY_REQUESTS"))
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="lookup failed"):
+        await fetcher._fetch_orders_for_pnl(
+            {"close-order"},
+            {"close-order"},
+            {"close-order": {"BTC/USDT:USDT"}},
+        )
+
+
+@pytest.mark.asyncio
+async def test_gateio_working_order_proof_requires_one_known_symbol():
+    api = _WorkingOrderGateioAPI([], [[], []], _gateio_working_order("close-order"))
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    for symbols in ({"BTC/USDT:USDT", "ETH/USDT:USDT"}, {""}, set()):
+        api._orders_batches = [[]]
+        with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="empty page"):
+            await fetcher._fetch_orders_for_pnl(
+                {"close-order"}, {"close-order"}, {"close-order": symbols}
+            )
+
+    assert api.lookup_calls == []
+
+
+@pytest.mark.asyncio
+async def test_gateio_one_unproven_order_fails_closed_despite_working_peer():
+    def lookup(order_id, symbol):
+        if order_id == "resting-order":
+            return _gateio_working_order("resting-order")
+        return fem.OrderNotFound("ORDER_NOT_FOUND")
+
+    api = _WorkingOrderGateioAPI([], [[]], lookup)
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable) as captured:
+        await fetcher._fetch_orders_for_pnl(
+            {"resting-order", "lost-order"},
+            {"resting-order", "lost-order"},
+            {
+                "resting-order": {"BTC/USDT:USDT"},
+                "lost-order": {"BTC/USDT:USDT"},
+            },
+        )
+
+    assert "left 1 reducing order(s)" in str(captured.value)
+    assert "lost-order" in str(captured.value)
+    assert "resting-order" not in str(captured.value)
+
+
+@pytest.mark.asyncio
+async def test_gateio_too_many_missing_reducing_orders_skip_lookups_and_fail_closed():
+    count = fem.GATEIO_MAX_WORKING_ORDER_LOOKUPS + 1
+    order_ids = {f"close-{index}" for index in range(count)}
+    api = _WorkingOrderGateioAPI(
+        [],
+        [[]],
+        lambda order_id, symbol: _gateio_working_order(order_id),
+    )
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="empty page") as captured:
+        await fetcher._fetch_orders_for_pnl(
+            order_ids,
+            order_ids,
+            {order_id: {"BTC/USDT:USDT"} for order_id in order_ids},
+        )
+
+    assert api.lookup_calls == []
+    assert f"left {count} reducing order(s)" in str(captured.value)
+
+
+@pytest.mark.asyncio
+async def test_gateio_finished_order_pnl_uses_whole_order_fill_quantity():
+    now_ms = 1_700_000_000_000
+    later_close = _make_gateio_trade(
+        trade_id="close-2",
+        order_id="close-order",
+        ts=now_ms - 100,
+        side="sell",
+        amount=1.0,
+        price=111.0,
+        close_size=1.0,
+    )
+    first_close = _gateio_partial_close_trades(now_ms)[1]
+    finished = _gateio_finished_close_order("close-order", "30", size="-3", left="0")
+    fetcher = GateioFetcher(None)
+
+    later_only = fetcher._merge_trades_with_orders([later_close], {"close-order": finished}, {})
+    first_only = fetcher._merge_trades_with_orders([first_close], {"close-order": finished}, {})
+    both = fetcher._merge_trades_with_orders(
+        [first_close, later_close], {"close-order": finished}, {}
+    )
+
+    assert later_only[0]["pnl"] == pytest.approx(10.0)
+    assert first_only[0]["pnl"] == pytest.approx(20.0)
+    assert {event["id"]: event["pnl"] for event in both} == pytest.approx(
+        {"close-1": 20.0, "close-2": 10.0}
+    )
+    for event in later_only + first_only + both:
+        assert event["pnl_status"] == "complete"
+        assert event["pnl_source"] == "authoritative"
+
+
+@pytest.mark.parametrize(
+    ("size", "left", "expected"),
+    [
+        ("-3", "-1", 2.0),
+        ("3", "1", 2.0),
+        ("-3", "0", 3.0),
+        ("3", "0", 3.0),
+        ("-3", "1", None),
+        ("3", "-1", None),
+        ("-3", "-3", None),
+        ("0", "0", None),
+        ("0", "1", None),
+    ],
+)
+def test_gateio_order_filled_qty_rejects_contradictory_size_and_left(size, left, expected):
+    filled = fem._gateio_order_filled_qty({"size": size, "left": left})
+
+    if expected is None:
+        assert filled is None
+    else:
+        assert filled == pytest.approx(expected)
+
+
+def test_gateio_opposite_sign_left_falls_back_to_window_allocation():
+    trade = _make_gateio_trade(
+        trade_id="close-1",
+        order_id="close-order",
+        ts=1_700_000_000_000,
+        side="sell",
+        amount=2.0,
+        close_size=2.0,
+    )
+    finished = _gateio_finished_close_order("close-order", "30", size="-3", left="1")
+
+    events = GateioFetcher(None)._merge_trades_with_orders([trade], {"close-order": finished}, {})
+
+    assert events[0]["pnl"] == pytest.approx(30.0)
+
+
+def test_gateio_inconsistent_order_fill_quantity_never_over_allocates_pnl():
+    trades = [
+        _make_gateio_trade(
+            trade_id=f"close-{index}",
+            order_id="close-order",
+            ts=1_700_000_000_000 + index,
+            side="sell",
+            amount=1.0,
+            close_size=1.0,
+        )
+        for index in range(2)
+    ]
+    finished = _gateio_finished_close_order("close-order", "30", size="-1", left="0")
+
+    events = GateioFetcher(None)._merge_trades_with_orders(trades, {"close-order": finished}, {})
+
+    assert sum(event["pnl"] for event in events) == pytest.approx(30.0)
+
+
+@pytest.mark.asyncio
+async def test_gateio_working_partial_close_upgrades_after_order_finishes(tmp_path: Path):
+    now_ms = 1_700_000_000_000
+    first_trades = _gateio_partial_close_trades(now_ms)
+    later_close = _make_gateio_trade(
+        trade_id="close-2",
+        order_id="close-order",
+        ts=now_ms - 100,
+        side="sell",
+        amount=1.0,
+        price=111.0,
+        close_size=1.0,
+    )
+    entry_order = _make_gateio_order(order_id="entry-order", ts=now_ms, pnl=0)
+    finished = _gateio_finished_close_order("close-order", "30", size="-3", left="0")
+    api = _WorkingOrderGateioAPI(
+        [first_trades, first_trades + [later_close]],
+        [[entry_order], [entry_order, finished]],
+        _gateio_working_order("close-order"),
+    )
+    manager = FillEventsManager(
+        exchange="gateio",
+        user="gateio_working_close",
+        fetcher=GateioFetcher(api, trade_limit=100),
+        cache_path=tmp_path / "fills",
+    )
+
+    await manager.refresh(start_ms=now_ms - 1_000, end_ms=now_ms)
+
+    first = {event.id: event for event in manager.get_events()}
+    assert set(first) == {"entry-1", "close-1"}
+    assert first["close-1"].pnl_source != fem.PNL_SOURCE_AUTHORITATIVE
+    assert [event.id for event in manager.pending_pnl_events(first.values())] + [
+        event.id for event in manager.synthetic_pnl_events(first.values())
+    ] == ["close-1"]
+    assert api.lookup_calls == [("close-order", "BTC/USDT:USDT")]
+
+    await manager.refresh(start_ms=now_ms - 1_000, end_ms=now_ms)
+
+    second = {event.id: event for event in manager.get_events()}
+    assert set(second) == {"entry-1", "close-1", "close-2"}
+    for event_id, pnl in (("close-1", 20.0), ("close-2", 10.0)):
+        assert second[event_id].pnl == pytest.approx(pnl)
+        assert second[event_id].pnl_status == "complete"
+        assert second[event_id].pnl_source == fem.PNL_SOURCE_AUTHORITATIVE
+        assert not second[event_id].pnl_pending
+    assert manager.pending_pnl_events(second.values()) == []
+    assert manager.synthetic_pnl_events(second.values()) == []
+    assert api.lookup_calls == [("close-order", "BTC/USDT:USDT")]
+
+
+class _RawGateioTradesAPI:
+    """Return my_trades_timerange rows unchanged.
+
+    ``_FakeGateioAPI`` rewrites CCXT-like trades and can hide Gate.io's signed
+    ``size`` / ``close_size`` strings.
+    """
+
+    def __init__(
+        self,
+        raw_batches: List[List[Dict[str, Any]]],
+        orders_batches: List[List[Dict[str, Any]]],
+    ) -> None:
+        self._raw_batches = list(raw_batches)
+        self._orders_batches = list(orders_batches)
+
+    async def private_futures_get_settle_my_trades_timerange(
+        self, params: Dict[str, Any] = None
+    ):
+        if not self._raw_batches:
+            return []
+        return self._raw_batches.pop(0)
+
+    async def fetch_closed_orders(self, params: Dict[str, Any] = None):
+        if not self._orders_batches:
+            return []
+        return self._orders_batches.pop(0)
+
+
+def _gateio_raw_close_row(
+    *,
+    size: str,
+    close_size: str,
+    trade_id: str = "trade-close",
+    order_id: str = "close-order",
+    create_time: float = 1_700_000_000.0,
+) -> Dict[str, Any]:
+    """Raw Gate.io my_trades_timerange row. No ``is_reduce_only`` field."""
+    return {
+        "trade_id": trade_id,
+        "order_id": order_id,
+        "create_time": create_time,
+        "contract": "BTC_USDT",
+        "size": size,
+        "close_size": close_size,
+        "price": "50000",
+        "fee": "0.01",
+        "text": "",
+        "role": "taker",
+    }
+
+
+@pytest.mark.parametrize(
+    ("size", "close_size", "order_id"),
+    [
+        ("-1", "-1", "close-long"),
+        ("1", "1", "close-short"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_gateio_raw_signed_close_size_missing_order_is_unavailable(
+    size, close_size, order_id
+):
+    now_ms = 1_700_000_000_000
+    raw = _gateio_raw_close_row(
+        size=size,
+        close_size=close_size,
+        order_id=order_id,
+        create_time=now_ms / 1000,
+    )
+    assert "is_reduce_only" not in raw
+    api = _RawGateioTradesAPI([[raw]], [[]])
+    fetcher = GateioFetcher(api, trade_limit=100)
+
+    with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="empty page") as captured:
+        await fetcher.fetch(since_ms=now_ms - 1_000, until_ms=now_ms, detail_cache={})
+
+    assert captured.value.surface == "fills"
+    assert order_id in str(captured.value)
+
+
+@pytest.mark.parametrize(
+    ("size", "close_size", "position_side"),
+    [
+        ("-1", "-1", "long"),
+        ("1", "1", "short"),
+    ],
+)
+def test_gateio_raw_signed_close_size_missing_order_is_pending(
+    size, close_size, position_side
+):
+    raw = _gateio_raw_close_row(size=size, close_size=close_size)
+    assert "is_reduce_only" not in raw
+    fetcher = GateioFetcher(None)
+    trade = fetcher._normalize_raw_trade(raw)
+    events = fetcher._merge_trades_with_orders([trade], {}, {})
+
+    assert len(events) == 1
+    _assert_gateio_pending(events[0])
+    assert events[0]["position_side"] == position_side
+    assert events[0]["qty"] == pytest.approx(1.0)
+    assert events[0]["side"] == ("sell" if position_side == "long" else "buy")
+
+
+@pytest.mark.parametrize(
+    ("size", "close_size", "position_side", "pnl", "expected_pnl"),
+    [
+        ("-1", "-1", "long", "0", 0.0),
+        ("1", "1", "short", "0", 0.0),
+        ("-1", "-1", "long", "12.5", 12.5),
+        ("1", "1", "short", "4.5", 4.5),
+    ],
+)
+def test_gateio_raw_signed_close_size_explicit_pnl_stays_authoritative(
+    size, close_size, position_side, pnl, expected_pnl
+):
+    raw = _gateio_raw_close_row(size=size, close_size=close_size)
+    assert "is_reduce_only" not in raw
+    # Leave the finished order unmarked. reduce-only would hide a close_size sign bug.
+    order = _gateio_order_with_raw_pnl("close-order", pnl, reduce_only=False)
+    fetcher = GateioFetcher(None)
+    trade = fetcher._normalize_raw_trade(raw)
+    events = fetcher._merge_trades_with_orders([trade], {"close-order": order}, {})
+
+    assert len(events) == 1
+    event = events[0]
+    assert event["position_side"] == position_side
+    assert event["pnl"] == pytest.approx(expected_pnl)
+    assert event["pnl_status"] == "complete"
+    assert event["pnl_source"] == "authoritative"
+    if expected_pnl == 0.0:
+        _assert_gateio_authoritative_zero(event)
 
 
 # ---------------------------------------------------------------------------
@@ -8706,6 +10963,84 @@ def test_compute_psize_pprice_initial_state():
     assert result[("BTC", "long")] == (3.0, events[0]["pprice"])
 
 
+@pytest.mark.parametrize("position_side", [None, "", "unknown", "both"])
+def test_fill_reconstruction_requires_an_attributed_position_side(position_side):
+    trade = {"id": "fill", "symbol": "BTC", "side": "buy", "qty": 1.0, "price": 100.0}
+    if position_side is not None:
+        trade["position_side"] = position_side
+
+    for reconstruct in (compute_psize_pprice, fem.compute_realized_pnls_from_trades):
+        with pytest.raises(fem.FillEventDataError, match="fill position_side"):
+            reconstruct([trade])
+
+    assert "psize" not in trade
+
+
+def test_fill_event_preserves_explicit_legacy_pside():
+    event = FillEvent.from_dict(
+        {
+            "id": "fill",
+            "timestamp": 1_500,
+            "symbol": "BTC/USDC:USDC",
+            "side": "sell",
+            "qty": 1.0,
+            "price": 100.0,
+            "pnl": 0.0,
+            "pb_order_type": "unknown",
+            "pside": "SHORT",
+            "client_order_id": "",
+        }
+    )
+
+    assert event.position_side == "short"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("position_side", [None, "unknown"], ids=["missing", "unknown"])
+async def test_fill_refresh_preserves_position_side_contract_error(tmp_path, position_side):
+    fill = {
+        "id": "fill",
+        "timestamp": 1_500,
+        "symbol": "BTC/USDC:USDC",
+        "side": "sell",
+        "qty": 1.0,
+        "price": 100.0,
+        "pnl": 1.0,
+        "pb_order_type": "unknown",
+        "client_order_id": "",
+    }
+    if position_side is not None:
+        fill["position_side"] = position_side
+    manager = FillEventsManager(
+        exchange="hyperliquid", user="test", fetcher=_StaticFetcher([fill]), cache_path=tmp_path
+    )
+
+    with pytest.raises(fem.FillEventDataError, match="fill position_side"):
+        await manager.refresh(start_ms=1_000, end_ms=2_000)
+
+    assert manager.cache.load() == []
+    assert manager.cache.load_metadata()["last_refresh_ms"] == 0
+
+
+@pytest.mark.asyncio
+async def test_binance_income_only_record_preserves_unattributed_pnl(tmp_path):
+    fetcher = BinanceFetcher(api=object(), symbol_resolver=lambda symbol: symbol)
+    income = fetcher._normalize_income(
+        {"tradeId": "income", "time": 1_500, "symbol": "BTC/USDT:USDT", "income": "5"}
+    )
+    manager = FillEventsManager(
+        exchange="binance", user="test", fetcher=_StaticFetcher([income]), cache_path=tmp_path
+    )
+
+    await manager.refresh(start_ms=1_000, end_ms=2_000)
+
+    [event] = manager.cache.load()
+    assert event.position_side == "unknown"
+    assert event.psize == 0.0
+    assert event.pprice == 0.0
+    assert event.pnl == 5.0
+
+
 def test_hyperliquid_raw_start_position_overrides_wrong_reconstructed_psize():
     events = [
         {
@@ -8975,13 +11310,14 @@ def test_order_same_timestamp_fills_distinguishes_small_consecutive_links():
     ]
 
 
-def test_hyperliquid_raw_basis_propagates_through_reordered_cohort():
+@pytest.mark.parametrize("covered_start", [0, 1])
+def test_hyperliquid_raw_basis_propagates_through_reordered_cohort(covered_start):
     events = _hyperliquid_same_millisecond_events()
 
     ensure_qty_signage(events)
     order_same_timestamp_fills(events)
     compute_psize_pprice(events)
-    apply_hyperliquid_raw_psize_overrides(events)
+    apply_hyperliquid_raw_psize_overrides(events, flat_replay_start_ms=covered_start)
 
     expected_pprice = ((653.02 * 56.2462) + (2.04 * 54.439)) / 655.06
     assert events[-1]["id"] == "1109260071634171"
@@ -9043,67 +11379,545 @@ def test_hyperliquid_raw_basis_does_not_propagate_across_timestamps():
     assert events[-1]["pprice"] != pytest.approx(expected_stale_pprice)
 
 
+def _hyperliquid_raw_opening_fill(fill_id, timestamp, before, qty, price):
+    return HyperliquidFetcher._normalize_trade({
+        "id": fill_id, "symbol": "TEST/USDC:USDC", "timestamp": timestamp,
+        "side": "buy", "amount": qty, "price": price,
+        "info": {"startPosition": str(before), "dir": "Open Long"},
+    })
+
+
 @pytest.mark.parametrize(
-    "replay_start,corrupt_middle,expected_price",
-    [(2_000, False, 112.0), (2_001, False, 104.0), (2_000, True, 104.0)],
+    "replay_start,defect,expected_basis",
+    [(2_000, None, 112.0), (2_001, None, 104.0)]
+    + [(2_000, defect, 104.0) for defect in (
+        "partial", "missing_start", "negative_qty", "invalid_price", "size_mismatch",
+        "near_zero", "native_size_mismatch",
+    )],
 )
-def test_hyperliquid_covered_raw_flat_basis_survives_later_add(
-    replay_start, corrupt_middle, expected_price
-):
-    def buy(timestamp, before, qty, price):
-        return {
-            "symbol": "TEST/USDC:USDC",
-            "position_side": "long",
-            "side": "buy",
-            "timestamp": timestamp,
-            "qty": qty,
-            "price": price,
-            "raw": [
-                {
-                    "source": "fetch_my_trades",
-                    "data": {
-                        "side": "buy",
-                        "amount": qty,
-                        "price": price,
-                        "info": {"startPosition": str(before)},
-                    },
-                }
-            ],
-        }
-
-    events = [
-        buy(1_000, 0, 10.0, 100.0),  # Older generic replay residue.
-        buy(2_000, 0, 2.0, 100.0),
-        buy(3_000, 2.0, 3.0, 120.0),
-    ]
-    if corrupt_middle:
-        events[1]["raw"].append({"data": {}})
-
+def test_hyperliquid_covered_raw_flat_basis(replay_start, defect, expected_basis):
+    old = _hyperliquid_raw_opening_fill("old", 1_000, 0, 10, 100)
+    opening = _hyperliquid_raw_opening_fill("opening", 2_000, 0, 2, 100)
+    add = _hyperliquid_raw_opening_fill("add", 3_000, 2, 3, 120)
+    raw = opening["raw"][0]["data"]
+    if defect == "partial":
+        opening["raw"].append({"data": {}})
+    elif defect == "missing_start":
+        raw["info"]["startPosition"] = None
+    elif defect == "negative_qty":
+        raw["amount"] = -2
+    elif defect == "invalid_price":
+        raw["info"]["px"] = "nan"
+    elif defect == "size_mismatch":
+        raw["amount"] = 4
+    elif defect == "near_zero":
+        raw["info"]["startPosition"] = "0.0000000000001"
+    elif defect == "native_size_mismatch":
+        add["raw"][0]["data"]["info"]["startPosition"] = "2.000000000000001"
+    events = [old, opening, add]
     compute_psize_pprice(events)
     apply_hyperliquid_raw_psize_overrides(events, flat_replay_start_ms=replay_start)
-
-    assert events[-1]["psize"] == pytest.approx(5.0)
-    assert events[-1]["pprice"] == pytest.approx(expected_price)
+    assert add["pprice"] == pytest.approx(expected_basis)
 
 
+@pytest.mark.parametrize("side,sign", [("buy", 1), ("sell", -1)])
+def test_hyperliquid_covered_flip_open_leg_starts_new_basis(side, sign):
+    def trade(fill_id, timestamp, before, qty, price):
+        return HyperliquidFetcher._normalize_trade_components({
+            "id": fill_id, "timestamp": timestamp, "symbol": "TEST/USDC:USDC",
+            "side": side, "amount": qty, "price": price,
+            "info": {"startPosition": str(before), "closedPnl": "0"},
+        })
 
-def _hyperliquid_raw_opening_fill(fill_id, timestamp, before, qty, price):
-    return {
-        "id": fill_id, "symbol": "TEST/USDC:USDC", "position_side": "long",
-        "side": "buy", "timestamp": timestamp, "qty": qty, "price": price,
-        "pnl": 0.0, "pb_order_type": "entry", "client_order_id": "",
-        "raw": [{
-            "source": "fetch_my_trades",
-            "data": {
-                "side": "buy", "amount": qty, "price": price,
-                "info": {"startPosition": str(before)},
-            },
-        }],
+    events = [
+        *trade("old", 1_000, 0, 10, 100),
+        *trade("flip", 2_000, -sign, 3, 100),
+        *trade("add", 3_000, sign * 2, 3, 120),
+    ]
+    ensure_qty_signage(events)
+    order_same_timestamp_fills(events)
+    compute_psize_pprice(events)
+    apply_hyperliquid_raw_psize_overrides(events, flat_replay_start_ms=2_000)
+    assert [event["id"] for event in events] == ["old", "flip:close", "flip:open", "add"]
+    assert events[-1]["pprice"] == 112
+
+
+def test_hyperliquid_covered_basis_stops_at_unproven_chain():
+    old = _hyperliquid_raw_opening_fill("old", 1_000, 0, 10, 100)
+    opening = _hyperliquid_raw_opening_fill("opening", 2_000, 0, 2, 100)
+    boundary = _hyperliquid_raw_opening_fill("second-open", 2_000, 0, 3, 105)
+    add = _hyperliquid_raw_opening_fill("add", 4_000, 3, 3, 120)
+    events = [old, opening, boundary, add]
+    ensure_qty_signage(events)
+    compute_psize_pprice(events)
+    expected = add["pprice"]
+    apply_hyperliquid_raw_psize_overrides(events, flat_replay_start_ms=2_000)
+    assert add["pprice"] == expected
+
+
+def _hyperliquid_position_fill(fill_id, timestamp, before, delta, price, closed_pnl="0"):
+    """Normalized Hyperliquid perpetual execution from signed native sizes."""
+    return HyperliquidFetcher._normalize_trade_components({
+        "id": fill_id, "symbol": "TEST/USDC:USDC", "timestamp": timestamp,
+        "side": "buy" if float(delta) > 0 else "sell", "amount": abs(float(delta)),
+        "price": price,
+        "info": {"startPosition": str(before), "closedPnl": closed_pnl},
+    })
+
+
+def _replay_hyperliquid_fills(events, flat_replay_start_ms):
+    """Annotate like the manager; return the generic best-effort pprices."""
+    ensure_qty_signage(events)
+    order_same_timestamp_fills(events)
+    compute_psize_pprice(events)
+    fallback = [event["pprice"] for event in events]
+    apply_hyperliquid_raw_psize_overrides(events, flat_replay_start_ms=flat_replay_start_ms)
+    return fallback
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_hyperliquid_covered_partial_close_carries_flat_basis_to_later_add(sign):
+    fill = _hyperliquid_position_fill
+    events = [
+        # Older unrecovered history leaves the generic replay drifted.
+        *fill("old", 1_000, 0, sign * 10, 100),
+        *fill("open", 2_000, 0, sign * 2, 100),
+        *fill("add", 3_000, sign * 2, sign * 3, 120),
+        *fill("close", 4_000, sign * 5, -sign * 2, 130, str(sign * 2 * (130 - 112))),
+        *fill("add-after-close", 5_000, sign * 3, sign * 4, 105),
+    ]
+
+    fallback = _replay_hyperliquid_fills(events, 2_000)
+
+    assert [event["psize"] for event in events[1:]] == [2, 5, 3, 7]
+    assert [event["pprice"] for event in events[1:]] == pytest.approx([100, 112, 112, 108])
+    assert fallback[-1] != pytest.approx(108)
+
+
+@pytest.mark.parametrize(
+    "closed_pnl,expected_basis",
+    [
+        # Rounded report of the exact weighted entry: keep the exact carried basis.
+        ("18.857143", 704 / 7),
+        # Contradicts the carried basis: the exchange's closedPnl is authoritative.
+        ("16.0", 102.0),
+    ],
+)
+def test_hyperliquid_partial_close_reconciles_carried_basis_with_closed_pnl(
+    closed_pnl, expected_basis
+):
+    fill = _hyperliquid_position_fill
+    events = [
+        *fill("open", 2_000, 0, 3, 100),
+        *fill("add", 3_000, 3, 4, 101),
+        *fill("close", 4_000, 7, -2, 110, closed_pnl),
+        *fill("add-after-close", 5_000, 5, 5, 104),
+    ]
+
+    _replay_hyperliquid_fills(events, 2_000)
+
+    assert events[2]["psize"] == 5
+    assert events[2]["pprice"] == expected_basis
+    assert events[3]["pprice"] == pytest.approx((5 * expected_basis + 5 * 104) / 10)
+
+
+@pytest.mark.parametrize("closed_pnl", ["0.1", "0.10", "0.100000"])
+def test_hyperliquid_closed_pnl_tolerance_ignores_decimal_spelling(closed_pnl):
+    fill = _hyperliquid_position_fill
+    events = [
+        *fill("open", 2_000, 0, 0.02, 100),
+        # closedPnl implies entry 95, contradicting the carried basis of 100.
+        *fill("close", 3_000, 0.02, -0.01, 105, closed_pnl),
+        *fill("add", 4_000, 0.01, 0.01, 115),
+    ]
+
+    _replay_hyperliquid_fills(events, 2_000)
+
+    assert [event["psize"] for event in events] == [0.02, 0.01, 0.02]
+    assert [event["pprice"] for event in events] == pytest.approx([100, 95, 105])
+
+
+def test_hyperliquid_partial_close_keeps_exact_native_remainder():
+    fill = _hyperliquid_position_fill
+    events = [
+        *fill("old", 1_000, 0, 5, 1),
+        *fill("close", 2_000, "1000000.1", -1_000_000, 0.12, "20000.000000"),
+        *fill("add", 3_000, "0.1", 0.1, 0.12),
+    ]
+
+    _replay_hyperliquid_fills(events, 2_000)
+
+    assert [event["psize"] for event in events[1:]] == [0.1, 0.2]
+    assert [event["pprice"] for event in events[1:]] == pytest.approx([0.10, 0.11])
+
+
+@pytest.mark.parametrize("form", ["same_timestamp", "aggregated"])
+def test_hyperliquid_native_remainder_orders_large_reduction_chain(form):
+    fill = _hyperliquid_position_fill
+    large = fill("large-close", 2_000, "1000000.1", -1_000_000, 0.12, "20000")[0]
+    small = fill("small-close", 2_000, "0.1", -0.05, 0.12, "0.001")[0]
+    if form == "same_timestamp":
+        closes = [small, large]  # cached out of chain order
+    else:
+        closes = [dict(large)]
+        closes[0].update(
+            id="close", source_ids=["large-close", "small-close"], qty=1_000_000.05,
+            raw=[*small["raw"], *large["raw"]],
+        )
+    add = fill("add", 3_000, "0.05", 0.05, 0.12)[0]
+    events = [*fill("old", 1_000, 0, 5, 1), *closes, add]
+
+    _replay_hyperliquid_fills(events, 2_000)
+
+    last_close = small if form == "same_timestamp" else closes[0]
+    assert [event["id"] for event in events][1:-1] == [close["id"] for close in (
+        [large, small] if form == "same_timestamp" else closes
+    )]
+    assert last_close["psize"] == 0.05
+    assert last_close["pprice"] == pytest.approx(0.10)
+    assert add["psize"] == 0.1
+    assert add["pprice"] == pytest.approx(0.11)
+
+
+def test_hyperliquid_native_sz_takes_precedence_over_rounded_ccxt_amount():
+    fill = _hyperliquid_position_fill
+    large = fill(
+        "large-close", 2_000, "10000000000.100001", -10_000_000_000.000002, 0.12, "200000000"
+    )[0]
+    # CCXT's float amount rounds the native execution size.
+    large["raw"][0]["data"]["info"]["sz"] = "10000000000.000001"
+    small = fill("small-close", 2_000, "0.1", -0.05, 0.12, "0.001")[0]
+    add = fill("add", 3_000, "0.05", 0.05, 0.12)[0]
+    events = [*fill("old", 1_000, 0, 5, 1), small, large, add]
+
+    _replay_hyperliquid_fills(events, 2_000)
+
+    assert [event["id"] for event in events] == ["old", "large-close", "small-close", "add"]
+    assert [large["psize"], small["psize"], add["psize"]] == [0.1, 0.05, 0.1]
+    assert add["pprice"] == pytest.approx(0.11)
+
+
+def test_hyperliquid_multi_component_close_uses_common_closed_pnl_interval():
+    fill = _hyperliquid_position_fill
+    # One large component implies 0.01000049 within 1e-8; four small ones imply
+    # 0.010000 within 1e-6. Only the common interval contains the true entry.
+    components = [fill("large", 2_000, 1_000, -100, 0.012, "0.199951")[0]]
+    for index in range(4):
+        start = 900 - index
+        components.append(fill(f"small-{index}", 2_000, start, -1, 0.012, "0.002")[0])
+    close = dict(components[0])
+    close.update(
+        id="close", source_ids=[event["id"] for event in components], qty=104,
+        raw=[item for event in components for item in event["raw"]],
+    )
+    add = fill("add", 3_000, 896, 4, 0.012)[0]
+    events = [*fill("old", 1_000, 0, 50, 0.02), close, add]
+
+    fallback = _replay_hyperliquid_fills(events, 2_000)
+
+    low = 0.01000049 - 1e-8 - 0.01000049e-9
+    assert close["psize"] == 896
+    assert close["pprice"] == pytest.approx(low, rel=1e-12, abs=0.0)
+    assert add["pprice"] == pytest.approx((896 * low + 4 * 0.012) / 900, rel=1e-12, abs=0.0)
+    assert add["pprice"] != pytest.approx(fallback[-1])
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_hyperliquid_covered_partial_close_proves_basis_from_closed_pnl_mid_position(sign):
+    fill = _hyperliquid_position_fill
+    events = [
+        # The cache begins mid-position: no flat opening is available.
+        *fill("old", 1_000, 0, sign * 4, 90),
+        *fill("close", 2_000, sign * 10, -sign * 4, 120, str(sign * 4 * (120 - 105))),
+        *fill("add", 3_000, sign * 6, sign * 3, 99),
+    ]
+
+    fallback = _replay_hyperliquid_fills(events, 2_000)
+
+    assert [event["psize"] for event in events[1:]] == [6, 9]
+    assert [event["pprice"] for event in events[1:]] == pytest.approx([105, 103])
+    assert fallback[-1] == pytest.approx(99)
+
+
+def _hyperliquid_reduction(timestamp, before, qty, price, closed_pnl=None):
+    fill = _hyperliquid_raw_opening_fill("close", timestamp, before, qty, price)
+    fill.update(side="sell", qty=-qty)
+    data = fill["raw"][0]["data"]
+    data["side"] = "sell"
+    if closed_pnl is not None:
+        data["info"]["closedPnl"] = closed_pnl
+    return fill
+
+
+@pytest.mark.parametrize("second_pnl", ["1", "101", "102", "0", None, "ccxt_conflict"])
+def test_hyperliquid_contradictory_reduction_cannot_carry_basis(second_pnl):
+    buy = _hyperliquid_raw_opening_fill
+    close = _hyperliquid_reduction(3, 6, 1, 101, "2")  # Implies 99, carried is 100.
+    other = _hyperliquid_reduction(3, 5, 1, 101, second_pnl)
+    if second_pnl == "ccxt_conflict":
+        data = other["raw"][0]["data"]
+        data["info"]["closedPnl"] = "2"
+        data["pnl"] = 3
+    close["raw"].extend(other["raw"])
+    close["qty"] = -2
+    add = buy("add", 4, 4, 2, 115)
+    events = [buy("residue", 1, 0, 10, 89), buy("open", 2, 0, 6, 100), close, add]
+    compute_psize_pprice(events)
+    fallback = add["pprice"]
+    apply_hyperliquid_raw_psize_overrides(events, flat_replay_start_ms=2)
+    assert add["psize"] == 6
+    assert add["pprice"] == fallback
+
+
+@pytest.mark.parametrize("price,keep", [(100, True), (101, False)])
+def test_hyperliquid_zero_pnl_confirms_only_carried_breakeven(price, keep):
+    buy = _hyperliquid_raw_opening_fill
+    close = _hyperliquid_reduction(3, 6, 2, price, "0")
+    add = buy("add", 4, 4, 2, 115)
+    events = [buy("residue", 1, 0, 10, 89), buy("open", 2, 0, 6, 100), close, add]
+    compute_psize_pprice(events)
+    fallback = add["pprice"]
+    apply_hyperliquid_raw_psize_overrides(events, flat_replay_start_ms=2)
+    assert add["pprice"] == (105 if keep else fallback)
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+def test_hyperliquid_empty_native_pnl_uses_reported_ccxt_pnl(empty):
+    close = _hyperliquid_reduction(2, 6, 2, 101)
+    trade = close["raw"][0]["data"]
+    trade["info"]["closedPnl"] = empty
+    trade["pnl"] = 4
+    add = _hyperliquid_raw_opening_fill("add", 2, 4, 4, 105)
+    later = _hyperliquid_raw_opening_fill("later", 3, 8, 2, 109)
+    fallback = _replay_hyperliquid_fills([close, add, later], 2)
+    assert (close["psize"], close["pprice"]) == (4, 99)
+    assert add["pprice"] == 102
+    assert later["pprice"] == fallback[-1]
+    flip = _hyperliquid_flip_trade("sell", 2)
+    flip["info"]["closedPnl"] = empty
+    flip["pnl"] = 4
+    assert [leg["pnl"] for leg in HyperliquidFetcher._normalize_trade_components(flip)] == [4, 0]
+
+
+def test_hyperliquid_tiny_proven_partial_close_keeps_basis():
+    close = _hyperliquid_reduction(2, "1.000000000001", 1, 105, "5")
+    apply_hyperliquid_raw_psize_overrides([close], flat_replay_start_ms=2)
+    assert (close["psize"], close["pprice"]) == (1e-12, 100)
+
+
+def test_hyperliquid_legacy_aggregate_restores_flip_after_reconciliation():
+    flip = _hyperliquid_flip_trade("sell", 2)
+    reduction = deepcopy(flip)
+    reduction["id"] = reduction["info"]["tid"] = "100"
+    reduction["info"]["startPosition"] = "5"
+    aggregate = {
+        "id": "100+101", "source_ids": ["100", "101"], "timestamp": flip["timestamp"],
+        "symbol": flip["symbol"], "side": "sell", "position_side": "long",
+        "qty": -6, "price": 100, "pnl": 10, "fees": {"currency": "USDC", "cost": 0.34},
+        "raw": [{"source": "fetch_my_trades", "data": trade} for trade in (reduction, flip)],
     }
+    restored = fem._expand_hyperliquid_coalesced_events([aggregate])
+    assert [row["id"] for row in restored] == ["100", "101:close", "101:open"]
+    assert [row["pnl"] for row in restored] == [5, 5, 0]
+    assert [row["position_side"] for row in restored] == ["long", "long", "short"]
+
+
+def test_hyperliquid_same_millisecond_flip_orders_both_sides():
+    trade = _hyperliquid_flip_trade("buy", -2)
+    close, opening = HyperliquidFetcher._normalize_trade_components(trade)
+    ts = trade["timestamp"]
+    add = _hyperliquid_raw_opening_fill("add", ts, 1, 2, 115)
+    add["symbol"] = trade["symbol"]
+    later = deepcopy(add)
+    later.update(id="later", timestamp=ts + 1)
+    later["raw"][0]["data"]["info"]["startPosition"] = "3"
+    [preceding] = _hyperliquid_position_fill("cover-short", ts, -3, 1, 100, "2")
+    preceding["symbol"] = trade["symbol"]
+    events = [add, close, opening, preceding, later]
+    ensure_qty_signage(events)
+    order_same_timestamp_fills(events)
+    compute_psize_pprice(events)
+    apply_hyperliquid_raw_psize_overrides(events, flat_replay_start_ms=ts)
+    assert [ev["id"] for ev in events if ev["position_side"] == "short"] == [
+        "cover-short", "101:close"
+    ]
+    assert [ev["id"] for ev in events if ev["position_side"] == "long"] == [
+        "101:open", "add", "later"
+    ]
+    assert (preceding["psize"], preceding["pprice"]) == (2, 102)
+    assert (close["psize"], close["pprice"]) == (0, 0)
+    assert (opening["psize"], opening["pprice"]) == (1, 100)
+    assert (add["psize"], add["pprice"]) == (3, 110)
+    assert (later["psize"], later["pprice"]) == (5, 112)
+
+
+@pytest.mark.parametrize("second_close_pnl", ["-10", "0", None])
+def test_hyperliquid_consecutive_partial_closes_keep_proven_basis(second_close_pnl):
+    fill = _hyperliquid_position_fill
+    price = 100 if second_close_pnl == "0" else 90
+    second_close = fill("close-2", 4_000, 4, -1, price, second_close_pnl or "-10")
+    if second_close_pnl is None:
+        # A proven carried basis does not need closedPnl evidence.
+        del second_close[0]["raw"][0]["data"]["info"]["closedPnl"]
+    events = [
+        *fill("old", 1_000, 0, 10, 80),
+        *fill("open", 2_000, 0, 6, 100),
+        *fill("close-1", 3_000, 6, -2, 110, "20"),
+        *second_close,
+        *fill("add", 5_000, 3, 2, 106),
+    ]
+
+    _replay_hyperliquid_fills(events, 2_000)
+
+    assert [event["psize"] for event in events[1:]] == [6, 4, 3, 5]
+    assert [event["pprice"] for event in events[1:]] == pytest.approx([100, 100, 100, 102.4])
+
+
+def test_hyperliquid_full_close_resets_before_new_flat_opening():
+    fill = _hyperliquid_position_fill
+    events = [
+        *fill("old", 1_000, 0, 10, 100),
+        *fill("open", 2_000, 0, 2, 100),
+        *fill("add", 3_000, 2, 3, 120),
+        *fill("close", 4_000, 5, -5, 130, "90"),
+        *fill("reopen", 5_000, 0, 3, 90),
+        *fill("add-after-reopen", 6_000, 3, 2, 100),
+    ]
+
+    _replay_hyperliquid_fills(events, 2_000)
+
+    assert [event["psize"] for event in events[1:]] == [2, 5, 0, 3, 5]
+    assert [event["pprice"] for event in events[1:]] == pytest.approx([100, 112, 0, 90, 94])
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "gap_before_close", "native_size_mismatch", "add_size_discontinuity",
+        "ambiguous_cohort", "partial_raw", "mixed_component", "qty_mismatch",
+        "stale_after_full_close",
+    ],
+)
+def test_hyperliquid_partial_close_does_not_carry_unproven_basis(defect):
+    fill = _hyperliquid_position_fill
+    opening = fill("open", 2_000, 0, 2, 100)
+    add = fill("add", 3_000, 2, 3, 120)
+    close = fill("close", 4_000, 5, -2, 130, "36")
+    after_before, after_ts = 3, 5_000
+    flat_replay_start_ms = 2_000
+    extra = []
+    raw = close[0]["raw"]
+    if defect == "gap_before_close":
+        # An unresolved gap ends after the close: only the add is covered.
+        flat_replay_start_ms = 4_500
+    elif defect == "native_size_mismatch":
+        raw[0]["data"]["info"]["startPosition"] = "5.000000000000001"
+    elif defect == "add_size_discontinuity":
+        after_before = "3.000000000000001"
+    elif defect == "ambiguous_cohort":
+        extra = fill("other-close", 4_000, 5, -1, 130, "18")
+    elif defect == "partial_raw":
+        raw.append({"data": {}})
+    elif defect == "mixed_component":
+        mixed = fill("mixed-add", 4_000, 3, 1, 125)[0]["raw"][0]
+        raw.append(mixed)
+        after_before = 4
+    elif defect == "qty_mismatch":
+        close[0]["qty"] = 2.5
+    elif defect == "stale_after_full_close":
+        close = fill("close", 4_000, 5, -5, 130, "90")
+        after_before = 5
+    after_close = fill("add-after-close", after_ts, after_before, 4, 105)
+    events = [*fill("old", 1_000, 0, 10, 100), *opening, *add, *close, *extra, *after_close]
+
+    fallback = _replay_hyperliquid_fills(events, flat_replay_start_ms)
+
+    assert after_close[0]["pprice"] == pytest.approx(fallback[-1])
+    assert after_close[0]["pprice"] != pytest.approx(108)
+
+
+@pytest.mark.parametrize(
+    "closed_pnl", [None, "0", "0.0", "1300", "nan", "contradicts_ccxt_pnl"]
+)
+def test_hyperliquid_partial_close_without_reliable_closed_pnl_proves_no_basis(closed_pnl):
+    fill = _hyperliquid_position_fill
+    close = fill("close", 2_000, 10, -4, 120, "60")
+    info = close[0]["raw"][0]["data"]["info"]
+    if closed_pnl is None:
+        del info["closedPnl"]
+    elif closed_pnl == "contradicts_ccxt_pnl":
+        close[0]["raw"][0]["data"]["pnl"] = 61.0
+    else:
+        # "1300" implies a non-positive entry price.
+        info["closedPnl"] = closed_pnl
+    add = fill("add", 3_000, 6, 3, 99)
+    events = [*fill("old", 1_000, 0, 4, 90), *close, *add]
+
+    fallback = _replay_hyperliquid_fills(events, 2_000)
+
+    assert add[0]["psize"] == 9
+    assert add[0]["pprice"] == pytest.approx(fallback[-1]) == pytest.approx(99)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("coverage_change", ["bootstrap", "widen", "repair_gap"])
+async def test_hyperliquid_legacy_cached_flip_repair_then_partial_close_and_add(tmp_path):
+    day_ms = 86_400_000
+    flip_ms = 2 * day_ms
+
+    def trade(fill_id, timestamp, start, side, size, price, closed_pnl, direction):
+        return {
+            "id": fill_id, "symbol": "SOL/USDC:USDC", "timestamp": timestamp,
+            "side": side, "amount": float(size), "price": price,
+            "fee": {"currency": "USDC", "cost": 0.0},
+            "info": {
+                "coin": "SOL", "tid": fill_id, "time": timestamp,
+                "side": "A" if side == "sell" else "B", "startPosition": start,
+                "sz": size, "px": str(price), "closedPnl": closed_pnl, "dir": direction,
+                "feeToken": "USDC", "fee": "0.0",
+            },
+        }
+
+    flip = trade("201", flip_ms, "88.0", "sell", "438.58", 145.0, "91.5112", "Long > Short")
+    # Legacy cache represented the whole flip as one short opening.
+    legacy = dict(HyperliquidFetcher._normalize_trade_components(flip)[1])
+    legacy.update(
+        id="201", source_ids=["201"], qty=-438.58, pnl=91.5112, fees=flip["fee"],
+        raw=[{"source": "fetch_my_trades", "data": flip}], pb_order_type="unknown",
+    )
+    rows = [
+        # Uncovered older history leaves the generic short replay drifted.
+        HyperliquidFetcher._normalize_trade(
+            trade("200", day_ms, "0.0", "sell", "20.0", 160.0, "0.0", "Open Short")
+        ),
+        legacy,
+        HyperliquidFetcher._normalize_trade(
+            trade("202", flip_ms + 1_000, "-350.58", "buy", "100.58", 140.0, "502.9", "Close Short")
+        ),
+        HyperliquidFetcher._normalize_trade(
+            trade("203", flip_ms + 2_000, "-250.0", "sell", "50.0", 150.0, "0.0", "Open Short")
+        ),
+    ]
+    cache = FillEventCache(tmp_path)
+    cache.save([FillEvent.from_dict(row) for row in rows])
+    cache.mark_covered_start(flip_ms)
+    manager = FillEventsManager(
+        exchange="hyperliquid", user="test", fetcher=_StaticFetcher([]), cache_path=tmp_path
+    )
+
+    await manager.ensure_loaded()
+
+    events = manager.get_events()
+    assert [event.id for event in events] == ["200", "201:close", "201:open", "202", "203"]
+    assert [event.position_side for event in events[1:]] == ["long", "short", "short", "short"]
+    assert [abs(event.psize) for event in events[1:]] == pytest.approx([0, 350.58, 250, 300])
+    assert [event.pprice for event in events[1:]] == pytest.approx(
+        [0, 145, 145, (250 * 145 + 50 * 150) / 300]
+    )
+    assert FillEventCache(tmp_path).load()[-1].pprice == pytest.approx(events[-1].pprice)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coverage_change", ["bootstrap", "widen", "repair_gap", "duplicate_gap"])
 async def test_hyperliquid_refresh_replays_with_new_coverage(tmp_path, coverage_change):
     day_ms = 86_400_000
     opening_ms = 2 * day_ms
@@ -9112,7 +11926,7 @@ async def test_hyperliquid_refresh_replays_with_new_coverage(tmp_path, coverage_
     old = _hyperliquid_raw_opening_fill("old", day_ms, 0, 10.0, 100.0)
     opening = _hyperliquid_raw_opening_fill("opening", opening_ms, 0, 2.0, 100.0)
     add = _hyperliquid_raw_opening_fill("add", add_ms, 2.0, 3.0, 120.0)
-    repairing_gap = coverage_change == "repair_gap"
+    repairing_gap = coverage_change in {"repair_gap", "duplicate_gap"}
     cache = FillEventCache(tmp_path)
     cached = [old, opening, add] if repairing_gap else [old, add]
     cache.save([FillEvent.from_dict(fill) for fill in cached])
@@ -9122,15 +11936,25 @@ async def test_hyperliquid_refresh_replays_with_new_coverage(tmp_path, coverage_
         cache.mark_covered_start(opening_ms)
         cache.add_known_gap(opening_ms, opening_ms + 1, reason=GAP_REASON_FETCH_FAILED)
 
-    fetcher = _StaticFetcher([] if repairing_gap else [opening])
+    fetcher = _StaticFetcher([])
     manager = FillEventsManager(
         exchange="hyperliquid", user="default", fetcher=fetcher, cache_path=tmp_path,
     )
     await manager.ensure_loaded()
     assert manager.get_events()[-1].pprice != pytest.approx(112.0)
 
+    await manager.refresh()
+    assert (await manager.refresh()).replay_reused
+    fetcher.calls.clear()
+    if coverage_change != "repair_gap":
+        fetcher.events = [opening]
+
     if repairing_gap:
-        await manager.refresh_for_lookback(opening_ms, end_ms=opening_ms + 1)
+        work = await manager.refresh(
+            start_ms=opening_ms, end_ms=opening_ms + 1, mark_refreshed=False,
+        )
+        assert not work.replay_reused
+        assert work.duplicate_rows == int(coverage_change == "duplicate_gap")
         assert fetcher.calls == [(opening_ms, opening_ms + 1)]
         assert manager.cache.get_known_gaps() == []
     else:
@@ -9148,7 +11972,39 @@ async def test_hyperliquid_refresh_replays_with_new_coverage(tmp_path, coverage_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_phase", ["annotation", "coverage_write"])
+async def test_hyperliquid_partial_gap_repair_only_proves_structurally_traversed_suffix(tmp_path):
+    day = 86_400_000
+    opening_ms = 2 * day
+    rows = [
+        _hyperliquid_raw_opening_fill("old", day, 0, 10, 100),
+        _hyperliquid_raw_opening_fill("opening", opening_ms, 0, 2, 100),
+        _hyperliquid_raw_opening_fill("add", 3 * day, 2, 3, 120),
+    ]
+    cache = FillEventCache(tmp_path)
+    cache.save([FillEvent.from_dict(fill) for fill in rows])
+    cache.mark_covered_start(day)
+    cache.add_known_gap(day, opening_ms + 100, reason=GAP_REASON_FETCH_FAILED)
+    manager = FillEventsManager(
+        exchange="hyperliquid", user="test", fetcher=_StaticFetcher([]), cache_path=tmp_path,
+    )
+    await manager.ensure_loaded()
+    checkpoint = manager.cache.load_metadata()["last_refresh_ms"]
+    retry = dict(start_ms=opening_ms, end_ms=opening_ms + 100, mark_refreshed=False)
+    await manager.refresh(**retry, degraded_pnl_aux_range=(day, opening_ms))
+    assert manager.get_events()[-1].pprice == 104
+    assert manager.cache.get_known_gaps()[0]["end_ts"] == opening_ms + 100
+
+    await manager.refresh(**retry)
+    assert manager.get_events()[-1].pprice == 112
+    assert manager.cache.load()[-1].pprice == 112
+    assert manager.cache.load_metadata()["last_refresh_ms"] == checkpoint
+    assert manager.cache.get_known_gaps()[0]["end_ts"] == opening_ms
+    assert manager.get_coverage_status(start_ms=opening_ms)["ready"]
+    assert not manager.get_coverage_status(start_ms=day)["ready"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_phase", ["annotation", "day_publication", "coverage_write"])
 async def test_failed_lookback_retains_saved_fills_without_proving_coverage(
     tmp_path, monkeypatch, failure_phase
 ):
@@ -9157,11 +12013,14 @@ async def test_failed_lookback_retains_saved_fills_without_proving_coverage(
     add = _hyperliquid_raw_opening_fill("add", 3_000, 2.0, 3.0, 120.0)
     cache = FillEventCache(tmp_path)
     cache.save([FillEvent.from_dict(fill) for fill in (cached, add)])
-    fetcher = _StaticFetcher([opening])
+    fetcher = _StaticFetcher([])
     manager = FillEventsManager(
         exchange="hyperliquid", user="default", fetcher=fetcher, cache_path=tmp_path,
     )
     await manager.ensure_loaded()
+    await manager.refresh()
+    assert (await manager.refresh()).replay_reused
+    fetcher.events = [opening]
     replace_file = fem.os.replace
 
     def fail_coverage_write(src, dst):
@@ -9175,13 +12034,21 @@ async def test_failed_lookback_retains_saved_fills_without_proving_coverage(
     with monkeypatch.context() as patch:
         if failure_phase == "annotation":
             patch.setattr(fem, "compute_psize_pprice", fail_annotation)
+        elif failure_phase == "day_publication":
+            def fail_annotated_days(src, dst):
+                if dst != manager.cache.metadata_path:
+                    if any(row.get("pprice") == 112.0 for row in json.loads(src.read_text())):
+                        raise OSError("day publication failed")
+                return replace_file(src, dst)
+
+            patch.setattr(fem.os, "replace", fail_annotated_days)
         else:
             patch.setattr(fem.os, "replace", fail_coverage_write)
-        with pytest.raises(OSError, match="(annotation|coverage write) failed"):
+        with pytest.raises(OSError, match="(annotation|day publication|coverage write) failed"):
             await manager.refresh_for_lookback(2_000)
 
     assert [fill.id for fill in FillEventCache(tmp_path).load()] == ["old", "opening", "add"]
-    assert [fill.id for fill in manager.get_events()] == ["old", "opening", "add"]
+    assert [fill.id for fill in manager.get_events()] == ["old", "add"]
     assert manager.cache.get_covered_start_ms() == 0
     assert FillEventCache(tmp_path).get_covered_start_ms() == 0
     assert not manager.get_coverage_status(start_ms=2_000)["ready"]
@@ -9192,6 +12059,11 @@ async def test_failed_lookback_retains_saved_fills_without_proving_coverage(
     await manager.refresh_latest()
     assert [fill.id for fill in manager.get_events()] == ["old", "opening", "add"]
     assert manager.get_events()[-1].pprice == pytest.approx(104.0)
+    cold = FillEventsManager(
+        exchange="hyperliquid", user="default", fetcher=_StaticFetcher([]), cache_path=tmp_path,
+    )
+    await cold.ensure_loaded()
+    assert cold.get_events() == manager.get_events()
     await manager.refresh_for_lookback(2_000)
     assert manager.get_coverage_status(start_ms=2_000)["ready"]
     assert manager.get_events()[-1].pprice == pytest.approx(112.0)
@@ -9210,7 +12082,9 @@ def test_hyperliquid_raw_flat_basis_coverage_starts_after_unresolved_gap():
         }
     )
 
-    assert manager._hyperliquid_flat_replay_start_ms() == 1_501
+    assert manager._hyperliquid_flat_replay_start_ms() == 1_500
+    assert manager._hyperliquid_flat_replay_start_ms(repaired_range=(1_300, 1_500)) == 1_300
+    assert manager._hyperliquid_flat_replay_start_ms(repaired_range=(1_200, 1_400)) == 1_500
 
 
 def test_expand_hyperliquid_coalesced_event_restores_component_boundaries():
@@ -9243,7 +12117,7 @@ def test_expand_hyperliquid_coalesced_event_restores_component_boundaries():
             "startPosition": "1.0",
         }
     )
-    coalesced = fem._coalesce_events([buy_1, sell_1, buy_2])
+    coalesced = fem._coalesce_events([buy_1, buy_2, sell_1])
 
     expanded = fem._expand_hyperliquid_coalesced_events(coalesced)
 
@@ -9315,8 +12189,10 @@ def test_expand_hyperliquid_coalesced_event_rejects_unreconciled_aggregate(
         aggregate["raw"][0]["data"]["amount"] = "invalid"
     elif mismatch == "component_price":
         aggregate["raw"][0]["data"]["price"] = "NaN"
+        mismatch = "malformed_component"
     elif mismatch == "component_position_chain":
         aggregate["raw"][0]["data"]["info"]["startPosition"] = "NaN"
+        mismatch = "malformed_component"
     elif mismatch == "component_symbol":
         aggregate["raw"][0]["data"]["symbol"] = "BTC/USDC:USDC"
     elif mismatch == "component_timestamp":
@@ -9518,7 +12394,7 @@ def _write_kucoin_mislabeled_cache(cache_dir, *, position_side="long", with_entr
     cache.save([FillEvent.from_dict(row) for row in rows])
     cache.update_metadata_from_events([FillEvent.from_dict(row) for row in rows], mark_refreshed=False)
     metadata = json.loads(cache.metadata_path.read_text())
-    metadata.update(last_refresh_ms=ts + 100_000_000, covered_start_ms=ts - 1000, history_scope="all")
+    metadata.update(coverage_contract="kucoin_execution_pages_v1", last_refresh_ms=ts + 100_000_000, covered_start_ms=ts - 1000, history_scope="all")
     cache.metadata_path.write_text(json.dumps(metadata))
     return rows, metadata
 
@@ -9642,7 +12518,9 @@ async def test_kucoin_repaired_history_survives_overlap_and_delayed_cycle_reconc
 @pytest.mark.parametrize('field', ['covered_start_ms', 'oldest_event_ts', 'newest_event_ts'])
 @pytest.mark.parametrize('value', ['invalid', float('nan'), float('inf'), {'invalid': 1}])
 def test_coverage_reports_corrupt_metadata_as_unavailable(tmp_path, field, value):
-    manager = FillEventsManager(exchange='bybit', user='default', fetcher=MagicMock(),
+    # bitunix still honors history_scope=all. A bounded venue would refuse that
+    # certificate even after the corrupt bound is repaired.
+    manager = FillEventsManager(exchange='bitunix', user='default', fetcher=MagicMock(),
                                 cache_path=tmp_path / 'coverage')
     manager._loaded = True
     metadata = manager.cache.load_metadata()
@@ -9663,14 +12541,14 @@ async def test_cold_cache_normalization_classifies_invalid_metadata(tmp_path, sa
     cache_path = tmp_path / 'normalization'
     manager = FillEventsManager(exchange='example', user='default',
                                 fetcher=_StaticFetcher(sample_events), cache_path=cache_path,
-                                fee_pct_fallback=0.0)
+                                fallback_fee_fraction=0.0)
     await manager.refresh()
     metadata = manager.cache.load_metadata()
     metadata[field] = value
     manager.cache.save_metadata(metadata)
     cold = FillEventsManager(exchange='example', user='default',
                              fetcher=_StaticFetcher([]), cache_path=cache_path,
-                             fee_pct_fallback=0.0)
+                             fallback_fee_fraction=0.0)
     with pytest.raises(fem.FillEventCacheContractError, match=field):
         await cold.ensure_loaded()
     assert not cold._loaded
@@ -9729,7 +12607,7 @@ def test_fill_parser_does_not_reclassify_unrelated_programming_errors(monkeypatc
 
 
 @pytest.mark.parametrize('field,value', [
-    ('execQty', 10**1000), ('execPrice', {'bad': 1}), ('execPnl', 10**1000),
+    ('execQty', True), ('createdTime', 1000.75), ('execQty', 10**1000), ('execPrice', {'bad': 1}), ('execPnl', 10**1000),
     ('execQty', float('nan')), ('createdTime', float('inf')), ('createdTime', 10**1000),
 ])
 def test_bitget_uta_numeric_errors_use_shared_data_error(field, value):
@@ -9789,3 +12667,362 @@ async def test_kucoin_slow_fetch_remains_visible(monkeypatch, caplog, elapsed, e
         assert await fetcher.fetch(1_700_000_000_000, 1_700_000_060_000, detail_cache={}) == []
     records = [r for r in caplog.records if 'KucoinFetcher: fetched 0 trade events' in r.message]
     assert len(records) == 1 and records[0].levelno == expected
+
+
+@pytest.mark.asyncio
+async def test_fill_refresh_waits_for_disk_without_blocking_loop(tmp_path, monkeypatch):
+    import asyncio
+    from threading import Event
+
+    event = {
+        "id": "fill-1",
+        "client_order_id": "client-1",
+        "timestamp": 1_500,
+        "datetime": "",
+        "symbol": "BTC/USDC:USDC",
+        "side": "buy",
+        "qty": 1.0,
+        "price": 100.0,
+        "pnl": 0.0,
+        "fees": {"currency": "USDC", "cost": 0.01},
+        "pb_order_type": "entry_grid_normal_long",
+        "position_side": "long",
+    }
+    fetcher = _StaticFetcher([event])
+    manager = FillEventsManager(
+        exchange="hyperliquid", user="test", fetcher=fetcher, cache_path=tmp_path
+    )
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = Event()
+    original = manager.cache._stage_day_writes
+
+    def blocked_save(days):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(3), "refresh blocked the event loop"
+        return original(days)
+
+    monkeypatch.setattr(manager.cache, "_stage_day_writes", blocked_save)
+    first = asyncio.create_task(manager.refresh())
+    second = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert manager._events == []
+        assert manager.cache.load_metadata()["last_refresh_ms"] == 0
+
+        first.cancel()
+        await asyncio.sleep(0)
+        first.cancel()
+        second = asyncio.create_task(manager.refresh())
+        await asyncio.sleep(0)
+        assert len(fetcher.calls) == 1
+        assert not first.done()
+    finally:
+        release.set()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        finally:
+            if second is not None:
+                await second
+
+    assert [fill.id for fill in manager._events] == ["fill-1"]
+    assert [fill.id for fill in manager.cache.load()] == ["fill-1"]
+
+
+@pytest.mark.asyncio
+async def test_metadata_failure_does_not_skip_unpublished_fills_on_incremental_retry(
+    tmp_path, monkeypatch, sample_events
+):
+    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+    seed = dict(sample_events[0], id="prior", timestamp=now_ms - 600_000)
+    missed = dict(seed, id="missed", timestamp=now_ms - 480_000)
+    recent = dict(seed, id="recent", timestamp=now_ms - 10_000)
+    cache = FillEventCache(tmp_path)
+    cache.save([FillEvent.from_dict(seed)])
+    cache.save_metadata({"last_refresh_ms": seed["timestamp"], "coverage_contract": "bybit_execution_pages_v1"})
+    fetcher = _SequencedFetcher([[missed], [missed, recent]])
+    manager = FillEventsManager(
+        exchange="bybit", user="test", fetcher=fetcher, cache_path=tmp_path
+    )
+    await manager.ensure_loaded()
+    metadata_path = manager.cache.metadata_path
+    replace = fem.os.replace
+
+    def fail_metadata_write(source, target):
+        if target == metadata_path:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fem.os, "replace", fail_metadata_write)
+        with pytest.raises(FillEventCacheDiskFullError):
+            await manager.refresh_latest(last_refresh_overlap_ms=60_000)
+
+    assert [event.id for event in manager._events] == ["prior"]
+    assert manager.cache.load_metadata()["last_refresh_ms"] == seed["timestamp"]
+    await manager.refresh_latest(last_refresh_overlap_ms=60_000)
+
+    assert fetcher.calls[-1][0] <= missed["timestamp"]
+    assert [event.id for event in manager.cache.load()] == ["prior", "missed", "recent"]
+
+
+@pytest.mark.parametrize("reported", [None, "", "nan", "inf"])
+def test_okx_hedge_reduction_requires_finite_pnl(reported):
+    raw = _make_okx_fill("close", 1000, side="sell", pnl=reported)
+    with pytest.raises(fem.FillEventDataError):
+        OkxFetcher(object())._normalize_fill(raw)
+    with pytest.raises(fem.FillEventCacheContractError):
+        fem._restore_cached_okx_net_position_sides(
+            [{"side": "sell", "raw": [{"source": "okx_fills", "data": raw}]}]
+        )
+
+
+@pytest.mark.asyncio
+async def test_okx_inclusive_start_exhausts_bill_cursor():
+    now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    api = _FakeOkxAPI([[_make_okx_fill("a", now), _make_okx_fill("b", now)],
+                       [_make_okx_fill("c", now)]])
+    rows = []
+    await OkxFetcher(api, trade_limit=2).fetch(now, now, {}, on_batch=rows.extend)
+    assert {row["id"] for row in rows} == {"a", "b", "c"}
+    assert api.fills_calls[-1]["after"] == "b"
+
+
+@pytest.mark.parametrize("position,side", [("LONG", "sell"), ("SHORT", "buy")])
+@pytest.mark.parametrize("fee", [{}, {"closeFeePay": "0"}])
+def test_kucoin_manual_reduction_uses_explicit_position_side(position, side, fee):
+    row = KucoinFetcher._normalize_trade(
+        {"id": "manual", "timestamp": 1700000000000, "side": side, "amount": 1, "price": 100,
+         "info": {"positionSide": position, **fee}}
+    )
+    assert row["position_side"] == position.lower()
+    assert fem._is_kucoin_close(row)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("defect", ["missing_data", "wrong_data", "identity", "cursor", "cycle", "rate"])
+async def test_okx_incomplete_page_preserves_checkpoint_and_recovers(tmp_path, monkeypatch, defect):
+    now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    fill = _make_okx_fill("fill", now)
+    responses = {
+        "missing_data": [{}],
+        "wrong_data": [{"data": {}}],
+        "identity": [{"data": [{**fill, "tradeId": ""}]}],
+        "cursor": [{"data": [{**fill, "billId": ""}]}],
+        "cycle": [{"data": [fill]}, {"data": [fill]}],
+        "rate": [fem.RateLimitExceeded()] * 3,
+    }[defect]
+
+    class API:
+        async def private_get_trade_fills(self, params):
+            result = responses.pop(0) if responses else {"data": []}
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+    async def no_delay(_):
+        pass
+
+    monkeypatch.setattr(fem.asyncio, "sleep", no_delay)
+    manager = FillEventsManager(exchange="okx", user="test", cache_path=tmp_path,
+                                fetcher=OkxFetcher(API(), trade_limit=1))
+    with pytest.raises((fem.AuthoritativeSurfaceUnavailable, fem.FillEventDataError)):
+        await manager.refresh(start_ms=now-1000, end_ms=now)
+    assert manager.cache.load() == []
+    assert manager.cache.load_metadata()["last_refresh_ms"] == 0
+    assert not manager.get_coverage_status(start_ms=now-1000, end_ms=now)["ready"]
+    responses.extend([{"data": [fill]}, {"data": []}])
+    await manager.refresh(start_ms=now-1000, end_ms=now)
+    assert [ev.id for ev in manager.get_events()] == ["fill"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [0, 100])
+async def test_kucoin_pages_continue_within_saturated_millisecond(offset):
+    ts = 1_700_000_000_000
+
+    class API:
+        async def fetch_my_trades(self, params):
+            ids = ["z", "y"] if params["currentPage"] == 1 else ["x"]
+            return [{"id": i, "timestamp": ts + offset, "info": {"positionSide": "long"},
+                     "side": "buy", "price": 10, "amount": 1} for i in ids]
+
+    events = await KucoinFetcher(API(), trade_limit=2)._fetch_trades(ts, ts + 200)
+    assert {row["id"] for row in events} == {"x", "y", "z"}
+
+
+def test_bitget_mixed_fee_components_preserve_unknown_evidence():
+    fees = fem.normalize_bitget_fee_detail('[{"feeCoin":"USDT","totalFee":"-0.01"},null]')
+    assert fees[0]["fee_paid"] == -0.01
+    assert fem._fee_entries(fees)[1] == {"cost": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [0, 100])
+@pytest.mark.parametrize("cursor_available", [False, True])
+async def test_bybit_saturated_millisecond_requires_continuation(offset, cursor_available):
+    start = 1_700_000_000_000
+    ts = start + offset
+    first = [{"id": key, "timestamp": ts, "info": {}} for key in ("b", "a")]
+    if cursor_available:
+        first[0]["info"]["nextPageCursor"] = "second"
+        second = [{"id": "c", "timestamp": ts, "info": {"nextPageCursor": ""}}]
+    else:
+        second = first
+    api = _FakeBybitAPI([first, second], [])
+    fetcher = BybitFetcher(api, trade_limit=2)
+    if cursor_available:
+        trades = await fetcher._fetch_my_trades(start, ts + 100)
+        assert {t["id"] for t in trades} == {"a", "b", "c"}
+        assert api.trade_calls[-1]["cursor"] == "second"
+    else:
+        with pytest.raises(fem.AuthoritativeSurfaceUnavailable, match="saturated"):
+            await fetcher._fetch_my_trades(start, ts + 100)
+
+
+@pytest.mark.asyncio
+async def test_bybit_interleaved_fills_survive_refresh_and_cache_reload(tmp_path):
+    ts = 1_700_000_000_000
+    trades = [
+        {"id": identity, "timestamp": ts, "price": price, "side": side, "amount": 1,
+         "symbol": "BTC/USDT:USDT", "info": {"orderId": identity, "closedSize": closed}}
+        for identity, price, side, closed in (
+            ("first", 110, "sell", "1"), ("second", 100, "buy", "0"), ("third", 90, "sell", "1")
+        )
+    ]
+    api = _FakeBybitAPI([trades[:], trades[:]], [[], []])
+    manager = FillEventsManager(exchange="bybit", user="test", fetcher=BybitFetcher(api),
+                                cache_path=tmp_path)
+    for _ in range(2):
+        await manager.refresh(start_ms=ts-1000, end_ms=ts+1000)
+    cold = FillEventsManager(exchange="bybit", user="test", fetcher=BybitFetcher(api),
+                             cache_path=tmp_path)
+    await cold.ensure_loaded()
+    events = cold.get_events()
+    assert [(e.id, e.price) for e in events] == [("first", 110), ("second", 100), ("third", 90)]
+    assert len(fem._coalesce_events([e.to_dict() for e in events])) == 3
+    from live.hsl_inputs import capture_fills
+    tape = capture_fills(events, {"BTC/USDT:USDT": 1.0})
+    assert [f.identity for f in tape.pairs[0].fills] == ["first", "second", "third"]
+    assert all(f.sequence is None for f in tape.pairs[0].fills)
+
+
+@pytest.mark.asyncio
+async def test_kucoin_position_history_pages_share_inclusive_window():
+    ts = 1_700_000_000_000
+    class API:
+        async def fetch_positions_history(self, params):
+            assert params["from"] == params["to"] == ts
+            keys = range(200) if params["pageId"] == 1 else [200]
+            return [{"id": str(i), "lastUpdateTimestamp": ts} for i in keys]
+    rows = await KucoinFetcher(API())._fetch_positions_history(ts, ts)
+    assert len({r["id"] for r in rows}) == 201
+
+
+@pytest.mark.asyncio
+async def test_kucoin_cache_repairs_side_from_retained_manual_execution(tmp_path):
+    ts = 1_700_000_000_000
+    trade = {"id": "manual", "timestamp": ts, "side": "sell", "symbol": "BTC/USDT:USDT",
+             "price": 100, "amount": 1, "info": {"positionSide": "LONG"}}
+    row = KucoinFetcher._normalize_trade(trade)
+    row.update(position_side="short", pnl_source=fem.PNL_SOURCE_AUTHORITATIVE)
+    FillEventCache(tmp_path).save([FillEvent.from_dict(row)])
+    manager = FillEventsManager(exchange="kucoin", user="test", fetcher=_StaticFetcher([]),
+                                cache_path=tmp_path)
+    await manager.ensure_loaded()
+    event, = manager.cache.load()
+    assert event.position_side == "long"
+    assert event.pnl_source != fem.PNL_SOURCE_AUTHORITATIVE
+
+
+def test_bybit_legacy_aggregate_expands_from_retained_executions():
+    ts = 1_700_000_000_000
+    trades = [{"id": str(i), "side": "sell", "timestamp": ts, "price": 90+i, "amount": 1,
+               "symbol": "BTC/USDT:USDT", "info": {"closedSize": "1"}} for i in range(2)]
+    fetcher = BybitFetcher(None)
+    aggregate, = fem._coalesce_events(fetcher._combine(trades, [], {}))
+    legacy = FillEvent.from_dict(aggregate).to_dict()
+    expanded = BybitFetcher.expand_cached_executions([legacy])
+    assert [(row["id"], row["price"]) for row in expanded] == [("0", 90), ("1", 91)]
+    assert all(row["pnl_status"] == "pending" for row in expanded)
+
+
+@pytest.mark.asyncio
+async def test_okx_rate_limit_retries_reset_after_each_page(monkeypatch):
+    now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    fills = [_make_okx_fill(f"trade-{i}", now - i) for i in range(4)]
+    responses = [
+        response
+        for fill in fills
+        for response in (fem.RateLimitExceeded(), {"data": [fill]})
+    ] + [{"data": []}]
+
+    class API:
+        async def private_get_trade_fills(self, params):
+            response = responses.pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+    async def no_delay(_):
+        pass
+
+    monkeypatch.setattr(fem.asyncio, "sleep", no_delay)
+    events = await OkxFetcher(API(), trade_limit=1).fetch(now - 1000, now, {})
+    assert {row["id"] for row in events} == {f"trade-{i}" for i in range(4)}
+    assert not responses
+
+
+@pytest.mark.asyncio
+async def test_bybit_refresh_preserves_first_ingestion_when_replacing_aggregate(tmp_path):
+    ts = 1_700_000_000_000
+    trades = [
+        {
+            "id": str(i), "side": "buy", "timestamp": ts, "price": 100, "amount": 1,
+            "symbol": "BTC/USDT:USDT", "info": {"closedSize": "0"},
+        }
+        for i in range(2)
+    ]
+    children = BybitFetcher(None)._combine(trades, [], {})
+    aggregate, = fem._coalesce_events(children)
+    provenance = {
+        "schema_version": 1,
+        "attribution": "first_ingested_by_runtime",
+        "runtime": {"run_id": "original"},
+        "first_ingested_at_ms": ts + 1,
+    }
+    # The retained payload cannot expand on load. The fresh executions can.
+    aggregate.update(raw=[], provenance=provenance)
+    FillEventCache(tmp_path).save([FillEvent.from_dict(aggregate)])
+    manager = FillEventsManager(
+        exchange="bybit", user="test", fetcher=_StaticFetcher(children),
+        cache_path=tmp_path, runtime_identity={"run_id": "refresh"},
+    )
+    await manager.ensure_loaded()
+    assert len(manager.get_events()) == 1
+    await manager.refresh(start_ms=ts - 1000, end_ms=ts + 1000)
+    persisted = manager.cache.load()
+    assert {event.id for event in persisted} == {"0", "1"}
+    assert all(event.provenance == provenance for event in persisted)
+
+
+@pytest.mark.asyncio
+async def test_kucoin_cache_rejects_contradictory_reduce_only_execution(tmp_path):
+    trade = {
+        "id": "manual", "timestamp": 1_700_000_000_000, "side": "sell",
+        "symbol": "BTC/USDT:USDT", "price": 100, "amount": 1,
+        "info": {"positionSide": "SHORT"},
+    }
+    row = KucoinFetcher._normalize_trade(trade)
+    row["position_side"] = "long"
+    row["raw"][0]["data"]["reduceOnly"] = True
+    cached = FillEvent.from_dict(row)
+    cache = FillEventCache(tmp_path)
+    cache.save([cached])
+    manager = FillEventsManager(
+        exchange="kucoin", user="test", fetcher=_StaticFetcher([]), cache_path=tmp_path,
+    )
+    with pytest.raises(fem.FillEventDataError, match="reduce-only fill contradicts positionSide"):
+        await manager.ensure_loaded()
+    assert cache.load() == [cached]

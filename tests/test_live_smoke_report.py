@@ -1039,8 +1039,8 @@ def test_live_smoke_report_summarizes_monitor_events_and_log_attention(tmp_path)
         "succeeded": 0,
         "failed": 1,
         "throttled": 0,
-        "failure_pct": 100,
-        "throttled_pct": 0,
+        "failure_percent": 100,
+        "throttled_percent": 0,
         "failed_reason_codes": {"request_timeout": 1},
         "failed_error_types": {"RequestTimeout": 1},
         "failed_surfaces": {"balance": 1},
@@ -1054,8 +1054,8 @@ def test_live_smoke_report_summarizes_monitor_events_and_log_attention(tmp_path)
                 "succeeded": 0,
                 "failed": 1,
                 "throttled": 0,
-                "failure_pct": 100,
-                "throttled_pct": 0,
+                "failure_percent": 100,
+                "throttled_percent": 0,
                 "statuses": {"failed": 1},
                 "reason_codes": {"request_timeout": 1},
                 "error_types": {"RequestTimeout": 1},
@@ -1185,8 +1185,8 @@ def test_live_smoke_report_summarizes_remote_call_timings(tmp_path):
         "succeeded": 3,
         "failed": 0,
         "throttled": 0,
-        "failure_pct": 0,
-        "throttled_pct": 0,
+        "failure_percent": 0,
+        "throttled_percent": 0,
         "groups_truncated": False,
         "groups": [
             {
@@ -1198,8 +1198,8 @@ def test_live_smoke_report_summarizes_remote_call_timings(tmp_path):
                 "succeeded": 1,
                 "failed": 0,
                 "throttled": 0,
-                "failure_pct": 0,
-                "throttled_pct": 0,
+                "failure_percent": 0,
+                "throttled_percent": 0,
                 "statuses": {"succeeded": 1},
                 "reason_codes": {"authoritative_open_orders": 1},
                 "elapsed_ms": {
@@ -1227,8 +1227,8 @@ def test_live_smoke_report_summarizes_remote_call_timings(tmp_path):
                 "succeeded": 2,
                 "failed": 0,
                 "throttled": 0,
-                "failure_pct": 0,
-                "throttled_pct": 0,
+                "failure_percent": 0,
+                "throttled_percent": 0,
                 "statuses": {"succeeded": 2},
                 "reason_codes": {"authoritative_balance": 2},
                 "elapsed_ms": {
@@ -1393,8 +1393,8 @@ def test_live_smoke_report_remote_call_health_totals_mixed_groups(tmp_path):
     assert health["succeeded"] == 8
     assert health["failed"] == 2
     assert health["throttled"] == 1
-    assert health["failure_pct"] == 18
-    assert health["throttled_pct"] == 9
+    assert health["failure_percent"] == 18
+    assert health["throttled_percent"] == 9
     assert health["failed_reason_codes"] == {"authoritative_balance": 2}
     assert health["failed_error_types"] == {"RequestTimeout": 2}
     assert health["failed_kinds"] == {"authoritative_state_fetch": 2}
@@ -1517,8 +1517,8 @@ def test_live_smoke_report_account_critical_remote_call_health_subset(tmp_path):
     assert account_health["succeeded"] == 2
     assert account_health["failed"] == 1
     assert account_health["throttled"] == 0
-    assert account_health["failure_pct"] == 33
-    assert account_health["throttled_pct"] == 0
+    assert account_health["failure_percent"] == 33
+    assert account_health["throttled_percent"] == 0
     assert account_health["failed_reason_codes"] == {"authoritative_balance": 1}
     assert account_health["failed_error_types"] == {"RequestTimeout": 1}
     assert account_health["failed_kinds"] == {"authoritative_state_fetch": 1}
@@ -2034,7 +2034,7 @@ def test_live_smoke_report_brief_summary_projects_top_level_counters(tmp_path):
         "bots": 0,
         "succeeded": 0,
         "failed": 0,
-        "failure_pct": 0,
+        "failure_percent": 0,
         "failed_bots": 0,
         "latest_failed_bots": 0,
         "recovered_bots": 0,
@@ -2175,8 +2175,8 @@ def test_live_smoke_report_remote_call_health_counts_throttled_events(tmp_path):
         "succeeded": 0,
         "failed": 0,
         "throttled": 1,
-        "failure_pct": 0,
-        "throttled_pct": 100,
+        "failure_percent": 0,
+        "throttled_percent": 100,
         "groups_truncated": False,
         "groups": [
             {
@@ -2187,8 +2187,8 @@ def test_live_smoke_report_remote_call_health_counts_throttled_events(tmp_path):
                 "succeeded": 0,
                 "failed": 0,
                 "throttled": 1,
-                "failure_pct": 0,
-                "throttled_pct": 100,
+                "failure_percent": 0,
+                "throttled_percent": 100,
                 "statuses": {"throttled": 1},
                 "raw_statuses": {"deferred": 1},
                 "reason_codes": {"rate_limited": 1},
@@ -2309,7 +2309,7 @@ def test_live_smoke_report_summarizes_fill_refresh_health(tmp_path):
     assert health["total"] == 3
     assert health["bots"] == 2
     assert health["failed"] == 1
-    assert health["failure_pct"] == 33
+    assert health["failure_percent"] == 33
     assert health["failed_bots"] == 1
     assert health["latest_failed_bots"] == 0
     assert health["recovered_groups"] == 1
@@ -2336,7 +2336,7 @@ def test_live_smoke_report_summarizes_fill_refresh_health(tmp_path):
         "total": 3,
         "bots": 2,
         "failed": 1,
-        "failure_pct": 33,
+        "failure_percent": 33,
         "failed_bots": 1,
         "latest_failed_bots": 0,
         "recovered_groups": 1,
@@ -2345,7 +2345,7 @@ def test_live_smoke_report_summarizes_fill_refresh_health(tmp_path):
 
 
 def test_live_smoke_report_problem_events_include_allowlisted_ema_data(tmp_path):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -2794,6 +2794,549 @@ def test_live_smoke_report_summarizes_ema_readiness_health(tmp_path):
     }
 
 
+def test_live_smoke_report_ema_readiness_clears_latest_counts_on_recovery(tmp_path):
+    events_dir = tmp_path / "monitor" / "gateio" / "gateio_01" / "events"
+    _write_ndjson(
+        events_dir / "current.ndjson",
+        [
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=1,
+                ts=1000,
+                status="degraded",
+                level="warning",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_enter"},
+                data={
+                    "transition": "entered",
+                    "candidate_unavailable": {
+                        "count": 1,
+                        "sample": ["NEW1/USDT:USDT"],
+                        "truncated": 0,
+                    },
+                    "unavailable": {
+                        "count": 1,
+                        "sample": ["NEW1/USDT:USDT"],
+                        "truncated": 0,
+                    },
+                    "candidate_unavailable_groups": [
+                        {
+                            "reason": "cache_only_fetch_failed",
+                            "symbols": {
+                                "count": 1,
+                                "sample": ["NEW1/USDT:USDT"],
+                                "truncated": 0,
+                            },
+                            "error_types": ["MissingRequiredEma"],
+                        }
+                    ],
+                    "unavailable_reasons": [
+                        {
+                            "reason": "cache_only_fetch_failed",
+                            "symbols": {
+                                "count": 1,
+                                "sample": ["NEW1/USDT:USDT"],
+                                "truncated": 0,
+                            },
+                        }
+                    ],
+                },
+            ),
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=2,
+                ts=2000,
+                status="recovered",
+                level="info",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_clear"},
+                data={
+                    "transition": "cleared",
+                    "cleared": {
+                        "count": 1,
+                        "sample": ["NEW1/USDT:USDT"],
+                        "truncated": 0,
+                    },
+                    "suppressed_cycles": 4,
+                    "candidate_unavailable": {
+                        "count": 0,
+                        "sample": [],
+                        "truncated": 0,
+                    },
+                    "unavailable": {
+                        "count": 0,
+                        "sample": [],
+                        "truncated": 0,
+                    },
+                    "candidate_unavailable_groups": [],
+                    "unavailable_reasons": [],
+                },
+            ),
+        ],
+    )
+
+    report = build_live_smoke_report(tmp_path / "monitor", logs_root=None)
+    brief = summarize_live_smoke_report_brief(report)
+    health = report["ema_readiness_health"]
+
+    assert health["total"] == 1
+    assert health["recovered_total"] == 1
+    assert health["recovered_groups"] == 1
+    assert health["latest_candidate_unavailable_total"] == 0
+    assert health["latest_unavailable_total"] == 0
+    assert health["latest_candidate_reason_counts"] == {}
+    assert health["latest_unavailable_reason_counts"] == {}
+    assert health["latest_candidate_error_type_counts"] == {}
+    assert len(health["groups"]) == 1
+    group = health["groups"][0]
+    assert group["status"] == "recovered"
+    assert group["recovered"] is True
+    assert group["count"] == 1
+    assert group["recovered_count"] == 1
+    assert group["latest_candidate_unavailable_count"] == 0
+    assert group["latest_cleared_symbols"] == {
+        "count": 1,
+        "sample": ["NEW1/USDT:USDT"],
+        "truncated": 0,
+    }
+    assert group["latest_data"]["transition"] == "cleared"
+    assert group["latest_data"]["suppressed_cycles"] == 4
+    assert brief["ema_readiness"]["total"] == 1
+    assert brief["ema_readiness"]["recovered_total"] == 1
+    assert brief["ema_readiness"]["recovered_groups"] == 1
+    assert brief["ema_readiness"]["latest_candidate_unavailable_total"] == 0
+    assert brief["ema_readiness"]["latest_unavailable_total"] == 0
+
+
+def test_live_smoke_report_keeps_flat_and_managed_ema_readiness_independent(tmp_path):
+    events_dir = tmp_path / "monitor" / "kucoin" / "kucoin_01" / "events"
+    _write_ndjson(
+        events_dir / "current.ndjson",
+        [
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=1,
+                ts=1000,
+                status="degraded",
+                level="warning",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_1"},
+                data={
+                    "scope": "flat_candidates",
+                    "transition": "entered",
+                    "candidate_unavailable": {"count": 1, "sample": ["NEW1/USDT:USDT"], "truncated": 0},
+                    "unavailable": {"count": 1, "sample": ["NEW1/USDT:USDT"], "truncated": 0},
+                    "candidate_unavailable_groups": [
+                        {
+                            "reason": "cache_only_fetch_failed",
+                            "symbols": {"count": 1, "sample": ["NEW1/USDT:USDT"], "truncated": 0},
+                            "error_types": ["MissingRequiredEma"],
+                        }
+                    ],
+                    "unavailable_reasons": [
+                        {
+                            "reason": "cache_only_fetch_failed",
+                            "symbols": {"count": 1, "sample": ["NEW1/USDT:USDT"], "truncated": 0},
+                        }
+                    ],
+                },
+            ),
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=2,
+                ts=1001,
+                status="degraded",
+                level="warning",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_1"},
+                data={
+                    "scope": "managed",
+                    "candidate_unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                    "unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                    "candidate_unavailable_groups": [
+                        {
+                            "reason": "flat_active_required_ema_unavailable",
+                            "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                            "error_types": ["MissingRequiredEma"],
+                        }
+                    ],
+                    "unavailable_reasons": [
+                        {
+                            "reason": "flat_active_required_ema_unavailable",
+                            "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                        }
+                    ],
+                },
+            ),
+        ],
+    )
+
+    report_both = build_live_smoke_report(tmp_path / "monitor", logs_root=None)
+    health_both = report_both["ema_readiness_health"]
+    assert health_both["latest_candidate_unavailable_total"] == 2
+    assert health_both["latest_unavailable_total"] == 2
+    assert len(health_both["groups"]) == 2
+    assert {g["scope"] for g in health_both["groups"]} == {"flat_candidates", "managed"}
+
+    # Next cycle: flat clears while managed degradation continues.
+    with (events_dir / "current.ndjson").open("a", encoding="utf-8") as fh:
+        for row in (
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=3,
+                ts=2000,
+                status="recovered",
+                level="info",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_2"},
+                data={
+                    "scope": "flat_candidates",
+                    "transition": "cleared",
+                    "cleared": {"count": 1, "sample": ["NEW1/USDT:USDT"], "truncated": 0},
+                    "candidate_unavailable": {"count": 0, "sample": [], "truncated": 0},
+                    "unavailable": {"count": 0, "sample": [], "truncated": 0},
+                    "candidate_unavailable_groups": [],
+                    "unavailable_reasons": [],
+                },
+            ),
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=4,
+                ts=2001,
+                status="degraded",
+                level="warning",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_2"},
+                data={
+                    "scope": "managed",
+                    "candidate_unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                    "unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                    "candidate_unavailable_groups": [
+                        {
+                            "reason": "flat_active_required_ema_unavailable",
+                            "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                            "error_types": ["MissingRequiredEma"],
+                        }
+                    ],
+                    "unavailable_reasons": [
+                        {
+                            "reason": "flat_active_required_ema_unavailable",
+                            "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                        }
+                    ],
+                },
+            ),
+        ):
+            fh.write(json.dumps(row) + "\n")
+
+    report_after = build_live_smoke_report(tmp_path / "monitor", logs_root=None)
+    health_after = report_after["ema_readiness_health"]
+    assert health_after["latest_candidate_unavailable_total"] == 1
+    assert health_after["latest_unavailable_total"] == 1
+    assert health_after["recovered_total"] == 1
+    assert health_after["recovered_groups"] == 1
+    by_scope = {g["scope"]: g for g in health_after["groups"]}
+    assert by_scope["flat_candidates"]["recovered"] is True
+    assert by_scope["flat_candidates"]["latest_candidate_unavailable_count"] == 0
+    assert by_scope["flat_candidates"]["latest_cleared_symbols"]["sample"] == ["NEW1/USDT:USDT"]
+    assert by_scope["managed"].get("recovered", False) is False
+    assert by_scope["managed"]["latest_candidate_unavailable_count"] == 1
+
+
+def test_live_smoke_report_retires_promoted_flat_group_and_supersedes_unscoped_history(tmp_path):
+    events_dir = tmp_path / "monitor" / "kucoin" / "kucoin_01" / "events"
+    _write_ndjson(
+        events_dir / "current.ndjson",
+        [
+            # Pre-upgrade unscoped warning for BTC.
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=1,
+                ts=900,
+                status="degraded",
+                level="warning",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_0"},
+                data={
+                    "candidate_unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                    "unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                    "candidate_unavailable_groups": [
+                        {
+                            "reason": "flat_active_required_ema_unavailable",
+                            "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                            "error_types": ["MissingRequiredEma"],
+                        }
+                    ],
+                    "unavailable_reasons": [
+                        {
+                            "reason": "flat_active_required_ema_unavailable",
+                            "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                        }
+                    ],
+                },
+            ),
+            # Flat candidate enters.
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=2,
+                ts=1000,
+                status="degraded",
+                level="warning",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_1"},
+                data={
+                    "scope": "flat_candidates",
+                    "transition": "entered",
+                    "candidate_unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                    "unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                    "candidate_unavailable_groups": [
+                        {
+                            "reason": "cache_only_fetch_failed",
+                            "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                            "error_types": ["MissingRequiredEma"],
+                        }
+                    ],
+                    "unavailable_reasons": [
+                        {
+                            "reason": "cache_only_fetch_failed",
+                            "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                        }
+                    ],
+                },
+            ),
+            # Next cycle: BTC promoted to managed -> flat scope emits retired, managed emits degraded.
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=3,
+                ts=2000,
+                status="skipped",
+                level="debug",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_2"},
+                data={
+                    "scope": "flat_candidates",
+                    "transition": "retired",
+                    "candidate_unavailable": {"count": 0, "sample": [], "truncated": 0},
+                    "unavailable": {"count": 0, "sample": [], "truncated": 0},
+                    "candidate_unavailable_groups": [],
+                    "unavailable_reasons": [],
+                },
+            ),
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=4,
+                ts=2001,
+                status="degraded",
+                level="warning",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_2"},
+                data={
+                    "scope": "managed",
+                    "candidate_unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                    "unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                    "candidate_unavailable_groups": [
+                        {
+                            "reason": "flat_active_required_ema_unavailable",
+                            "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                            "error_types": ["MissingRequiredEma"],
+                        }
+                    ],
+                    "unavailable_reasons": [
+                        {
+                            "reason": "flat_active_required_ema_unavailable",
+                            "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                        }
+                    ],
+                },
+            ),
+        ],
+    )
+
+    report = build_live_smoke_report(tmp_path / "monitor", logs_root=None)
+    health = report["ema_readiness_health"]
+    # Historical degraded events preserved (3: seq 1, 2, 4; retired seq 3 not counted as degraded or recovered).
+    assert health["total"] == 3
+    assert "recovered_total" not in health
+    assert "recovered_groups" not in health
+    # Latest totals count only the active managed group (1), neither the superseded unscoped group nor retired flat group.
+    assert health["latest_candidate_unavailable_total"] == 1
+    assert health["latest_unavailable_total"] == 1
+
+    # Late held-position post-prep warning has its own scope and does not overwrite managed bundle snapshot.
+    with (events_dir / "current.ndjson").open("a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                _monitor_row(
+                    event_type="ema.unavailable",
+                    seq=5,
+                    ts=2002,
+                    status="degraded",
+                    level="warning",
+                    reason_code="required_ema_unavailable",
+                    ids={"cycle_id": "cy_2"},
+                    data={
+                        "scope": "held_post_prep",
+                        "candidate_unavailable": {"count": 1, "sample": ["ETH/USDT:USDT"], "truncated": 0},
+                        "unavailable": {"count": 1, "sample": ["ETH/USDT:USDT"], "truncated": 0},
+                        "candidate_unavailable_groups": [
+                            {
+                                "reason": "position_opened_after_preparation",
+                                "symbols": {"count": 1, "sample": ["ETH/USDT:USDT"], "truncated": 0},
+                                "error_types": ["position_opened_after_preparation"],
+                            }
+                        ],
+                        "unavailable_reasons": [
+                            {
+                                "reason": "position_opened_after_preparation",
+                                "symbols": {"count": 1, "sample": ["ETH/USDT:USDT"], "truncated": 0},
+                            }
+                        ],
+                    },
+                )
+            )
+            + "\n"
+        )
+    report_post_prep = build_live_smoke_report(tmp_path / "monitor", logs_root=None)
+    health_post_prep = report_post_prep["ema_readiness_health"]
+    assert health_post_prep["latest_candidate_unavailable_total"] == 2
+    assert health_post_prep["latest_unavailable_total"] == 2
+
+    # Next cycle: a newer managed warning alone does NOT implicitly hide held_post_prep;
+    # explicit scope retirements clear each scope cleanly.
+    with (events_dir / "current.ndjson").open("a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                _monitor_row(
+                    event_type="ema.unavailable",
+                    seq=6,
+                    ts=3000,
+                    status="degraded",
+                    level="warning",
+                    reason_code="required_ema_unavailable",
+                    ids={"cycle_id": "cy_3"},
+                    data={
+                        "scope": "managed",
+                        "candidate_unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                        "unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                        "candidate_unavailable_groups": [
+                            {
+                                "reason": "flat_active_required_ema_unavailable",
+                                "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                                "error_types": ["MissingRequiredEma"],
+                            }
+                        ],
+                        "unavailable_reasons": [
+                            {
+                                "reason": "flat_active_required_ema_unavailable",
+                                "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"], "truncated": 0},
+                            }
+                        ],
+                    },
+                )
+            )
+            + "\n"
+        )
+    report_both_active = build_live_smoke_report(tmp_path / "monitor", logs_root=None)
+    health_both = report_both_active["ema_readiness_health"]
+    assert health_both["latest_candidate_unavailable_total"] == 2
+    assert health_both["latest_unavailable_total"] == 2
+
+    with (events_dir / "current.ndjson").open("a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                _monitor_row(
+                    event_type="ema.unavailable",
+                    seq=7,
+                    ts=3100,
+                    status="skipped",
+                    level="debug",
+                    reason_code="required_ema_unavailable",
+                    ids={"cycle_id": "cy_3"},
+                    data={
+                        "scope": "held_post_prep",
+                        "transition": "retired",
+                        "candidate_unavailable": {"count": 0, "sample": [], "truncated": 0},
+                        "unavailable": {"count": 0, "sample": [], "truncated": 0},
+                    },
+                )
+            )
+            + "\n"
+        )
+    report_superseded = build_live_smoke_report(tmp_path / "monitor", logs_root=None)
+    health_superseded = report_superseded["ema_readiness_health"]
+    assert health_superseded["latest_candidate_unavailable_total"] == 1
+    assert health_superseded["latest_unavailable_total"] == 1
+
+    with (events_dir / "current.ndjson").open("a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                _monitor_row(
+                    event_type="ema.unavailable",
+                    seq=8,
+                    ts=4000,
+                    status="skipped",
+                    level="debug",
+                    reason_code="required_ema_unavailable",
+                    ids={"cycle_id": "cy_4"},
+                    data={
+                        "scope": "managed",
+                        "transition": "retired",
+                        "candidate_unavailable": {"count": 0, "sample": [], "truncated": 0},
+                        "unavailable": {"count": 0, "sample": [], "truncated": 0},
+                    },
+                )
+            )
+            + "\n"
+        )
+    report_all_retired = build_live_smoke_report(tmp_path / "monitor", logs_root=None)
+    health_all_retired = report_all_retired["ema_readiness_health"]
+    assert health_all_retired["latest_candidate_unavailable_total"] == 0
+    assert health_all_retired["latest_unavailable_total"] == 0
+
+    # A healthy next preparation retires an active held_post_prep snapshot without claiming recovery.
+    healthy_dir = tmp_path / "monitor_healthy" / "kucoin" / "kucoin_01" / "events"
+    _write_ndjson(
+        healthy_dir / "current.ndjson",
+        [
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=1,
+                ts=1000,
+                status="degraded",
+                level="warning",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_1"},
+                data={
+                    "scope": "held_post_prep",
+                    "candidate_unavailable": {"count": 1, "sample": ["ETH/USDT:USDT"], "truncated": 0},
+                    "unavailable": {"count": 1, "sample": ["ETH/USDT:USDT"], "truncated": 0},
+                },
+            ),
+            _monitor_row(
+                event_type="ema.unavailable",
+                seq=2,
+                ts=2000,
+                status="skipped",
+                level="debug",
+                reason_code="required_ema_unavailable",
+                ids={"cycle_id": "cy_2"},
+                data={
+                    "scope": "held_post_prep",
+                    "transition": "retired",
+                    "candidate_unavailable": {"count": 0, "sample": [], "truncated": 0},
+                    "unavailable": {"count": 0, "sample": [], "truncated": 0},
+                },
+            ),
+        ],
+    )
+    report_retired_held = build_live_smoke_report(tmp_path / "monitor_healthy", logs_root=None)
+    h_ret = report_retired_held["ema_readiness_health"]
+    assert h_ret["total"] == 1
+    assert h_ret["latest_candidate_unavailable_total"] == 0
+    assert h_ret["latest_unavailable_total"] == 0
+    assert "recovered_total" not in h_ret
+
+
 def test_live_smoke_report_summarizes_forager_feature_health(tmp_path):
     binance_events = tmp_path / "monitor" / "binance" / "binance_01" / "events"
     gateio_events = tmp_path / "monitor" / "gateio" / "gateio_01" / "events"
@@ -3104,7 +3647,7 @@ def test_live_smoke_report_summarizes_exchange_config_refresh_health(tmp_path):
     assert health["total"] == 2
     assert health["succeeded"] == 1
     assert health["failed"] == 1
-    assert health["failure_pct"] == 50.0
+    assert health["failure_percent"] == 50.0
     assert health["bots"] == 1
     assert health["failed_bots"] == 1
     assert health["latest_failed_bots"] == 1
@@ -3135,7 +3678,7 @@ def test_live_smoke_report_summarizes_exchange_config_refresh_health(tmp_path):
         "bots": 1,
         "succeeded": 1,
         "failed": 1,
-        "failure_pct": 50.0,
+        "failure_percent": 50.0,
         "failed_bots": 1,
         "latest_failed_bots": 1,
         "recovered_bots": 0,
@@ -5467,7 +6010,7 @@ def test_live_smoke_report_summarizes_startup_phase_baselines(tmp_path):
                         "latest_ms": 3000,
                         "budget_ms": 2000,
                         "baseline_samples": 1,
-                        "usage_pct": 150,
+                        "usage_percent": 150,
                         "over_budget_by_ms": 1000,
                         "source": "prior_p95_ms",
                     },
@@ -5476,12 +6019,12 @@ def test_live_smoke_report_summarizes_startup_phase_baselines(tmp_path):
                         "latest_ms": 3000,
                         "budget_ms": 2000,
                         "baseline_samples": 1,
-                        "usage_pct": 150,
+                        "usage_percent": 150,
                         "over_budget_by_ms": 1000,
                         "source": "prior_p95_ms",
                     },
-                    "latest_elapsed_vs_p95_pct": 100,
-                    "latest_phase_vs_p95_pct": 100,
+                    "latest_elapsed_vs_p95_percent": 100,
+                    "latest_phase_vs_p95_percent": 100,
                     "readiness_scope": "account_critical",
                     "trading_impact": "protective_blocker",
                 },
@@ -5507,7 +6050,7 @@ def test_live_smoke_report_summarizes_startup_phase_baselines(tmp_path):
                         "latest_ms": 10000,
                         "budget_ms": 8000,
                         "baseline_samples": 1,
-                        "usage_pct": 125,
+                        "usage_percent": 125,
                         "over_budget_by_ms": 2000,
                         "source": "prior_p95_ms",
                     },
@@ -5516,12 +6059,12 @@ def test_live_smoke_report_summarizes_startup_phase_baselines(tmp_path):
                         "latest_ms": 7000,
                         "budget_ms": 6000,
                         "baseline_samples": 1,
-                        "usage_pct": 117,
+                        "usage_percent": 117,
                         "over_budget_by_ms": 1000,
                         "source": "prior_p95_ms",
                     },
-                    "latest_elapsed_vs_p95_pct": 100,
-                    "latest_phase_vs_p95_pct": 100,
+                    "latest_elapsed_vs_p95_percent": 100,
+                    "latest_phase_vs_p95_percent": 100,
                     "readiness_scope": "execution_loop",
                     "trading_impact": "protective_blocker",
                     "latest_details": (
@@ -5593,7 +6136,7 @@ def test_live_smoke_report_startup_budget_no_baseline(tmp_path):
         "latest_ms": 2000,
         "budget_ms": None,
         "baseline_samples": 0,
-        "usage_pct": None,
+        "usage_percent": None,
         "over_budget_by_ms": None,
         "source": "prior_p95_ms",
     }
@@ -5651,7 +6194,7 @@ def test_live_smoke_report_prefers_event_configured_startup_budgets(tmp_path):
         "latest_ms": 3_000,
         "budget_ms": 2_500,
         "baseline_samples": 1,
-        "usage_pct": 120,
+        "usage_percent": 120,
         "over_budget_by_ms": 500,
         "source": "config",
     }
@@ -5660,7 +6203,7 @@ def test_live_smoke_report_prefers_event_configured_startup_budgets(tmp_path):
         "latest_ms": 3_000,
         "budget_ms": 5_000,
         "baseline_samples": 1,
-        "usage_pct": 60,
+        "usage_percent": 60,
         "over_budget_by_ms": 0,
         "source": "config",
     }
@@ -5875,7 +6418,7 @@ def test_live_smoke_report_startup_budget_keeps_prior_restart_samples(tmp_path):
         "latest_ms": 2000,
         "budget_ms": 1000,
         "baseline_samples": 1,
-        "usage_pct": 200,
+        "usage_percent": 200,
         "over_budget_by_ms": 1000,
         "source": "prior_p95_ms",
     }
@@ -6377,7 +6920,7 @@ def test_live_smoke_report_summarizes_recent_risk_events(tmp_path):
                 ids={"cycle_id": "cy_risk_5"},
                 data={
                     "allowance": -12.3,
-                    "price_diff_pct": 10.0,
+                    "signed_entry_distance_fraction": 0.1,
                     "changed": True,
                 },
             ),
@@ -6394,7 +6937,7 @@ def test_live_smoke_report_summarizes_recent_risk_events(tmp_path):
                     "sides": {
                         "long": {
                             "allowance": -0.6064111797120435,
-                            "loss_allowance_pct": 0.01,
+                            "loss_allowance_fraction": 0.01,
                             "over_budget": True,
                         },
                     },
@@ -6427,7 +6970,7 @@ def test_live_smoke_report_summarizes_recent_risk_events(tmp_path):
             "total": 1,
             "source_counts": {"current_time_fallback": 1},
             "fallback_used": 1,
-            "fallback_used_pct": 100.0,
+            "fallback_used_percent": 100.0,
             "bots": 1,
             "symbols": {
                 "count": 1,
@@ -6452,9 +6995,9 @@ def test_live_smoke_report_summarizes_recent_risk_events(tmp_path):
                     "pside": "long",
                     "tier": "yellow",
                     "signal_mode": "coin",
-                    "dist_to_red": 0.02,
-                    "red_threshold": 0.1,
-                    "red_proximity_pct": 80.0,
+                    "red_threshold_gap_fraction": 0.02,
+                    "drawdown_threshold_fraction": 0.1,
+                    "red_threshold_proximity_percent": 80.0,
                     "latest_ts": 3000,
                 },
             ],
@@ -6536,7 +7079,7 @@ def test_live_smoke_report_summarizes_recent_risk_events(tmp_path):
                 "latest_ts": 5000,
                 "latest_data": {
                     "changed": True,
-                    "price_diff_pct": 10.0,
+                    "signed_entry_distance_fraction": 0.1,
                 },
                 "latest_ids": {"cycle_id": "cy_risk_5"},
             },
@@ -6615,12 +7158,12 @@ def test_live_smoke_report_summarizes_recent_risk_events(tmp_path):
     summary = summarize_live_smoke_report(report)
     summary_risk_json = json.dumps(summary["risk_events"], sort_keys=True)
     assert "drawdown_raw" not in summary_risk_json
-    assert "price_diff_pct" not in summary_risk_json
+    assert "signed_entry_distance_fraction" not in summary_risk_json
     assert summary["risk_events"]["hsl_flat_finalization_anchors"] == {
         "total": 1,
         "source_counts": {"current_time_fallback": 1},
         "fallback_used": 1,
-        "fallback_used_pct": 100.0,
+        "fallback_used_percent": 100.0,
         "bots": 1,
         "symbols": {
             "count": 1,
@@ -6635,7 +7178,7 @@ def test_live_smoke_report_summarizes_recent_risk_events(tmp_path):
             "pside": "long",
             "tier": "yellow",
             "signal_mode": "coin",
-            "red_proximity_pct": 80.0,
+            "red_threshold_proximity_percent": 80.0,
             "latest_ts": 3000,
         }
     ]
@@ -6644,7 +7187,7 @@ def test_live_smoke_report_summarizes_recent_risk_events(tmp_path):
         "total": 1,
         "source_counts": {"current_time_fallback": 1},
         "fallback_used": 1,
-        "fallback_used_pct": 100.0,
+        "fallback_used_percent": 100.0,
         "bots": 1,
         "symbols": {
             "count": 1,
@@ -6669,7 +7212,7 @@ def test_live_smoke_report_summarizes_recent_risk_events(tmp_path):
                 "pside": "long",
                 "tier": "yellow",
                 "signal_mode": "coin",
-                "red_proximity_pct": 80.0,
+                "red_threshold_proximity_percent": 80.0,
                 "latest_ts": 3000,
             }
         ],
@@ -6811,17 +7354,19 @@ def test_live_smoke_report_summarizes_recent_risk_events(tmp_path):
         },
     ]
     assert brief["risk_events"]["attention_groups_truncated"] is False
-    assert "red_proximity_pct" in json.dumps(summary["risk_events"]["hsl_status"])
+    assert "red_threshold_proximity_percent" in json.dumps(summary["risk_events"]["hsl_status"])
     assert "dist_to_red" not in json.dumps(summary["risk_events"]["hsl_status"])
-    assert "red_threshold" not in json.dumps(brief["risk_events"]["hsl_status"])
+    assert '"red_threshold":' not in json.dumps(brief["risk_events"]["hsl_status"])
+    assert "drawdown_threshold_fraction" not in json.dumps(brief["risk_events"]["hsl_status"])
     assert "drawdown_raw" not in json.dumps(brief["risk_events"]["hsl_status"])
     brief_risk_json = json.dumps(brief["risk_events"], sort_keys=True)
     assert "latest_data" in brief_risk_json
     assert "allowance" not in brief_risk_json
     assert '"sides":' not in brief_risk_json
-    assert "price_diff_pct" not in brief_risk_json
+    assert "signed_entry_distance_fraction" not in brief_risk_json
     assert "drawdown_raw" not in brief_risk_json
-    assert "red_threshold" not in brief_risk_json
+    assert '"red_threshold":' not in brief_risk_json
+    assert "drawdown_threshold_fraction" not in brief_risk_json
     assert "balance" not in brief_risk_json
     assert "flat-secret" not in brief_risk_json
     assert "unstuck-secret" not in brief_risk_json
@@ -6862,7 +7407,7 @@ def test_live_smoke_report_summarizes_hsl_cooldown_active_status(tmp_path):
                     "tier": "green",
                     "dist_to_red": 0.02,
                     "drawdown_score": 0.08,
-                    "red_threshold": 0.10,
+                    "drawdown_threshold_fraction": 0.10,
                 },
             ),
         ],
@@ -7009,8 +7554,8 @@ def test_live_smoke_report_summarizes_hsl_raw_red_pending(tmp_path):
                 "pside": "long",
                 "tier": "red",
                 "signal_mode": "coin",
-                "red_proximity_pct": 95.0,
-                "ema_gap_to_red_pct": 5.0,
+                "red_threshold_proximity_percent": 95.0,
+                "ema_red_threshold_gap_percent": 5.0,
                 "elapsed_minutes": 8,
                 "latest_ts": 2000,
             }
@@ -7034,8 +7579,8 @@ def test_live_smoke_report_summarizes_hsl_raw_red_pending(tmp_path):
                 "pside": "long",
                 "tier": "red",
                 "signal_mode": "coin",
-                "red_proximity_pct": 95.0,
-                "ema_gap_to_red_pct": 5.0,
+                "red_threshold_proximity_percent": 95.0,
+                "ema_red_threshold_gap_percent": 5.0,
                 "elapsed_minutes": 8,
                 "latest_ts": 2000,
             }
@@ -7050,7 +7595,8 @@ def test_live_smoke_report_summarizes_hsl_raw_red_pending(tmp_path):
     assert "drawdown_raw" not in rendered
     assert "drawdown_ema" not in rendered
     assert "dist_to_red" not in rendered
-    assert "red_threshold" not in rendered
+    assert '"red_threshold":' not in rendered
+    assert "drawdown_threshold_fraction" not in rendered
     assert "raw_excess" not in rendered
     assert "12345.67" not in rendered
     assert "98765.43" not in rendered
@@ -7474,7 +8020,7 @@ def test_live_smoke_report_projects_zero_bound_hard_problem_evidence(tmp_path):
 
 
 def test_live_smoke_report_summarizes_problem_event_groups(tmp_path):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -7663,8 +8209,8 @@ def test_live_smoke_report_time_window_filters_structured_problem_events(tmp_pat
         "succeeded": 0,
         "failed": 0,
         "throttled": 0,
-        "failure_pct": None,
-        "throttled_pct": None,
+        "failure_percent": None,
+        "throttled_percent": None,
         "groups_truncated": False,
         "groups": [],
     }
@@ -7678,7 +8224,7 @@ def test_live_smoke_report_time_window_filters_structured_problem_events(tmp_pat
 def test_live_smoke_report_log_scan_deduplicates_aliases_and_matches_levels(
     tmp_path,
 ):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -7709,7 +8255,7 @@ def test_live_smoke_report_log_scan_deduplicates_aliases_and_matches_levels(
         + "\n",
         encoding="utf-8",
     )
-    (logs_dir / "okx_faisal.log").symlink_to(log_file)
+    (logs_dir / "okx_account.log").symlink_to(log_file)
 
     report = build_live_smoke_report(
         tmp_path / "monitor",
@@ -7828,7 +8374,7 @@ def test_live_smoke_report_log_scan_classifies_risk_matches(tmp_path):
 
 
 def test_live_smoke_report_log_window_filters_parseable_timestamps(tmp_path):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -7842,7 +8388,7 @@ def test_live_smoke_report_log_window_filters_parseable_timestamps(tmp_path):
     )
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir()
-    (logs_dir / "okx_faisal.log").write_text(
+    (logs_dir / "okx_account.log").write_text(
         "\n".join(
             [
                 "1970-01-01T00:00:01Z ERROR stale before window",
@@ -7921,7 +8467,7 @@ def test_live_smoke_report_log_window_filters_parseable_timestamps(tmp_path):
 
 
 def test_live_smoke_report_log_window_drop_preserves_unparseable_hard_signal(tmp_path):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -7935,7 +8481,7 @@ def test_live_smoke_report_log_window_drop_preserves_unparseable_hard_signal(tmp
     )
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir()
-    (logs_dir / "okx_faisal.log").write_text(
+    (logs_dir / "okx_account.log").write_text(
         "\n".join(
             [
                 "1970-01-01T00:00:03Z ERROR exchange call failed",
@@ -8210,7 +8756,7 @@ def test_live_smoke_report_default_logs_root_follows_monitor_root(tmp_path, caps
 
 
 def test_live_smoke_report_cli_outputs_json_and_can_skip_logs(tmp_path, capsys):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -8258,7 +8804,7 @@ def test_live_smoke_report_cli_outputs_json_and_can_skip_logs(tmp_path, capsys):
 
 
 def test_live_smoke_report_cli_can_emit_concise_summary(tmp_path, capsys):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -8272,7 +8818,7 @@ def test_live_smoke_report_cli_can_emit_concise_summary(tmp_path, capsys):
     )
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir()
-    (logs_dir / "okx_faisal.log").write_text(
+    (logs_dir / "okx_account.log").write_text(
         "2026-06-25T00:00:00Z ERROR exchange timeout\n",
         encoding="utf-8",
     )
@@ -8310,7 +8856,7 @@ def test_live_smoke_report_cli_can_emit_concise_summary(tmp_path, capsys):
 
 
 def test_live_smoke_report_cli_can_emit_brief_summary(tmp_path, capsys):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -8331,7 +8877,7 @@ def test_live_smoke_report_cli_can_emit_brief_summary(tmp_path, capsys):
     )
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir()
-    (logs_dir / "okx_faisal.log").write_text(
+    (logs_dir / "okx_account.log").write_text(
         "2026-06-25T00:00:00Z ERROR exchange timeout\n",
         encoding="utf-8",
     )
@@ -8609,7 +9155,7 @@ def test_live_smoke_report_cli_rejects_unknown_section(capsys):
 
 
 def test_live_smoke_report_cli_brief_projects_event_tail_metadata(tmp_path, capsys):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -8663,7 +9209,7 @@ def test_live_smoke_report_cli_can_drop_unparseable_window_log_lines(
     tmp_path,
     capsys,
 ):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -8677,7 +9223,7 @@ def test_live_smoke_report_cli_can_drop_unparseable_window_log_lines(
     )
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir()
-    (logs_dir / "okx_faisal.log").write_text(
+    (logs_dir / "okx_account.log").write_text(
         "\n".join(
             [
                 "1970-01-01T00:00:03Z ERROR fresh in window",
@@ -8777,7 +9323,7 @@ def test_live_smoke_report_process_status_matches_supervisor_config(
             )
         ],
     )
-    supervisor_config = tmp_path / "bots_vps5.yaml"
+    supervisor_config = tmp_path / "bots.yaml"
     supervisor_config.write_text(
         "\n".join(
             [
@@ -8991,11 +9537,11 @@ def test_live_smoke_report_summarizes_current_process_pressure(
         "rss_kb_total": 225000,
         "rss_kb_max": 150000,
         "rss_reporting_processes": 3,
-        "cpu_pct_total": 19.75,
-        "cpu_pct_max": 10.25,
+        "cpu_total_percent": 19.75,
+        "cpu_max_percent": 10.25,
         "cpu_reporting_processes": 2,
-        "mem_pct_total": 20.5,
-        "mem_pct_max": 15.0,
+        "memory_total_percent": 20.5,
+        "memory_max_percent": 15.0,
         "mem_reporting_processes": 2,
     }
 
@@ -9252,8 +9798,8 @@ def test_live_smoke_report_process_status_reports_duplicates_and_extra_live_proc
             "ppid": 1,
             "age_s": 46,
             "stat": "S",
-            "cpu_pct": 0.1,
-            "mem_pct": 1.0,
+            "cpu_percent": 0.1,
+            "memory_percent": 1.0,
             "rss_kb": 70000,
             "account": "okx_old",
             "config_path": "configs/old.json",
@@ -9280,7 +9826,7 @@ def test_live_smoke_report_process_scan_without_config_is_observational(
     tmp_path,
     monkeypatch,
 ):
-    events_dir = tmp_path / "monitor" / "okx" / "okx_faisal" / "events"
+    events_dir = tmp_path / "monitor" / "okx" / "okx_account" / "events"
     _write_ndjson(
         events_dir / "current.ndjson",
         [
@@ -9300,7 +9846,7 @@ def test_live_smoke_report_process_scan_without_config_is_observational(
                 (
                     "321 1 S 0.5 2.0 "
                     "/root/passivbot/venv/bin/passivbot live "
-                    "configs/v8.json -u okx_faisal"
+                    "configs/v8.json -u okx_account"
                 )
             ],
             None,
@@ -9319,7 +9865,7 @@ def test_live_smoke_report_process_scan_without_config_is_observational(
     assert report["processes"]["running_live_total"] == 1
     assert report["processes"]["unexpected_running"] == []
     assert report["processes"]["running"][0]["command_key"] == (
-        "passivbot live configs/v8.json -u okx_faisal"
+        "passivbot live configs/v8.json -u okx_account"
     )
 
 
@@ -9333,11 +9879,11 @@ def test_live_smoke_report_flags_account_hsl_with_launch_balance_override(
     config_path.write_text(
         json.dumps(
             {
-                "live": {"hsl_signal_mode": "unified"},
+                "live": {},
                 "bot": {
-                    "hsl": {"enabled": True},
-                    "long": {"hsl": {"enabled": True}},
-                    "short": {"hsl": {"enabled": False}},
+                    "portfolio": {
+                        "risk": {"hsl": {"scope": "portfolio", "enabled": True}},
+                    },
                 },
             }
         ),
@@ -9376,6 +9922,7 @@ def test_live_smoke_report_flags_account_hsl_with_launch_balance_override(
     report = build_live_smoke_report(
         tmp_path / "monitor",
         logs_root=None,
+        repo_root=tmp_path,
         supervisor_config=supervisor_config,
     )
     summary = summarize_live_smoke_report(report)
@@ -9400,7 +9947,7 @@ def test_live_smoke_report_flags_account_hsl_with_launch_balance_override(
     assert issue["code"] == "hsl_balance_override_account_level_replay_unsafe"
     assert issue["severity"] == "error"
     assert issue["account"] == "ebybitsub03"
-    assert issue["hsl_signal_mode"] == "unified"
+    assert issue["hsl_signal_mode"] == "portfolio"
     assert issue["enabled_scopes"] == ["portfolio"]
     assert issue["balance_override_active"] is True
     assert issue["balance_override_source"] == "argument"
@@ -9422,13 +9969,11 @@ def test_live_smoke_report_allows_coin_hsl_with_balance_override(
     config_path.write_text(
         json.dumps(
             {
-                "live": {
-                    "hsl_signal_mode": "coin",
-                    "balance_override": 1000,
-                },
+                "live": {"account": {"balance_override": 1000}},
                 "bot": {
-                    "long": {"hsl": {"enabled": True}},
-                    "short": {"hsl": {"enabled": True}},
+                    "portfolio": {"risk": {"hsl": {"scope": "coin"}}},
+                    "long": {"risk": {"hsl": {"enabled": True}}},
+                    "short": {"risk": {"hsl": {"enabled": True}}},
                 },
             }
         ),
@@ -9453,6 +9998,7 @@ def test_live_smoke_report_allows_coin_hsl_with_balance_override(
     report = build_live_smoke_report(
         tmp_path / "monitor",
         logs_root=None,
+        repo_root=tmp_path,
         include_processes=True,
     )
 
@@ -9477,10 +10023,10 @@ def test_live_smoke_report_uses_coin_default_for_missing_hsl_signal_mode_with_ba
     config_path.write_text(
         json.dumps(
             {
-                "live": {"balance_override": 1000},
+                "live": {"account": {"balance_override": 1000}},
                 "bot": {
-                    "long": {"hsl": {"enabled": True}},
-                    "short": {"hsl": {"enabled": False}},
+                    "long": {"risk": {"hsl": {"enabled": True}}},
+                    "short": {"risk": {"hsl": {"enabled": False}}},
                 },
             }
         ),
@@ -9505,6 +10051,7 @@ def test_live_smoke_report_uses_coin_default_for_missing_hsl_signal_mode_with_ba
     report = build_live_smoke_report(
         tmp_path / "monitor",
         logs_root=None,
+        repo_root=tmp_path,
         include_processes=True,
     )
 
@@ -9547,7 +10094,7 @@ def test_live_smoke_report_includes_repository_metadata(tmp_path, monkeypatch):
 
     repository = report["repository"]
     assert report["ok"] is True
-    assert repository == {
+    assert {**repository, "root": str(Path(repository["root"]).expanduser())} == {
         "root": str(tmp_path.resolve()),
         "is_git_repo": True,
         "branch": "v8",
@@ -9634,7 +10181,7 @@ def test_live_smoke_report_discovers_repository_from_monitor_root(
     report = build_live_smoke_report(repo_root / "monitor", logs_root=None)
 
     assert set(roots) == {repo_root.resolve()}
-    assert report["repository"]["root"] == str(repo_root.resolve())
+    assert Path(report["repository"]["root"]).expanduser() == repo_root.resolve()
     assert report["repository"]["dirty"] is False
 
 
@@ -9657,7 +10204,8 @@ def test_live_smoke_report_repository_metadata_is_observational_on_git_error(
 
     assert report["ok"] is True
     assert report["hard_failures"] == 0
-    assert report["repository"] == {
+    repository = report["repository"]
+    assert {**repository, "root": str(Path(repository["root"]).expanduser())} == {
         "root": str(tmp_path.resolve()),
         "is_git_repo": False,
         "branch": None,
@@ -9667,3 +10215,270 @@ def test_live_smoke_report_repository_metadata_is_observational_on_git_error(
         "tracked_changes": None,
         "error": "not_a_git_repo",
     }
+
+
+def test_live_smoke_report_deduplicates_plain_and_gzip_handoff_siblings(tmp_path):
+    events_dir = tmp_path / "monitor" / "bybit" / "bybit_01" / "events"
+    rotated_rows = [
+        _monitor_row(
+            event_type="cycle.started",
+            seq=1,
+            ts=1_782_345_600_000,
+            ids={"cycle_id": "cy_rot"},
+        ),
+        _monitor_row(
+            event_type="cycle.completed",
+            seq=2,
+            ts=1_782_345_601_000,
+            ids={"cycle_id": "cy_rot"},
+        ),
+    ]
+    current_rows = [
+        _monitor_row(
+            event_type="cycle.completed",
+            seq=3,
+            ts=1_782_345_605_000,
+            ids={"cycle_id": "cy_cur"},
+        ),
+    ]
+    plain_rotated = events_dir / "2026-06-25T00-00-00.ndjson"
+    gz_rotated = events_dir / "2026-06-25T00-00-00.ndjson.gz"
+    _write_ndjson(plain_rotated, rotated_rows)
+    with gzip.open(gz_rotated, "wt", encoding="utf-8") as handle:
+        for row in rotated_rows:
+            handle.write(json.dumps(row) + "\n")
+    _write_ndjson(events_dir / "current.ndjson", current_rows)
+
+    report = build_live_smoke_report(
+        tmp_path / "monitor",
+        logs_root=None,
+        include_rotated=True,
+    )
+    monitor = report["monitor"]
+    assert monitor["records_total"] == 3
+    assert monitor["live_events"] == 3
+    assert monitor["event_types"]["cycle.started"] == 1
+    assert monitor["event_types"]["cycle.completed"] == 2
+    assert monitor["file_discovery"]["event_segments"] == 2
+    assert monitor["files_scanned"] == 2
+    assert monitor["scan_cost"]["files_read"] == 2
+    assert monitor["scan_cost"]["records_read"] == 3
+
+    # Also verify direct window-selection deduplicates plain + .gz handoff siblings.
+    predecessor = events_dir / "2026-06-24T23-00-00.ndjson.gz"
+    with gzip.open(predecessor, "wt", encoding="utf-8") as handle:
+        handle.write(json.dumps(rotated_rows[0]) + "\n")
+    selected, selection_report, selection_issues = (
+        smoke_report_module._select_event_segments_for_window(
+            [predecessor, plain_rotated, gz_rotated, events_dir / "current.ndjson"],
+            since_ms=1_782_345_600_000,
+            until_ms=1_782_345_610_000,
+            max_files_per_bot=10,
+            max_total_files=10,
+            max_total_bytes=1_000_000,
+        )
+    )
+    assert selection_issues == []
+    assert selection_report["complete"] is True
+    assert selected == [gz_rotated, events_dir / "current.ndjson"]
+
+
+def test_live_smoke_report_preserves_segment_when_gzip_takes_over_during_discovery(
+    tmp_path, monkeypatch
+):
+    events_dir = tmp_path / "monitor" / "bybit" / "bybit_01" / "events"
+    rotated_rows = [
+        _monitor_row(
+            event_type="cycle.started",
+            seq=1,
+            ts=1_782_345_600_000,
+            ids={"cycle_id": "cy_rot"},
+        ),
+        _monitor_row(
+            event_type="cycle.completed",
+            seq=2,
+            ts=1_782_345_601_000,
+            ids={"cycle_id": "cy_rot"},
+        ),
+    ]
+    current_rows = [
+        _monitor_row(
+            event_type="cycle.completed",
+            seq=3,
+            ts=1_782_345_605_000,
+            ids={"cycle_id": "cy_cur"},
+        ),
+    ]
+    plain_rotated = events_dir / "2026-06-25T00-00-00.ndjson"
+    gz_rotated = events_dir / "2026-06-25T00-00-00.ndjson.gz"
+    _write_ndjson(plain_rotated, rotated_rows)
+    _write_ndjson(events_dir / "current.ndjson", current_rows)
+
+    original_is_file = Path.is_file
+    handed_off = {"done": False}
+
+    def gated_is_file(self_path: Path) -> bool:
+        if self_path == plain_rotated and not handed_off["done"]:
+            handed_off["done"] = True
+            with gzip.open(gz_rotated, "wt", encoding="utf-8") as handle:
+                for row in rotated_rows:
+                    handle.write(json.dumps(row) + "\n")
+            plain_rotated.unlink()
+        return original_is_file(self_path)
+
+    monkeypatch.setattr(Path, "is_file", gated_is_file)
+    report = build_live_smoke_report(
+        tmp_path / "monitor",
+        logs_root=None,
+        include_rotated=True,
+    )
+    assert handed_off["done"] is True
+    assert not plain_rotated.exists()
+    assert gz_rotated.exists()
+    monitor = report["monitor"]
+    assert monitor["records_total"] == 3
+    assert monitor["live_events"] == 3
+    assert monitor["event_types"]["cycle.started"] == 1
+    assert monitor["event_types"]["cycle.completed"] == 2
+    assert monitor["file_discovery"]["event_segments"] == 2
+    assert monitor["files_scanned"] == 2
+
+
+def test_live_smoke_report_window_segment_selection_includes_full_terminal_timestamp_bucket(
+    tmp_path,
+):
+    events_dir = tmp_path / "monitor" / "bybit" / "bybit_01" / "events"
+    predecessor = events_dir / "1970-01-01T00-00-01.aaaaaaaa.ndjson.gz"
+    later_in_sec_lower_uuid = events_dir / "1970-01-01T00-00-02.00000001.ndjson.gz"
+    earlier_in_sec_higher_uuid = events_dir / "1970-01-01T00-00-02.ffff0001.ndjson.gz"
+    next_sec = events_dir / "1970-01-01T00-00-03.11111111.ndjson.gz"
+    current_path = events_dir / "current.ndjson"
+
+    events_dir.mkdir(parents=True, exist_ok=True)
+    for path, rows in (
+        (
+            predecessor,
+            [
+                _monitor_row(
+                    event_type="cycle.completed",
+                    seq=1,
+                    ts=1_500,
+                    ids={"cycle_id": "pred"},
+                )
+            ],
+        ),
+        (
+            earlier_in_sec_higher_uuid,
+            [
+                _monitor_row(
+                    event_type="cycle.completed",
+                    seq=2,
+                    ts=2_100,
+                    ids={"cycle_id": "in_window"},
+                )
+            ],
+        ),
+        (
+            later_in_sec_lower_uuid,
+            [
+                _monitor_row(
+                    event_type="cycle.completed",
+                    seq=3,
+                    ts=2_600,
+                    ids={"cycle_id": "after_window"},
+                )
+            ],
+        ),
+        (
+            next_sec,
+            [
+                _monitor_row(
+                    event_type="cycle.completed",
+                    seq=4,
+                    ts=3_100,
+                    ids={"cycle_id": "next_sec"},
+                )
+            ],
+        ),
+    ):
+        with gzip.open(path, "wt", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(row) + "\n")
+    _write_ndjson(
+        current_path,
+        [
+            _monitor_row(
+                event_type="cycle.completed",
+                seq=5,
+                ts=4_000,
+                ids={"cycle_id": "cur"},
+            )
+        ],
+    )
+
+    report = build_live_smoke_report(
+        tmp_path / "monitor",
+        logs_root=None,
+        include_rotated=True,
+        since_ms=2_001,
+        until_ms=2_500,
+        select_event_segments_for_window=True,
+        max_window_event_files_per_bot=10,
+        max_window_event_files_total=10,
+        max_window_event_bytes_total=1_000_000,
+    )
+    assert report["ok"] is True
+    assert report["event_window"]["segment_selection"]["complete"] is True
+    assert report["event_window"]["segment_selection"]["files_selected"] == 2
+    assert report["event_window"]["events_considered"] == 1
+    assert report["monitor"]["event_types"]["cycle.completed"] == 1
+
+    # Verify all terminal-bucket files are charged to max_files_per_bot (both UUID and legacy).
+    selected_limited, report_limited, issues_limited = (
+        smoke_report_module._select_event_segments_for_window(
+            [
+                predecessor,
+                later_in_sec_lower_uuid,
+                earlier_in_sec_higher_uuid,
+                next_sec,
+                current_path,
+            ],
+            since_ms=2_001,
+            until_ms=2_500,
+            max_files_per_bot=1,
+            max_total_files=10,
+            max_total_bytes=1_000_000,
+        )
+    )
+    assert selected_limited == []
+    assert report_limited["complete"] is False
+    assert any(
+        issue["code"] == "event_window_segment_limit_exceeded"
+        for issue in issues_limited
+    )
+
+    legacy_dir = tmp_path / "legacy_monitor" / "bybit" / "bybit_01" / "events"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    legacy_pred = legacy_dir / "1970-01-01T00-00-01.ndjson.gz"
+    legacy_first = legacy_dir / "1970-01-01T00-00-02.ndjson.gz"
+    legacy_second = legacy_dir / "1970-01-01T00-00-02.1.ndjson.gz"
+    legacy_current = legacy_dir / "current.ndjson"
+    for p in (legacy_pred, legacy_first, legacy_second):
+        with gzip.open(p, "wt", encoding="utf-8") as handle:
+            handle.write("{}\n")
+    _write_ndjson(legacy_current, [])
+    selected_legacy, report_legacy, issues_legacy = (
+        smoke_report_module._select_event_segments_for_window(
+            [legacy_pred, legacy_first, legacy_second, legacy_current],
+            since_ms=2_001,
+            until_ms=2_500,
+            max_files_per_bot=10,
+            max_total_files=10,
+            max_total_bytes=1_000_000,
+        )
+    )
+    assert issues_legacy == []
+    assert report_legacy["complete"] is True
+    assert selected_legacy == sorted(
+        [legacy_first, legacy_second], key=lambda path: (str(path.parent), path.name)
+    )

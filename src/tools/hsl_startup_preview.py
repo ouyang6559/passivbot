@@ -10,6 +10,7 @@ from typing import Any
 
 from config.shared_bot import get_grouped_bot_value
 from live.event_bus import EventTypes, LIVE_EVENT_MONITOR_PAYLOAD_KEY
+from live.event_file_rows import event_segment_sibling
 from live.event_query import discover_event_files
 from live.smoke_report import _user_safe_display_path
 
@@ -33,10 +34,10 @@ HSL_SCOPE_KEYS = (
     "availability",
     "unavailable_reason",
     "estimated",
-    "raw",
-    "ema",
-    "score",
-    "threshold",
+    "signal_raw_fraction",
+    "signal_ema_fraction",
+    "trigger_signal_fraction",
+    "drawdown_threshold_fraction",
     "red_at",
     "flat_at",
     "omitted_estimates",
@@ -98,6 +99,18 @@ def _load_config(
         return None, [
             _issue("error", "config_root_invalid", "config root must be a JSON object")
         ]
+    from config.migrations.v9 import require_v9_runtime_config
+
+    try:
+        require_v9_runtime_config(parsed)
+    except ValueError as error:
+        return None, [_issue("error", "config_migration_required", str(error), path="config_version")]
+    from config.authored import validate_authored_config
+    from config.schema import get_template_config
+    try:
+        validate_authored_config(parsed, get_template_config())
+    except (ValueError, TypeError, KeyError) as error:
+        return None, [_issue("error", "config_schema_invalid", str(error), path="config")]
     return parsed, []
 
 
@@ -111,7 +124,7 @@ def _hsl_side_config(config: dict[str, Any], pside: str) -> dict[str, Any]:
     bot = _section(config.get("bot"))
     side_config = _section(bot.get(pside))
     values = {
-        key: get_grouped_bot_value(side_config, f"hsl_{key}", default=None)
+        key: _section(_section(side_config.get("risk")).get("hsl")).get(key)
         for key in FIELDS
     }
     return {"present": any(value is not None for value in values.values()), **values}
@@ -122,23 +135,16 @@ def _config_report(config: dict[str, Any]) -> dict[str, Any]:
     return {
         "config_version": config.get("config_version"),
         "identity": {
-            "user": live.get("user"),
-            "account": live.get("user"),
+            "user": live.get("account", {}).get("user"),
+            "account": live.get("account", {}).get("user"),
             "exchange": live.get("exchange"),
         },
         "hsl": {
-            "signal_mode": live.get("hsl_signal_mode"),
+            "signal_mode": _section(
+                _section(_section(_section(config.get("bot")).get("portfolio")).get("risk")).get("hsl")
+            ).get("scope"),
             "sides": {pside: _hsl_side_config(config, pside) for pside in SIDES},
-            "portfolio": _hsl_side_config(
-                {
-                    "bot": {
-                        "portfolio": {
-                            "hsl": _section(_section(config.get("bot")).get("hsl"))
-                        }
-                    }
-                },
-                "portfolio",
-            ),
+            "portfolio": _hsl_side_config(config, "portfolio"),
         },
     }
 
@@ -282,15 +288,41 @@ def _scan_hsl_events(
     rows_scanned = 0
     hsl_events_seen = 0
     for path in files:
+        active_path = path
         try:
-            handle = _open_text(path)
+            handle = _open_text(active_path)
+        except FileNotFoundError as exc:
+            sibling = event_segment_sibling(active_path)
+            if sibling is None:
+                issues.append(
+                    _issue(
+                        "warning",
+                        "event_file_read_failed",
+                        f"could not read event file: {exc}",
+                        path=str(active_path),
+                    )
+                )
+                continue
+            active_path = sibling
+            try:
+                handle = _open_text(active_path)
+            except OSError as sibling_exc:
+                issues.append(
+                    _issue(
+                        "warning",
+                        "event_file_read_failed",
+                        f"could not read event file: {sibling_exc}",
+                        path=str(active_path),
+                    )
+                )
+                continue
         except OSError as exc:
             issues.append(
                 _issue(
                     "warning",
                     "event_file_read_failed",
                     f"could not read event file: {exc}",
-                    path=str(path),
+                    path=str(active_path),
                 )
             )
             continue
@@ -305,7 +337,7 @@ def _scan_hsl_events(
                             "warning",
                             "event_json_decode_failed",
                             "skipped malformed monitor event row",
-                            path=f"{path}:{line_no}",
+                            path=f"{active_path}:{line_no}",
                         )
                     )
                     continue

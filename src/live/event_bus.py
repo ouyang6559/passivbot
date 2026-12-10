@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, OrderedDict, deque
-from dataclasses import asdict, dataclass, field, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -16,7 +16,7 @@ import uuid
 import weakref
 from typing import Any, Iterable, Mapping, Protocol
 
-from live.balance_composition import format_balance_composition_sample
+from live.balance_composition import balance_delta_is_material, format_balance_composition_sample
 from live.console_admission import ConsoleAdmission
 from live.diagnostic_safety import bounded_exception_type
 
@@ -187,7 +187,11 @@ class EventTypes:
     EMA_BUNDLE_COMPLETED = "ema.bundle.completed"
     EMA_FALLBACK_USED = "ema.fallback_used"
     EMA_UNAVAILABLE = "ema.unavailable"
+    EMA_RMS_READ_FAILED = "ema.rms_read_failed"
+    EMA_RMS_PROVISIONAL_GAPS_USED = "ema.rms_provisional_gaps_used"
+    EMA_RMS_DEGRADED_INPUTS = "ema.rms_degraded_inputs"
     CANDLE_COVERAGE_CHECKED = "candle.coverage_checked"
+    CANDLE_OHLC_ENVELOPE_REPAIRED = "candle.ohlc_envelope_repaired"
     CANDLE_TAIL_PROJECTED = "candle.tail_projected"
     CANDLE_WEBSOCKET_STATUS = "candle.websocket_status"
     CACHE_LOAD_COMPLETED = "cache.load.completed"
@@ -215,6 +219,7 @@ class EventTypes:
     EXECUTION_CREATE_REJECTED = "execution.create_rejected"
     EXECUTION_CREATE_DEFERRED = "execution.create_deferred"
     EXECUTION_CREATE_SKIPPED = "execution.create_skipped"
+    ORDER_CLOSE_REPLACEMENT_TIMING = "order.close_replacement_timing"
     ENTRY_INITIAL_ELIGIBILITY = "entry.initial_eligibility"
     ORDER_CHURN_EVIDENCE = "order.churn_evidence"
     ORDER_CHURN_ADMISSION = "order.churn_admission"
@@ -241,6 +246,13 @@ class EventTypes:
     POSITION_CHANGED = "position.changed"
     BALANCE_CHANGED = "balance.changed"
     RISK_MODE_CHANGED = "risk.mode_changed"
+    REALIZED_CLOSE_RECOVERY = "risk.realized_close_recovery"
+    HELD_POSITION_UNCOVERED_CLOSE_STALLED = (
+        "health.held_position_uncovered_close_stalled"
+    )
+    BITUNIX_CREATE_RECOVERY_EXPIRED = "execution.bitunix_create_recovery_expired"
+    REALIZED_CLOSE_RESERVATION_EXPIRED = "risk.realized_close_reservation_expired"
+    ORDINARY_PLANNING_STARVED = "planning.ordinary_planning_starved"
     HSL_TRANSITION = "hsl.transition"
     HSL_STATUS = "hsl.status"
     HSL_RAW_RED_PENDING = "hsl.raw_red_pending"
@@ -248,6 +260,10 @@ class EventTypes:
     HSL_RED_FINALIZED_WITHOUT_ORDER = "hsl.red_finalized_without_order"
     HSL_COOLDOWN_STARTED = "hsl.cooldown_started"
     HSL_COOLDOWN_ENDED = "hsl.cooldown_ended"
+    CLOSE_AVAILABILITY = "strategy.close_availability"
+    HELD_ENTRY_AVAILABILITY = "strategy.held_entry_availability"
+    RESTING_CLOSE_PRESERVED = "order.resting_close_preserved"
+    MALFORMED_OPEN_ORDERS = "order.malformed_open_orders"
     TRAILING_STATUS = "trailing.status"
     TRAILING_FILL_CONFIRMATION_TIMEOUT = "trailing.fill_confirmation_timeout"
     UNSTUCK_STATUS = "unstuck.status"
@@ -320,7 +336,9 @@ class ReasonCodes:
     AUTHORITATIVE_CONFIRMATION_TIMEOUT = "authoritative_confirmation_timeout"
     BALANCE_CHANGED = "balance_changed"
     CANDLE_DISK_FLUSH_COMPLETED = "candle_disk_flush_completed"
+    CANDLE_INDEX_WRITE_CONTENDED = "candle_index_write_contended"
     CANDLE_DISK_LOAD_COMPLETED = "candle_disk_load_completed"
+    OHLC_ENVELOPE_REPAIRED = "ohlc_envelope_repaired"
     CONNECTOR_CALL_STARTED = "connector_call_started"
     EMA_FALLBACK_USED = "ema_fallback_used"
     EXCHANGE_ACKNOWLEDGED = "exchange_acknowledged"
@@ -342,6 +360,9 @@ class ReasonCodes:
     ORDER_CHURN_ALLOWANCE_EXHAUSTED = "order_churn_allowance_exhausted"
     ORDER_CHURN_MARKET_DATA_UNAVAILABLE = "order_churn_market_data_unavailable"
     ACCOUNT_CANCEL_FIRST_BARRIER = "account_cancel_first_barrier"
+    UNRESOLVED_CREATE_ATTEMPT = "unresolved_create_attempt"
+    ORDINARY_CREATE_WAVE_STOPPED = "ordinary_create_wave_stopped"
+    EXCHANGE_MARGIN_RETRY = "exchange_margin_retry"
     CANCEL_BATCH_CAPACITY = "cancel_batch_capacity"
     BATCH_CAPACITY = "batch_capacity"
     LENGTH_MISMATCH = "length_mismatch"
@@ -359,8 +380,13 @@ class ReasonCodes:
     PERIODIC_HEALTH_SUMMARY = "periodic_health_summary"
     PRE_CREATE_MARKET_SNAPSHOT_UNAVAILABLE = "pre_create_market_snapshot_unavailable"
     PRE_CREATE_PLANNING_SNAPSHOT_INVALID = "pre_create_planning_snapshot_invalid"
+    MONITOR_COMPRESSION_QUEUE_FULL = "monitor_compression_queue_full"
     QUEUE_FULL = "queue_full"
     RANKING_FEATURES_UNAVAILABLE = "ranking_features_unavailable"
+    STARTUP_REFRESH_PENDING = "startup_refresh_pending"
+    PERSISTENT_FEATURE_EXCLUSION = "persistent_feature_exclusion"
+    NO_ENTRIES_WITH_FREE_SLOTS = "no_entries_with_free_slots"
+    NO_RESTING_CLOSE = "no_resting_close"
     FORAGER_ELIGIBILITY_MEMBERSHIP_CHANGED = "forager_eligibility_membership_changed"
     CONFIG_MARKET_UNSUPPORTED = "config_market_unsupported"
     CONFIG_ISOLATED_ONLY_MARKET_BLOCKED = "config_isolated_only_market_blocked"
@@ -370,6 +396,7 @@ class ReasonCodes:
     RECENT_EXECUTION = "recent_execution"
     REMOTE_FETCH = "remote_fetch"
     RISK_ENTRY_COOLDOWN_POSITION_DELTA = "entry_cooldown_position_delta"
+    STRATEGY_INPUT_UNAVAILABLE = "strategy_input_unavailable"
     REQUIRED_CANDLE_DISK_COVERAGE = "required_candle_disk_coverage"
     REQUIRED_EMA_UNAVAILABLE = "required_ema_unavailable"
     HSL_BALANCE_OVERRIDE_ACCOUNT_LEVEL_REPLAY_UNSAFE = (
@@ -395,11 +422,32 @@ class ReasonCodes:
     STARTUP_PHASE_READY = "startup_phase_ready"
     STAGED_REFRESH_PROGRESS = "staged_refresh_progress"
     STAGED_REFRESH_TIMING = "staged_refresh_timing"
+    WRITE_CONFIRMATION_PENDING = "write_confirmation_pending"
     STATE_CHANGE_DETECTED = "state_change_detected"
     SUBMITTED_TO_EXCHANGE = "submitted_to_exchange"
     CREATE_FAILURE_STREAK = "create_failure_streak"
     ORDER_WRITE_SIGNER_REJECTED = "order_write_signer_rejected"
+    TRANSPORT_WRITE_RETRY_DEFERRED = "transport_write_retry_deferred"
+    TRANSPORT_WRITE_CLASSIFIER_FAILED = "transport_write_classifier_failed"
+    TRANSIENT_EXCHANGE_ERROR_RETRY_EXHAUSTED = (
+        "transient_exchange_error_retry_exhausted"
+    )
     REALIZED_LOSS_GATE_BLOCKED = "realized_loss_gate_blocked"
+    REALIZED_CLOSE_ADMISSION_DEFERRED = "realized_close_admission_deferred"
+    REALIZED_CLOSE_ORDER_EVIDENCE_UNAVAILABLE = "realized_close_order_evidence_unavailable"
+    REALIZED_CLOSE_LOOKUP_UNAVAILABLE = "realized_close_lookup_unavailable"
+    REALIZED_CLOSE_LOOKUP_UNSUPPORTED = "realized_close_lookup_unsupported"
+    REALIZED_CLOSE_DUPLICATE_EXCHANGE_ORDER_ID = "realized_close_duplicate_exchange_order_id"
+    REALIZED_CLOSE_CONFLICTING_FILL_IDENTITY = "realized_close_conflicting_fill_identity"
+    REALIZED_CLOSE_AMBIGUOUS_FILL_IDENTITY = "realized_close_ambiguous_fill_identity"
+    REALIZED_CLOSE_CONFLICTING_FILL_QUANTITY = "realized_close_conflicting_fill_quantity"
+    REALIZED_CLOSE_UNKNOWN_REDUCE_ONLY = "realized_close_unknown_reduce_only"
+    REALIZED_CLOSE_MISSING_REMAINING_QTY = "realized_close_missing_remaining_qty"
+    REALIZED_CLOSE_DUPLICATE_CLIENT_ORDER_ID = "realized_close_duplicate_client_order_id"
+    REALIZED_CLOSE_CONFLICTING_RESTING_SIDE = "realized_close_conflicting_resting_side"
+    REALIZED_CLOSE_UNKNOWN_RESTING_EXECUTION_TYPE = "realized_close_unknown_resting_execution_type"
+    REALIZED_CLOSE_INVALID_RESTING_ORDER = "realized_close_invalid_resting_order"
+    MALFORMED_OPEN_ORDER_SNAPSHOT = "malformed_open_order_snapshot"
     TRAILING_STATUS = "trailing_status"
     UNSTUCK_SELECTION = "unstuck_selection"
     UNSTUCK_STATUS = "unstuck_status"
@@ -522,7 +570,11 @@ PHASE1_EVENT_TYPES = {
     EventTypes.EMA_BUNDLE_COMPLETED,
     EventTypes.EMA_FALLBACK_USED,
     EventTypes.EMA_UNAVAILABLE,
+    EventTypes.EMA_RMS_READ_FAILED,
+    EventTypes.EMA_RMS_PROVISIONAL_GAPS_USED,
+    EventTypes.EMA_RMS_DEGRADED_INPUTS,
     EventTypes.CANDLE_COVERAGE_CHECKED,
+    EventTypes.CANDLE_OHLC_ENVELOPE_REPAIRED,
     EventTypes.CANDLE_TAIL_PROJECTED,
     EventTypes.CANDLE_WEBSOCKET_STATUS,
     EventTypes.CACHE_LOAD_COMPLETED,
@@ -548,6 +600,7 @@ PHASE1_EVENT_TYPES = {
     EventTypes.EXECUTION_CREATE_REJECTED,
     EventTypes.EXECUTION_CREATE_DEFERRED,
     EventTypes.EXECUTION_CREATE_SKIPPED,
+    EventTypes.ORDER_CLOSE_REPLACEMENT_TIMING,
     EventTypes.ENTRY_INITIAL_ELIGIBILITY,
     EventTypes.ORDER_CHURN_EVIDENCE,
     EventTypes.ORDER_CHURN_ADMISSION,
@@ -572,12 +625,21 @@ PHASE1_EVENT_TYPES = {
     EventTypes.POSITION_CHANGED,
     EventTypes.BALANCE_CHANGED,
     EventTypes.RISK_MODE_CHANGED,
+    EventTypes.REALIZED_CLOSE_RECOVERY,
+    EventTypes.HELD_POSITION_UNCOVERED_CLOSE_STALLED,
+    EventTypes.BITUNIX_CREATE_RECOVERY_EXPIRED,
+    EventTypes.REALIZED_CLOSE_RESERVATION_EXPIRED,
+    EventTypes.ORDINARY_PLANNING_STARVED,
     EventTypes.HSL_TRANSITION,
     EventTypes.HSL_STATUS,
     EventTypes.HSL_RED_TRIGGERED,
     EventTypes.HSL_RED_FINALIZED_WITHOUT_ORDER,
     EventTypes.HSL_COOLDOWN_STARTED,
     EventTypes.HSL_COOLDOWN_ENDED,
+    EventTypes.CLOSE_AVAILABILITY,
+    EventTypes.HELD_ENTRY_AVAILABILITY,
+    EventTypes.RESTING_CLOSE_PRESERVED,
+    EventTypes.MALFORMED_OPEN_ORDERS,
     EventTypes.TRAILING_STATUS,
     EventTypes.TRAILING_FILL_CONFIRMATION_TIMEOUT,
     EventTypes.UNSTUCK_STATUS,
@@ -740,50 +802,47 @@ class _CanonicalLiveEventData(dict[str, Any]):
     """Private marker for data normalized by this module."""
 
 
-_LIVE_EVENT_BUDGET_REGISTRY_LOCK = threading.Lock()
-_LIVE_EVENT_BUDGET_REGISTRY: dict[
+# Weakref callbacks can run during garbage collection on the registering thread.
+_LIVE_EVENT_DATA_REGISTRY_LOCK = threading.RLock()
+_LIVE_EVENT_DATA_REGISTRY: dict[
     int,
     tuple[
         weakref.ReferenceType[_CanonicalLiveEventData],
-        tuple[int, ...],
+        dict[str, Any],
+        tuple[int, ...] | None,
     ],
 ] = {}
 
 
-def _discard_live_event_budget_metadata(
+def _discard_registered_live_event_data(
     data_id: int,
     data_ref: weakref.ReferenceType[_CanonicalLiveEventData],
 ) -> None:
-    with _LIVE_EVENT_BUDGET_REGISTRY_LOCK:
-        current = _LIVE_EVENT_BUDGET_REGISTRY.get(data_id)
+    with _LIVE_EVENT_DATA_REGISTRY_LOCK:
+        current = _LIVE_EVENT_DATA_REGISTRY.get(data_id)
         if current is not None and current[0] is data_ref:
-            _LIVE_EVENT_BUDGET_REGISTRY.pop(data_id, None)
+            _LIVE_EVENT_DATA_REGISTRY.pop(data_id, None)
 
 
 def _canonical_live_event_data(
-    value: Mapping[str, Any],
+    baseline: dict[str, Any],
     *,
-    budget_metadata: Mapping[str, int] | None = None,
+    budget_counters: tuple[int, ...] | None = None,
 ) -> _CanonicalLiveEventData:
-    canonical = _CanonicalLiveEventData(value)
-    if budget_metadata is None:
-        return canonical
-    metadata_values = tuple(
-        int(budget_metadata[field_name])
-        for field_name in _LIVE_EVENT_BUDGET_COUNTER_FIELDS
-    )
+    canonical = _CanonicalLiveEventData(_copy_canonical_live_event_value(baseline))
     canonical_id = id(canonical)
     canonical_ref = weakref.ref(
         canonical,
-        lambda data_ref: _discard_live_event_budget_metadata(
+        lambda data_ref: _discard_registered_live_event_data(
             canonical_id,
             data_ref,
         ),
     )
-    with _LIVE_EVENT_BUDGET_REGISTRY_LOCK:
-        _LIVE_EVENT_BUDGET_REGISTRY[canonical_id] = (
+    with _LIVE_EVENT_DATA_REGISTRY_LOCK:
+        _LIVE_EVENT_DATA_REGISTRY[canonical_id] = (
             canonical_ref,
-            metadata_values,
+            baseline,
+            budget_counters,
         )
     return canonical
 
@@ -796,6 +855,25 @@ def _copy_canonical_live_event_value(value: Any) -> Any:
     if isinstance(value, list):
         return [_copy_canonical_live_event_value(item) for item in value]
     return value
+
+
+def _matches_canonical_live_event_value(value: Any, baseline: Any) -> bool:
+    # Compare only built-in containers and scalar identities. Caller mutations
+    # can introduce cycles, custom equality, or values equal across JSON types.
+    if type(value) in (dict, _CanonicalLiveEventData) and type(baseline) is dict:
+        try:
+            return len(value) == len(baseline) and all(
+                key is expected_key and _matches_canonical_live_event_value(item, expected)
+                for (key, item), (expected_key, expected) in zip(value.items(), baseline.items())
+            )
+        except RuntimeError:
+            return False  # The caller changed the dictionary during comparison.
+    if type(value) is list and type(baseline) is list:
+        return len(value) == len(baseline) and all(
+            _matches_canonical_live_event_value(item, expected)
+            for item, expected in zip(value, baseline)
+        )
+    return value is baseline
 
 
 @dataclass
@@ -839,7 +917,7 @@ def _truncate_live_event_text(value: str, limit: int) -> str:
 def _bounded_live_event_key(key: object) -> tuple[str, bool, bool]:
     """Return key text, whether it was shortened, and whether its value must redact."""
     if isinstance(key, str):
-        value = key
+        value = str.__str__(key)
     elif key is None:
         value = "None"
     elif type(key) is bool:
@@ -901,6 +979,7 @@ def _bounded_live_event_value(
     if value is None or type(value) is bool:
         return value
     if isinstance(value, str):
+        value = str.__str__(value)
         if len(value) > LIVE_EVENT_MAX_STRING_CHARS:
             state.add("truncated_strings")
             return _truncate_live_event_text(value, LIVE_EVENT_MAX_STRING_CHARS)
@@ -1065,31 +1144,16 @@ def _live_event_budget_metadata(state: _LiveEventBudgetState) -> dict[str, int]:
     }
 
 
-def _existing_live_event_budget_metadata(
+def _existing_live_event_data(
     value: Mapping[str, Any] | None,
-) -> dict[str, int] | None:
-    if not isinstance(value, _CanonicalLiveEventData):
-        return None
-    with _LIVE_EVENT_BUDGET_REGISTRY_LOCK:
-        registered = _LIVE_EVENT_BUDGET_REGISTRY.get(id(value))
+) -> tuple[dict[str, Any] | None, tuple[int, ...] | None]:
+    if type(value) is not _CanonicalLiveEventData:
+        return None, None
+    with _LIVE_EVENT_DATA_REGISTRY_LOCK:
+        registered = _LIVE_EVENT_DATA_REGISTRY.get(id(value))
     if registered is None or registered[0]() is not value:
-        return None
-    metadata_values = registered[1]
-    if len(metadata_values) != len(_LIVE_EVENT_BUDGET_COUNTER_FIELDS):
-        return None
-    normalized = {"version": LIVE_EVENT_BUDGET_VERSION}
-    for field_name, field_value in zip(
-        _LIVE_EVENT_BUDGET_COUNTER_FIELDS,
-        metadata_values,
-    ):
-        if (
-            type(field_value) is not int
-            or field_value < 0
-            or field_value > LIVE_EVENT_BUDGET_COUNTER_MAX
-        ):
-            return None
-        normalized[field_name] = field_value
-    return normalized
+        return None, None
+    return registered[1], registered[2]
 
 
 def _live_event_json_size(value: Mapping[str, Any]) -> int:
@@ -1105,8 +1169,33 @@ def _live_event_json_size(value: Mapping[str, Any]) -> int:
 
 def bounded_live_event_data(value: Mapping[str, Any] | None) -> dict[str, Any]:
     """Return the canonical, non-mutating JSON-safe data payload for one LiveEvent."""
+    normalized, budget_counters = _validated_live_event_data(value)
+    return _canonical_live_event_data(normalized, budget_counters=budget_counters)
+
+
+def _live_event_output_data(value: Mapping[str, Any]) -> dict[str, Any]:
+    normalized, _ = _validated_live_event_data(value)
+    return _copy_canonical_live_event_value(normalized)
+
+
+def _validated_live_event_data(
+    value: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], tuple[int, ...] | None]:
+    baseline, budget_counters = _existing_live_event_data(value)
+    if baseline is not None and _matches_canonical_live_event_value(value, baseline):
+        return baseline, budget_counters
+    return _normalize_live_event_data(value, budget_counters)
+
+
+def _normalize_live_event_data(
+    value: Mapping[str, Any] | None, budget_counters: tuple[int, ...] | None,
+) -> tuple[dict[str, Any], tuple[int, ...] | None]:
     state = _LiveEventBudgetState()
-    existing_budget_metadata = _existing_live_event_budget_metadata(value)
+    existing_budget_metadata = (
+        dict(zip(_LIVE_EVENT_BUDGET_COUNTER_FIELDS, budget_counters, strict=True))
+        if budget_counters is not None
+        else None
+    )
     if isinstance(value, Mapping):
         normalized = _bounded_live_event_value(
             value,
@@ -1130,12 +1219,12 @@ def bounded_live_event_data(value: Mapping[str, Any] | None) -> dict[str, Any]:
         and not state.changed()
         and _live_event_json_size(normalized) <= LIVE_EVENT_MAX_DATA_BYTES
     ):
-        return _canonical_live_event_data(normalized)
+        return normalized, None
     payload = dict(normalized)
     metadata = _live_event_budget_metadata(state)
     payload[LIVE_EVENT_BUDGET_METADATA_KEY] = metadata
     if _live_event_json_size(payload) <= LIVE_EVENT_MAX_DATA_BYTES:
-        return _canonical_live_event_data(payload, budget_metadata=metadata)
+        return payload, tuple(metadata[field] for field in _LIVE_EVENT_BUDGET_COUNTER_FIELDS)
 
     state.add("byte_limited")
     keys = list(normalized)
@@ -1166,7 +1255,7 @@ def bounded_live_event_data(value: Mapping[str, Any] | None) -> dict[str, Any]:
         state.add("omitted_keys", retained_count)
         metadata = _live_event_budget_metadata(state)
         payload = {LIVE_EVENT_BUDGET_METADATA_KEY: metadata}
-    return _canonical_live_event_data(payload, budget_metadata=metadata)
+    return payload, tuple(metadata[field] for field in _LIVE_EVENT_BUDGET_COUNTER_FIELDS)
 
 
 @dataclass(frozen=True)
@@ -1226,18 +1315,14 @@ class LiveEvent:
             if item.name != "data"
         }
         data["tags"] = list(self.tags)
-        data["data"] = _copy_canonical_live_event_value(
-            bounded_live_event_data(self.data)
-        )
+        data["data"] = _live_event_output_data(self.data)
         return data
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
 
     def to_monitor_event(self) -> tuple[str, tuple[str, ...], dict[str, Any]]:
-        canonical_data = _copy_canonical_live_event_value(
-            bounded_live_event_data(self.data)
-        )
+        canonical_data = _live_event_output_data(self.data)
         payload = dict(canonical_data)
         payload[LIVE_EVENT_MONITOR_PAYLOAD_KEY] = {
             "schema_version": self.schema_version,
@@ -1257,7 +1342,7 @@ class LiveEvent:
             "status": self.status,
             "reason_code": self.reason_code,
             "message": self.message,
-            "data": dict(canonical_data),
+            "data": canonical_data,
             "raw_ref": self.raw_ref,
             "raw_hash": self.raw_hash,
             "ids": {key: getattr(self, key) for key in LIVE_EVENT_ID_KEYS},
@@ -1287,7 +1372,9 @@ class LiveEventContext:
 
     def apply(self, event: LiveEvent) -> LiveEvent:
         updates: dict[str, str | None] = {}
-        for key, value in asdict(self).items():
+        for item in fields(self):
+            key = item.name
+            value = getattr(self, key)
             if value is not None and getattr(event, key) is None:
                 updates[key] = value
         return replace(event, **updates) if updates else event
@@ -1344,7 +1431,11 @@ DEFAULT_ROUTES: dict[str, EventRoute] = {
     EventTypes.EMA_UNAVAILABLE: EventRoute(
         console=True, text=True, throttle_interval_ms=15 * 60 * 1000
     ),
+    EventTypes.EMA_RMS_READ_FAILED: EventRoute(console=True, text=True),
+    EventTypes.EMA_RMS_PROVISIONAL_GAPS_USED: EventRoute(console=False, text=False),
+    EventTypes.EMA_RMS_DEGRADED_INPUTS: EventRoute(console=True, text=True),
     EventTypes.CANDLE_COVERAGE_CHECKED: EventRoute(console=False, text=False),
+    EventTypes.CANDLE_OHLC_ENVELOPE_REPAIRED: EventRoute(console=False, text=False),
     EventTypes.CANDLE_TAIL_PROJECTED: EventRoute(console=False, text=False),
     EventTypes.CANDLE_WEBSOCKET_STATUS: EventRoute(console=False, text=False),
     EventTypes.CACHE_LOAD_COMPLETED: EventRoute(console=False, text=False),
@@ -1375,6 +1466,7 @@ DEFAULT_ROUTES: dict[str, EventRoute] = {
     EventTypes.EXECUTION_CREATE_REJECTED: EventRoute(console=True, text=True),
     EventTypes.EXECUTION_CREATE_DEFERRED: EventRoute(console=False, text=False),
     EventTypes.EXECUTION_CREATE_SKIPPED: EventRoute(console=True, text=True),
+    EventTypes.ORDER_CLOSE_REPLACEMENT_TIMING: EventRoute(console=False, text=False),
     EventTypes.ENTRY_INITIAL_ELIGIBILITY: EventRoute(console=False, text=False),
     EventTypes.ORDER_CHURN_EVIDENCE: EventRoute(console=False, text=False),
     EventTypes.ORDER_CHURN_ADMISSION: EventRoute(console=False, text=False),
@@ -1393,7 +1485,9 @@ DEFAULT_ROUTES: dict[str, EventRoute] = {
     EventTypes.EXECUTION_CONFIRMATION_REQUESTED: EventRoute(console=False),
     EventTypes.EXECUTION_CONFIRMATION_SATISFIED: EventRoute(console=True, text=True),
     EventTypes.EXECUTION_CONFIRMATION_TIMEOUT: EventRoute(console=True, text=True),
-    EventTypes.FILLS_REFRESH_SUMMARY: EventRoute(console=False, text=False),
+    EventTypes.FILLS_REFRESH_SUMMARY: EventRoute(
+        console=True, text=False, throttle_interval_ms=900_000
+    ),
     EventTypes.FILL_INGESTED: EventRoute(console=True, text=True),
     EventTypes.FILLS_INGESTED_SUMMARY: EventRoute(console=True, text=True),
     EventTypes.FILL_POSITION_OPEN_BOUNDARY_RECOVERY_USED: EventRoute(
@@ -1405,6 +1499,13 @@ DEFAULT_ROUTES: dict[str, EventRoute] = {
     EventTypes.POSITION_CHANGED: EventRoute(console=True, text=True),
     EventTypes.BALANCE_CHANGED: EventRoute(console=True, text=True),
     EventTypes.RISK_MODE_CHANGED: EventRoute(console=True, text=True),
+    EventTypes.REALIZED_CLOSE_RECOVERY: EventRoute(console=True, text=True),
+    EventTypes.HELD_POSITION_UNCOVERED_CLOSE_STALLED: EventRoute(
+        console=True, text=True
+    ),
+    EventTypes.BITUNIX_CREATE_RECOVERY_EXPIRED: EventRoute(console=True, text=True),
+    EventTypes.REALIZED_CLOSE_RESERVATION_EXPIRED: EventRoute(console=True, text=True),
+    EventTypes.ORDINARY_PLANNING_STARVED: EventRoute(console=True, text=True),
     EventTypes.HSL_TRANSITION: EventRoute(console=True, text=True),
     EventTypes.HSL_STATUS: EventRoute(console=True, text=True),
     EventTypes.HSL_RAW_RED_PENDING: EventRoute(console=False, text=False),
@@ -1412,6 +1513,10 @@ DEFAULT_ROUTES: dict[str, EventRoute] = {
     EventTypes.HSL_RED_FINALIZED_WITHOUT_ORDER: EventRoute(console=False, text=False),
     EventTypes.HSL_COOLDOWN_STARTED: EventRoute(console=False, text=False),
     EventTypes.HSL_COOLDOWN_ENDED: EventRoute(console=False, text=False),
+    EventTypes.CLOSE_AVAILABILITY: EventRoute(console=True, text=True),
+    EventTypes.HELD_ENTRY_AVAILABILITY: EventRoute(console=True, text=True),
+    EventTypes.RESTING_CLOSE_PRESERVED: EventRoute(console=True, text=True),
+    EventTypes.MALFORMED_OPEN_ORDERS: EventRoute(console=True, text=True),
     EventTypes.TRAILING_STATUS: EventRoute(console=True, text=True),
     EventTypes.TRAILING_FILL_CONFIRMATION_TIMEOUT: EventRoute(
         console=True, text=True
@@ -1453,7 +1558,12 @@ class MonitorEventSink:
             )
         return result
 
-    def _write_with_timing(self, event: LiveEvent) -> tuple[Any, dict[str, int]]:
+    def _write_with_timing(
+        self,
+        event: LiveEvent,
+        *,
+        allow_rotation: bool = True,
+    ) -> tuple[Any, dict[str, int]]:
         timing = _empty_monitor_phase_timing()
         prepare_started_ns = time.monotonic_ns()
         try:
@@ -1462,6 +1572,14 @@ class MonitorEventSink:
             raise _MonitorEventPrepareError(exc, timing) from exc
         finally:
             timing["prepare_ns"] = max(0, time.monotonic_ns() - prepare_started_ns)
+
+        call_kwargs: dict[str, Any] = {
+            "ts": event.ts_ms,
+            "symbol": event.symbol,
+            "pside": event.pside,
+        }
+        if not allow_rotation:
+            call_kwargs["allow_rotation"] = False
 
         if self.publisher_phase_timing:
             record_event_timed = getattr(self.publisher, "_record_event_timed", None)
@@ -1473,9 +1591,7 @@ class MonitorEventSink:
                 kind,
                 tags,
                 payload,
-                ts=event.ts_ms,
-                symbol=event.symbol,
-                pside=event.pside,
+                **call_kwargs,
             )
             for key in _MONITOR_PUBLISHER_PHASE_TIMING_KEYS:
                 timing[key] = max(0, int(publisher_timing.get(key, 0)))
@@ -1485,9 +1601,7 @@ class MonitorEventSink:
             kind,
             tags,
             payload,
-            ts=event.ts_ms,
-            symbol=event.symbol,
-            pside=event.pside,
+            **call_kwargs,
         )
         return result, timing
 
@@ -1538,7 +1652,10 @@ _CONSOLE_EVENT_TAGS = {
     EventTypes.RESOURCE_MEMORY_SNAPSHOT: "memory",
     EventTypes.EMA_FALLBACK_USED: "ema",
     EventTypes.EMA_UNAVAILABLE: "ema",
+    EventTypes.EMA_RMS_READ_FAILED: "ema",
+    EventTypes.EMA_RMS_DEGRADED_INPUTS: "ema",
     EventTypes.RISK_MODE_CHANGED: "risk",
+    EventTypes.REALIZED_CLOSE_RECOVERY: "risk",
     EventTypes.HSL_TRANSITION: "risk",
     EventTypes.HSL_STATUS: "risk",
     EventTypes.TRAILING_STATUS: "trailing",
@@ -1632,11 +1749,23 @@ def _console_order_wave_summary(event: LiveEvent) -> list[str]:
         value = _data_int(data, key)
         if value:
             parts.append(f"{key}={value}")
+    counts = data.get("filter_counts")
+    if isinstance(counts, Mapping):
+        for reason, label in (
+            (ReasonCodes.REALIZED_CLOSE_ADMISSION_DEFERRED, "rcad"),
+            (ReasonCodes.BATCH_CAPACITY, "batch_cap"),
+            (ReasonCodes.ACCOUNT_CANCEL_FIRST_BARRIER, "cancel_first"),
+            (ReasonCodes.STATE_CHANGE_DETECTED, "state_chg"),
+            (ReasonCodes.WRITE_CONFIRMATION_PENDING, "write_confirm"),
+        ):
+            count = _data_int(counts, reason)
+            if count:
+                parts.append(f"{label}={count}")
     elapsed = _data_int(data, "elapsed_ms")
     if elapsed is not None:
         parts.append(f"elapsed={elapsed}ms")
-    symbols = _compact_csv(data.get("symbols"), limit=4)
-    if symbols:
+    symbols = _compact_csv(data.get("symbols"), limit=2)
+    if symbols and len(" ".join(parts)) + len(symbols) <= 220:
         parts.append(f"symbols={symbols}")
     return parts
 
@@ -1677,6 +1806,9 @@ def _console_order_summary(event: LiveEvent) -> list[str]:
     error_type = _data_str(data, "error_type")
     if error_type:
         parts.append(f"error_type={error_type}")
+    retry_delay = _data_float(data, "retry_delay_seconds")
+    if retry_delay is not None:
+        parts.append(f"retry_delay={retry_delay}s")
     for key in ("error_status", "error_code", "error_label", "error_reason"):
         value = _data_str(data, key)
         if value:
@@ -1697,6 +1829,13 @@ def _console_create_filter_summary(event: LiveEvent) -> list[str]:
     symbols = _compact_csv(data.get("symbols"), limit=4)
     if symbols:
         parts.append(f"symbols={symbols}")
+    if event.reason_code == ReasonCodes.EXCHANGE_MARGIN_RETRY:
+        position_side = _data_str(data, "position_side")
+        if position_side:
+            parts.append(f"pside={position_side}")
+        retry_remaining = _data_number(data, "retry_remaining_seconds")
+        if retry_remaining is not None:
+            parts.append(f"retry_remaining={retry_remaining:.3g}s")
     raw_balance = _data_number(data, "raw_balance")
     quote = _data_str(data, "quote")
     if raw_balance is not None:
@@ -1832,9 +1971,9 @@ def _console_min_effective_cost_summary(event: LiveEvent) -> list[str]:
     effective_limit = _data_number(data, "effective_limit")
     if effective_limit is not None:
         parts.append(f"effective_limit={effective_limit * 100.0:.4f}%")
-    entry_qty_pct = _data_number(data, "entry_initial_qty_pct")
-    if entry_qty_pct is not None:
-        parts.append(f"initial_qty={entry_qty_pct * 100.0:.4f}%")
+    entry_qty_fraction = _data_number(data, "entry_initial_qty_fraction")
+    if entry_qty_fraction is not None:
+        parts.append(f"initial_qty={entry_qty_fraction * 100.0:.4f}%")
     return parts
 
 
@@ -1859,7 +1998,10 @@ def _console_realized_loss_gate_summary(event: LiveEvent) -> list[str]:
     balance_floor = _data_float(data, "balance_floor")
     if balance_floor:
         parts.append(f"floor={balance_floor}")
-    max_loss = _data_number(data, "max_realized_loss_pct")
+    enabled = data.get("loss_gate_enabled")
+    if type(enabled) is bool:
+        parts.append(f"enabled={str(enabled).lower()}")
+    max_loss = _data_number(data, "loss_gate_max_drawdown_fraction")
     if max_loss is not None:
         parts.append(f"max_loss={max_loss * 100.0:.4f}%")
     return parts
@@ -1897,6 +2039,12 @@ def _console_rust_summary(event: LiveEvent) -> list[str]:
     error_type = _data_str(data, "error_type")
     if error_type:
         parts.append(f"error_type={error_type}")
+    missing_symbol = _data_str(data, "missing_ema_symbol")
+    if missing_symbol:
+        parts.append(f"symbol={missing_symbol}")
+    action = _data_str(data, "action")
+    if action:
+        parts.append(f"action={action}")
     return parts
 
 
@@ -2023,6 +2171,17 @@ def _format_position_console_percentage(value: float | None) -> str:
     return f"{percentage:.4f}%"
 
 
+def format_entry_distance_percent(value: float | None) -> str:
+    if not isinstance(value, (int, float)):
+        return "-"
+    percentage = value * 100.0
+    if not math.isfinite(percentage):
+        return "-"
+    if percentage == 0.0:
+        return "0.00%"
+    return f"{percentage:+.2f}%"
+
+
 def _format_console_label(value: object) -> str:
     text = _ANSI_ESCAPE_RE.sub("", str(value or ""))
     text = _CONTROL_CHARACTER_RE.sub(" ", text)
@@ -2068,6 +2227,11 @@ def _format_console_position_changed(event: LiveEvent) -> str:
             "uPnL=" f"{_format_console_number(_data_number(data, 'upnl'))}",
         )
     )
+    entry_distance = format_entry_distance_percent(
+        _data_number(data, "signed_entry_distance_fraction")
+    )
+    if entry_distance != "-":
+        metrics += f" entry_dist={entry_distance}"
     return (
         f"[pos] {action:>7} {coin:<10} {pside:<5} {old_leg:<22} "
         f"-> {new_leg:<22} | {metrics}"
@@ -2112,10 +2276,80 @@ def _format_console_balance_changed(event: LiveEvent) -> str:
     return f"{rendered} assets={sample}" if sample else rendered
 
 
+def _format_startup_inactive_reason(reason: str, side_data: Mapping[str, Any]) -> str:
+    if reason == "max_positions_zero":
+        return "max_positions=0"
+    if reason == "max_positions_non_positive":
+        max_positions = _data_int(side_data, "max_positions")
+        return (
+            f"max_positions={max_positions}"
+            if max_positions is not None
+            else "max_positions<=0"
+        )
+    if reason == "max_positions_non_finite":
+        return "max_positions=non-finite"
+    if reason == "twel_zero":
+        return "TWEL=0%"
+    if reason == "twel_non_positive":
+        twel = _data_number(side_data, "total_wallet_exposure_limit_ratio")
+        return f"TWEL={twel:.0%}" if twel is not None and math.isfinite(twel) else "TWEL<=0%"
+    if reason == "twel_non_finite":
+        return "TWEL=non-finite"
+    return _format_console_label(reason)
+
+
+def format_startup_side_activity_summary(side_activity: Mapping[str, Any]) -> str | None:
+    """Format a bounded startup side-activity observation for console/text projection."""
+    sides = side_activity.get("sides")
+    if not isinstance(sides, Mapping):
+        return None
+    parts = []
+    for side, title in (("long", "Long"), ("short", "Short")):
+        entry = sides.get(side)
+        if not isinstance(entry, Mapping):
+            return None
+        enabled = entry.get("enabled")
+        active = entry.get("active")
+        if type(enabled) is not bool or type(active) is not bool:
+            return None
+        if not enabled:
+            parts.append(f"{title}: disabled")
+        elif active:
+            parts.append(f"{title}: enabled")
+        else:
+            raw_reasons = entry.get("inactive_reasons")
+            reasons = [
+                _format_startup_inactive_reason(str(reason), entry)
+                for reason in (
+                    raw_reasons if isinstance(raw_reasons, (list, tuple)) else ()
+                )
+                if str(reason) != "side_disabled"
+            ]
+            if reasons:
+                parts.append(f"{title}: enabled (inactive: {', '.join(reasons)})")
+            else:
+                parts.append(f"{title}: enabled (inactive)")
+    return "; ".join(parts)
+
+
+def format_bot_started_console(data: Mapping[str, Any]) -> str:
+    """Project `bot.started` with optional bounded side-activity summary."""
+    side_activity = data.get("side_activity")
+    if not isinstance(side_activity, Mapping):
+        return "[bot] started"
+    summary = format_startup_side_activity_summary(side_activity)
+    if not summary:
+        return "[bot] started"
+    rendered = f"[bot] started | {summary}"
+    if side_activity.get("entries_active") is False:
+        rendered += "; entries disabled on both sides; held-position management follows configured modes"
+    return rendered
+
+
 def format_memory_snapshot_console(data: Mapping[str, Any]) -> str:
     """Project a bounded memory snapshot without retaining diagnostic samples."""
     rss_bytes = _data_int(data, "rss_bytes")
-    delta_pct = _data_number(data, "rss_delta_pct")
+    delta_pct = _data_number(data, "rss_delta_percent")
     cache = data.get("cache") if isinstance(data.get("cache"), Mapping) else {}
     timeframe_cache = (
         data.get("timeframe_cache")
@@ -2207,7 +2441,7 @@ def _console_hsl_transition_summary(event: LiveEvent) -> list[str]:
     for label, key in (
         ("dist_to_red", "dist_to_red"),
         ("drawdown_score", "drawdown_score"),
-        ("red_threshold", "red_threshold"),
+        ("drawdown_threshold_fraction", "drawdown_threshold_fraction"),
     ):
         value = _format_console_ratio(_data_float(data, key))
         if value is not None:
@@ -2259,6 +2493,17 @@ def _console_forager_selection_summary(event: LiveEvent) -> list[str]:
     hysteresis_events = _data_int(data, "hysteresis_event_count")
     if hysteresis_events:
         parts.append(f"hysteresis_events={hysteresis_events}")
+    if event.reason_code == ReasonCodes.NO_ENTRIES_WITH_FREE_SLOTS:
+        stall_ms = _data_int(data, "entry_stall_ms")
+        if stall_ms is not None:
+            parts.append(f"no_entry_for={stall_ms / 60_000:.1f}m")
+    persistent = data.get("persistent_exclusions")
+    if isinstance(persistent, list) and persistent:
+        sample = ",".join(
+            ":".join(str(row.get(key, "-"))[:32] for key in ("symbol", "feature", "reason"))
+            for row in persistent[:3] if isinstance(row, Mapping)
+        )
+        parts.append(f"excluded={sample}")
     source = _data_str(data, "source")
     if source:
         parts.append(f"source={source}")
@@ -2359,20 +2604,6 @@ def _console_health_summary(event: LiveEvent) -> list[str]:
     return parts
 
 
-def _format_console_duration_ms(duration_ms: int) -> str:
-    total_seconds = max(0, duration_ms // 1000)
-    days, remainder = divmod(total_seconds, 86_400)
-    hours, remainder = divmod(remainder, 3_600)
-    minutes, seconds = divmod(remainder, 60)
-    if days:
-        return f"{days}d{hours}h{minutes}m"
-    if hours:
-        return f"{hours}h{minutes}m{seconds}s"
-    if minutes:
-        return f"{minutes}m{seconds}s"
-    return f"{seconds}s"
-
-
 def split_health_console(message: str, prefix: str = "[health]") -> list[str]:
     parts, line = [], prefix
     for word in message.removeprefix(prefix + ' ').split():
@@ -2387,69 +2618,69 @@ def split_health_console(message: str, prefix: str = "[health]") -> list[str]:
 
 def format_periodic_health_summary(data: Mapping[str, Any]) -> str:
     """Render the bounded operator projection for a periodic health summary."""
-    uptime_ms = _data_int(data, "uptime_ms")
-    loop_ms = _data_int(data, "last_loop_duration_ms")
+    progress = data.get("ordinary_progress")
+    progress = progress if isinstance(progress, Mapping) else {}
+    accepted_age = _data_number(progress, "last_accepted_age_ms")
+    ack_age = _data_number(data, "last_order_ack_age_ms")
     long_count = _data_int(data, "positions_long")
     short_count = _data_int(data, "positions_short")
     parts = [
-        f"up={_format_console_duration_ms(uptime_ms or 0)}",
-        (
-            f"last_loop={loop_ms / 1000.0:.1f}s"
-            if loop_ms and loop_ms > 0
-            else "last_loop=n/a"
-        ),
+        f"last_accepted_plan={accepted_age / 1000.:.1f}s" if accepted_age is not None else "last_accepted_plan=?",
+        f"last_order_ack={ack_age / 1000.:.1f}s" if ack_age is not None else "last_order_ack=?",
         f"pos={long_count or 0}L/{short_count or 0}S",
     ]
-
-    label = _data_str(data, "bot_label")
-    if label:
-        parts.insert(0, "bot=" + re.sub(r"[^a-zA-Z0-9_.-]", "_", label)[:32])
-    open_count = _data_int(data, "open_order_count")
-    parts.append(
-        f"open_orders={open_count}" if open_count is not None else "open_orders=?"
-    )
-    if data.get("console_readiness") == "unavailable":
-        parts.append("readiness=unavailable")
+    for key, label in (("open_order_count", "orders"), ("ws_reconnects", "ws_reconn"), ("rate_limits", "rl")):
+        value = _data_int(data, key)
+        if value or (value == 0 and label == "orders"):
+            parts.append(f"{label}={value}")
+    for key, label, minimum in (
+        ("last_loop_duration_ms", "loop", 0), ("account_age_ms", "acct_age", 0),
+        ("health_summary_lag_ms", "summary_late", 1000), ("event_queue_wait_ms_max", "ev_stall", 1000),
+    ):
+        value = _data_int(data, key)
+        if value is not None and value >= minimum:
+            parts.append(f"{label}={value / 1000:.1f}s")
+        elif key == "account_age_ms" and key in data and value is None:
+            parts.append("acct_age=?")
+    if data.get("ordinary_plan_status") == "stale":
+        parts.append("plan=stale")
+    if "equity" in data and data["equity"] is None:
+        parts.append("equity=unavail")
     coverage = data.get("close_coverage")
     if isinstance(coverage, Mapping):
         parts.append(
-            "close="
-            + "/".join(
+            "close=" + "/".join(
                 f"{key}:{_data_int(coverage, key) or 0}"
                 for key in ("resting", "waiting", "blocked", "unknown")
             )
         )
-    age = _data_number(data, "account_age_ms")
-    parts.append(
-        f"account_age={age / 1000.:.1f}s" if age is not None else "account_age=?"
-    )
+    if progress.get("stalled") is True:
+        stalled_for = _data_number(progress, "without_acceptance_ms")
+        parts.append(
+            "ordinary_progress=stalled"
+            + (f"/{stalled_for / 1000.:.1f}s" if stalled_for is not None else "")
+        )
+    if data.get("console_readiness") == "unavailable":
+        parts.append("readiness=unavailable")
     pending = data.get("account_pending")
     if isinstance(pending, list) and pending:
         parts.append("account_pending=" + ",".join(str(x) for x in pending[:3]))
-    fills_ages = data.get("account_surface_ages_ms", {})
-    if isinstance(fills_ages, Mapping):
-        age = _data_number(fills_ages, "fills")
-        if age is not None:
-            parts.append(f"fills_age={age / 1000.:.1f}s")
     if data.get("fills_pending") is True:
         parts.append("fills_pending=yes")
-    pending_age = _data_number(data, "ordinary_pending_age_ms")
-    if pending_age is not None:
-        parts.append(f"ordinary_pending={pending_age / 1000.:.1f}s")
-    ordinary_progress = data.get("ordinary_progress")
-    if isinstance(ordinary_progress, Mapping):
-        age = _data_number(ordinary_progress, "last_accepted_age_ms")
-        parts.append(
-            f"ordinary_accepted_age={age / 1000.:.1f}s"
-            if age is not None
-            else "ordinary_accepted_age=?"
-        )
-        if ordinary_progress.get("stalled") is True:
-            stalled_for = _data_number(ordinary_progress, "without_acceptance_ms")
-            parts.append(
-                "ordinary_progress=stalled"
-                + (f"/{stalled_for / 1000.:.1f}s" if stalled_for is not None else "")
+    restricted = _data_int(data, "ordinary_restricted_held_count")
+    if restricted:
+        parts.append(f"ordinary_held_restricted={restricted}")
+        samples = data.get("ordinary_restricted_sample")
+        if isinstance(samples, list) and samples and isinstance(samples[0], Mapping):
+            row = samples[0]
+            label = ":".join(
+                re.sub(r"[^a-zA-Z0-9_./:-]", "_", str(row.get(key, "?")))[:32]
+                for key in ("symbol", "pside", "effective_mode")
             )
+            parts.append("ordinary_scope=" + label)
+            reason = row.get("hsl_unavailable_reason")
+            if reason:
+                parts.append("ordinary_hsl_cause=" + re.sub(r"[^a-z_]", "_", str(reason))[:64])
     waits = _data_int(data, "trailing_wait_count")
     if waits:
         age = _data_number(data, "trailing_wait_max_ms")
@@ -2462,29 +2693,13 @@ def format_periodic_health_summary(data: Mapping[str, Any]) -> str:
         row = samples[0]
         parts.append("wait_scope=" + re.sub(r"[^a-zA-Z0-9_./:-]", "_", str(row.get("symbol", "?")))[:32]
                      + ":" + re.sub(r"[^a-zA-Z0-9_]", "_", str(row.get("phase", "?")))[:24])
-    for field, label in (("last_cycle_completed_age_ms", "last_cycle"), ("last_write_age_ms", "last_write")):
-        age = _data_number(data, field)
-        parts.append(f"{label}={age / 1000.:.1f}s" if age is not None else f"{label}=?")
-    cpu = _data_number(data, "cpu_percent")
-    if cpu is not None:
-        parts.append(f"cpu={cpu:.0f}%")
-
     errors = _data_int(data, "errors_last_hour")
-    error_budget_max = _data_int(data, "error_budget_max")
-    parts.append(f"errors_1h={errors or 0}/{error_budget_max or 10}")
-
-    ws = _data_int(data, "ws_reconnects")
-    if ws:
-        parts.append(f"ws_reconnects_total={ws}")
-    rate_limits = _data_int(data, "rate_limits")
-    if rate_limits:
-        parts.append(f"rate_limits_total={rate_limits}")
-    rss_bytes = _data_int(data, "rss_bytes")
-    if rss_bytes is not None:
-        parts.append(f"rss={rss_bytes / 1024.0 / 1024.0:.1f}MiB")
-    summary_lag_ms = _data_int(data, "health_summary_lag_ms")
-    if summary_lag_ms:
-        parts.append(f"summary_late={summary_lag_ms / 1000.0:.1f}s")
+    if errors:
+        error_budget_max = _data_int(data, "error_budget_max")
+        parts.append(f"execution_errors_1h={errors}/{error_budget_max or 10}")
+    async_errors = _data_int(data, "async_errors_total")
+    if async_errors:
+        parts.append(f"async_errors_total={async_errors}")
 
     slow_phases = data.get("slow_phases")
     if isinstance(slow_phases, list):
@@ -2499,14 +2714,6 @@ def format_periodic_health_summary(data: Mapping[str, Any]) -> str:
         if shown:
             parts.append("slow=" + ",".join(shown))
 
-    queue_depth = _data_int(data, "event_queue_depth")
-    if queue_depth:
-        queue_max = _data_int(data, "event_queue_maxsize")
-        parts.append(
-            f"event_q={queue_depth}/{queue_max}"
-            if queue_max
-            else f"event_q={queue_depth}"
-        )
     dropped = _data_int(data, "event_dropped_total")
     if dropped:
         parts.append(f"event_drop={dropped}")
@@ -2547,7 +2754,7 @@ def _console_hsl_status_summary(event: LiveEvent) -> list[str]:
     for label, key in (
         ("dist_to_red", "dist_to_red"),
         ("drawdown_score", "drawdown_score"),
-        ("red_threshold", "red_threshold"),
+        ("drawdown_threshold_fraction", "drawdown_threshold_fraction"),
     ):
         value = _format_console_ratio(_data_float(data, key))
         if value is not None:
@@ -2651,23 +2858,23 @@ def _format_console_trailing_status(event: LiveEvent) -> str | None:
     if gate_states:
         parts.append(f"gates={'/'.join(gate_states)}")
 
-    threshold_pct = _data_number(data, "threshold_pct")
+    threshold_fraction = _data_number(data, "threshold_fraction")
     threshold_price = _data_number(data, "threshold_price")
-    if threshold_pct is not None and threshold_price:
-        parts.append(f"threshold={threshold_pct * 100.0:.4f}%@{threshold_price:g}")
-    elif threshold_pct is not None:
-        parts.append(f"threshold={threshold_pct * 100.0:.4f}%")
+    if threshold_fraction is not None and threshold_price:
+        parts.append(f"threshold={threshold_fraction * 100.0:.4f}%@{threshold_price:g}")
+    elif threshold_fraction is not None:
+        parts.append(f"threshold={threshold_fraction * 100.0:.4f}%")
     elif threshold_price:
         parts.append(f"threshold={threshold_price:g}")
 
-    retracement_pct = _data_number(data, "retracement_pct")
+    retracement_fraction = _data_number(data, "retracement_fraction")
     retracement_price = _data_number(data, "retracement_price")
-    if retracement_pct is not None and retracement_price:
+    if retracement_fraction is not None and retracement_price:
         parts.append(
-            f"retracement={retracement_pct * 100.0:.4f}%@{retracement_price:g}"
+            f"retracement={retracement_fraction * 100.0:.4f}%@{retracement_price:g}"
         )
-    elif retracement_pct is not None:
-        parts.append(f"retracement={retracement_pct * 100.0:.4f}%")
+    elif retracement_fraction is not None:
+        parts.append(f"retracement={retracement_fraction * 100.0:.4f}%")
     elif retracement_price:
         parts.append(f"retracement={retracement_price:g}")
 
@@ -2700,10 +2907,10 @@ def _console_unstuck_status_summary(event: LiveEvent) -> list[str]:
             target_price = _data_number(info, "next_target_price")
             if target_price:
                 bit += f" target={target_price:g}"
-            target_dist = _data_number(info, "next_target_distance_ratio")
+            target_dist = _data_number(info, "next_target_price_offset_fraction")
             if target_dist is not None:
                 bit += f" target_dist={target_dist * 100.0:.4f}%"
-            trigger_dist = _data_number(info, "next_unstuck_trigger_distance_ratio")
+            trigger_dist = _data_number(info, "next_unstuck_trigger_price_offset_fraction")
             if trigger_dist is not None:
                 bit += f" ema_gate_dist={trigger_dist * 100.0:.4f}%"
             side_parts.append(bit)
@@ -2726,9 +2933,11 @@ def _console_unstuck_selection_summary(event: LiveEvent) -> list[str]:
     current_price = _data_number(data, "current_price")
     if current_price:
         parts.append(f"current={current_price:g}")
-    diff_pct = _data_number(data, "price_diff_pct")
-    if diff_pct is not None:
-        parts.append(f"pos_pnl_dist={diff_pct:.4f}%")
+    entry_distance = format_entry_distance_percent(
+        _data_number(data, "signed_entry_distance_fraction")
+    )
+    if entry_distance != "-":
+        parts.append(f"entry_dist={entry_distance}")
     allowance = _data_number(data, "allowance")
     if allowance is not None:
         parts.append(f"allowance={allowance:g}")
@@ -2764,6 +2973,8 @@ def _console_data_summary(event: LiveEvent) -> list[str]:
         ]
     if event.event_type == EventTypes.BOT_STARTUP_TIMING:
         return _console_startup_timing_summary(event)
+    if event.event_type == EventTypes.FILLS_REFRESH_SUMMARY:
+        return [f"elapsed={(_data_int(event.data, 'elapsed_ms') or 0) / 1000:.1f}s"]
     if event.event_type == EventTypes.ORDER_WAVE_COMPLETED:
         return _console_order_wave_summary(event)
     if event.event_type == EventTypes.OPEN_ORDERS_SNAPSHOT_DELTA:
@@ -2824,10 +3035,17 @@ def _hsl_status_operator_visible(event: LiveEvent) -> bool:
     return str(data.get("tier") or "").lower() == "red"
 
 
+FILLS_REFRESH_SLOW_WARNING_MS = 30_000
+RESTING_CLOSE_PRESERVED_REMINDER_MS = 30 * 60 * 1000
+_THROTTLE_STATE_MAX_KEYS = 512
+
+
 def _operator_sink_event_visible(event: LiveEvent) -> bool:
     data = event.data if isinstance(event.data, Mapping) else {}
     if data.get("operator_visible") is False:
         return False
+    if event.event_type == EventTypes.FILLS_REFRESH_SUMMARY:
+        return (_data_int(data, "elapsed_ms") or 0) >= FILLS_REFRESH_SLOW_WARNING_MS
     if event.event_type == EventTypes.STATE_REFRESH_TIMING:
         return (
             data.get("summary") is True or _state_refresh_timing_wall_ms(data) >= 10_000
@@ -2835,12 +3053,14 @@ def _operator_sink_event_visible(event: LiveEvent) -> bool:
     if event.event_type == EventTypes.FILL_INGESTED:
         return True
     if event.event_type == EventTypes.FORAGER_SELECTION:
-        return str(data.get("source") or "") != "rust_orchestrator"
+        return event.level == "warning" or data.get("source") != "rust_orchestrator"
     if event.event_type == EventTypes.HSL_STATUS:
         return _hsl_status_operator_visible(event)
     if event.event_type == EventTypes.EMA_FALLBACK_USED:
         return (_data_int(data, "close_fallback_count") or 0) > 0
     if event.event_type == EventTypes.EMA_UNAVAILABLE:
+        if data.get("transition") == "cleared" or event.status == "recovered":
+            return True
         candidate_unavailable = data.get("candidate_unavailable")
         return isinstance(candidate_unavailable, Mapping) and (
             (_data_int(candidate_unavailable, "count") or 0) > 0
@@ -2855,7 +3075,13 @@ def _console_sink_event_visible(event: LiveEvent) -> bool:
         data = event.data if isinstance(event.data, Mapping) else {}
         snapped_delta = _data_number(data, "balance_snapped_delta")
         # Missing or malformed materiality metadata must remain operator-visible.
-        return data.get("initial_snapshot") is True or snapped_delta is None or snapped_delta != 0.0
+        if data.get("initial_snapshot") is True or snapped_delta is None:
+            return True
+        previous = _data_number(data, "previous_balance_snapped")
+        current = _data_number(data, "balance_snapped")
+        if previous is None or current is None:
+            return snapped_delta != 0.0
+        return balance_delta_is_material(previous, current)
     return True
 
 
@@ -3148,7 +3374,16 @@ def _ema_unavailable_console_group(data: Mapping[str, Any]) -> Mapping[str, Any]
     groups = data.get("candidate_unavailable_groups")
     if not isinstance(groups, (list, tuple)):
         return {}
-    return next((group for group in groups if isinstance(group, Mapping)), {})
+    mappings = [group for group in groups if isinstance(group, Mapping)]
+    if not mappings:
+        return {}
+    for group in mappings:
+        if str(group.get("reason") or "") not in {
+            "cache_only_fetch_failed",
+            "candidate_required_ema_unavailable",
+        }:
+            return group
+    return mappings[0]
 
 
 def _ema_unavailable_console_symbol_preview(
@@ -3193,8 +3428,148 @@ def _ema_unavailable_console_ema_type(group: Mapping[str, Any]) -> str | None:
     return None
 
 
+def format_rms_read_failed_console(data: Mapping[str, Any]) -> str:
+    symbol = _bounded_ema_console_text(str(data.get("sample") or "unknown"), limit=32)
+    error = _bounded_ema_console_text(str(data.get("error_type") or "Exception"), limit=32)
+    failures = _data_int(data, "failures") or 1
+    return (
+        f"[ema] RMS directionality unavailable | sample={symbol} "
+        f"error_type={error} failures={failures}"
+    )
+
+
+def format_rms_degraded_inputs_console(data: Mapping[str, Any]) -> str:
+    """Project one best-effort RMS window sample with its source breakdown."""
+    windows = _data_int(data, "degraded_windows") or 0
+    cleared = _data_int(data, "cleared_windows") or 0
+    samples = data.get("samples")
+    sample = samples[0] if isinstance(samples, list) and samples else None
+    if not windows or not isinstance(sample, Mapping):
+        cleared_samples = data.get("cleared_samples")
+        first = (
+            cleared_samples[0]
+            if isinstance(cleared_samples, list) and cleared_samples
+            and isinstance(cleared_samples[0], Mapping)
+            else {}
+        )
+        symbol = _bounded_ema_console_text(str(first.get("symbol") or "unknown"), limit=32)
+        transition = data.get("transition")
+        unavailable_windows = _data_int(data, "unavailable_windows") or 0
+        recovered_windows = _data_int(data, "recovered_windows") or 0
+        dropped_windows = _data_int(data, "dropped_windows") or 0
+        pending_unavailable_windows = _data_int(data, "pending_unavailable_windows") or 0
+        pending_bridged_windows = _data_int(data, "pending_bridged_windows") or 0
+        if transition == "unavailable" or (unavailable_windows > 0 and recovered_windows == 0):
+            return (
+                f"[ema] RMS directionality best-effort windows now unavailable | "
+                f"unavailable={unavailable_windows or cleared} sample={symbol}"
+            )
+        if (
+            transition == "partial_cleared"
+            or pending_unavailable_windows > 0
+            or pending_bridged_windows > 0
+        ):
+            parts = []
+            if recovered_windows:
+                parts.append(f"recovered={recovered_windows}")
+            if dropped_windows:
+                parts.append(f"dropped={dropped_windows}")
+            if not parts:
+                parts.append(f"cleared={cleared}")
+            if pending_unavailable_windows:
+                parts.append(f"pending_unavailable={pending_unavailable_windows}")
+            if pending_bridged_windows:
+                parts.append(f"pending_bridged={pending_bridged_windows}")
+            parts.append(f"sample={symbol}")
+            return (
+                "[ema] RMS directionality best-effort windows partially cleared | "
+                + " ".join(parts)
+            )
+        if transition == "dropped":
+            return (
+                f"[ema] RMS directionality best-effort tracking cleared | "
+                f"dropped={dropped_windows or cleared} sample={symbol}"
+            )
+        return (
+            f"[ema] RMS directionality inputs complete again | "
+            f"cleared={recovered_windows or cleared} sample={symbol}"
+        )
+
+    def count(name: str) -> int:
+        value = sample.get(name)
+        return int(value) if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    symbol = _bounded_ema_console_text(str(sample.get("symbol") or "unknown"), limit=32)
+    scope = _bounded_ema_console_text(str(sample.get("scope") or "unknown"), limit=8)
+    span = sample.get("span_minutes")
+    span_text = f"{float(span):g}" if isinstance(span, (int, float)) else "?"
+    kinds = data.get("kinds")
+    kind_text = _bounded_ema_console_text(
+        ",".join(str(kind) for kind in kinds[:4]) if isinstance(kinds, list) else "",
+        limit=64,
+    )
+    more = _data_int(data, "more_windows") or 0
+    line = (
+        f"[ema] RMS directionality best-effort | windows={windows} kinds={kind_text} | "
+        f"{symbol} {scope} span={span_text} 1m={count('exact_1m_minutes')} "
+        f"15m={count('synthetic_15m_minutes')} 1h={count('synthetic_1h_minutes')} "
+        f"bridged={count('bridged_minutes')} "
+        f"lookback={count('lookback_minutes')}/{count('ideal_lookback_minutes')}m"
+    )
+    if more:
+        line += f" +{more} more"
+    return line
+
+
+def format_held_entry_availability_console(
+    symbol: Any, pside: Any, data: Mapping[str, Any]
+) -> str:
+    prefix = (
+        f"[entry] {_bounded_ema_console_text(str(symbol or 'unknown'), limit=32)} "
+        f"{_bounded_ema_console_text(str(pside or 'unknown'), limit=8)}"
+    )
+    minutes = _data_number(data, "suppressed_seconds")
+    duration = f" for {minutes / 60.0:.0f}m" if minutes else ""
+    if data.get("status") == "resumed":
+        return f"{prefix} held entries resumed after suppression{duration}"
+    if data.get("status") != "suppressed":
+        transition = data.get("transition")
+        if transition == "entries_disabled":
+            return f"{prefix} held entry suppression cleared (entries disabled){duration}"
+        if transition == "close_suppressed":
+            return (
+                f"{prefix} held entry suppression cleared "
+                f"(close availability still suppresses entries){duration}"
+            )
+        return f"{prefix} held entry suppression cleared (position closed){duration}"
+    spans = data.get("rms_current_unavailable_spans")
+    cause = (
+        " (RMS directionality unavailable)"
+        if isinstance(spans, list) and spans
+        else ""
+    )
+    return f"{prefix} held entries suppressed: strategy inputs unavailable{cause}{duration}"
+
+
 def format_ema_unavailable_console(data: Mapping[str, Any]) -> str:
     """Project required EMA unavailability without reducing structured diagnostics."""
+    transition = data.get("transition")
+    if transition == "cleared":
+        cleared = data.get("cleared")
+        parts = [
+            "[ema] unavailable cleared",
+            f"sym={_ema_unavailable_console_symbol_preview({'symbols': cleared})}",
+        ]
+        suppressed = _data_int(data, "suppressed_cycles")
+        if suppressed and suppressed > 0:
+            parts.append(f"suppressed={_bounded_ema_console_count(suppressed)}")
+        message = " ".join(parts)
+        if len(message) <= _EMA_UNAVAILABLE_CONSOLE_RECORD_LIMIT:
+            return message
+        parts[1] = "sym=" + _ema_unavailable_console_symbol_preview(
+            {"symbols": cleared}, symbol_limit=_EMA_UNAVAILABLE_COMPACT_SYMBOL_LIMIT
+        )
+        return " ".join(parts)
     candidate_unavailable = data.get("candidate_unavailable")
     count = (
         _bounded_ema_console_count(candidate_unavailable.get("count"))
@@ -3203,12 +3578,22 @@ def format_ema_unavailable_console(data: Mapping[str, Any]) -> str:
     )
     group = _ema_unavailable_console_group(data)
     reason = group.get("reason")
+    action_raw = data.get("action")
+    action = (
+        _bounded_ema_console_text(action_raw, limit=32)
+        if isinstance(action_raw, str) and action_raw
+        else (
+            "scope_consumers_in_rust"
+            if reason == "position_opened_after_preparation"
+            else "mark_nontradable_until_fresh"
+        )
+    )
     parts = [
         "[ema] unavailable",
         f"n={count}",
         "group="
         + _bounded_ema_console_text(reason, limit=_EMA_UNAVAILABLE_CONSOLE_GROUP_LIMIT),
-        "action=mark_nontradable_until_fresh",
+        f"action={action}",
         f"sym={_ema_unavailable_console_symbol_preview(group)}",
     ]
     error_types = group.get("error_types")
@@ -3222,6 +3607,11 @@ def format_ema_unavailable_console(data: Mapping[str, Any]) -> str:
     ema_type = _ema_unavailable_console_ema_type(group)
     if ema_type:
         parts.append(f"ema={ema_type}")
+    if transition == "reminder":
+        parts.append("reminder")
+        suppressed = _data_int(data, "suppressed_cycles")
+        if suppressed and suppressed > 0:
+            parts.append(f"suppressed={_bounded_ema_console_count(suppressed)}")
     message = " ".join(parts)
     if len(message) <= _EMA_UNAVAILABLE_CONSOLE_RECORD_LIMIT:
         return message
@@ -3238,7 +3628,18 @@ def format_ema_unavailable_console(data: Mapping[str, Any]) -> str:
                 error_types[0], limit=_EMA_UNAVAILABLE_COMPACT_ERROR_LIMIT
             )
             break
-    return " ".join(parts)
+    compact = " ".join(parts)
+    if len(compact) <= _EMA_UNAVAILABLE_CONSOLE_RECORD_LIMIT:
+        return compact
+    trimmed = [part for part in parts if not part.startswith("suppressed=")]
+    compact = " ".join(trimmed)
+    if len(compact) <= _EMA_UNAVAILABLE_CONSOLE_RECORD_LIMIT:
+        return compact
+    trimmed[2] = "group=" + _bounded_ema_console_text(reason, limit=14)
+    trimmed[4] = "sym=" + _ema_unavailable_console_symbol_preview(
+        group, symbol_limit=10
+    )
+    return " ".join(trimmed)
 
 
 _FORAGER_ELIGIBILITY_CONSOLE_RECORD_LIMIT = 188
@@ -3385,9 +3786,7 @@ def _hsl_input_console(data: Mapping) -> tuple[Mapping | None, str | None]:
     return row, _hsl_candle_source_console(data)
 
 
-def _format_hsl_console(event: LiveEvent) -> str:
-    data = event.data
-
+def format_hsl_status_console(data: Mapping) -> str:
     # Explicit input quality rather than an ambiguous generic "degraded" label.
     # Cycle correlation and individual estimation reasons remain in the event.
     def token(value: Any, limit: int) -> str:
@@ -3400,28 +3799,26 @@ def _format_hsl_console(event: LiveEvent) -> str:
         value = _data_int(counts, key)
         return "?" if value is None or value < 0 else str(min(value, 999_999))
 
-    if _hsl_observation_only_expired(data, level=event.level, status=event.status):
-        return " ".join(
-            (
-                "[risk] HSL stale",
-                "mode=" + token(data.get("signal_mode"), 8),
-                "stale_reason=input_expired",
-                f"last_green={count('green')}",
-                f"last_inactive={count('inactive')}",
-                f"estimated={count('estimated')}",
-            )
-        )
-
     parts = [
         "[risk] HSL",
-        token(data.get("observation_status"), 22),
-        "mode=" + token(data.get("signal_mode"), 8),
-        *(
-            f"{key}={count(key)}"
-            for key in ("green", "red", "inactive", "unavailable", "estimated")
-        ),
+        "observation=" + token(data.get("observation_status"), 22),
+        "mode=" + token(data.get("signal_mode"), 13),
+        *(f"{key}={count(key)}" for key in ("green", "red", "inactive")),
+        f"unavailable_scopes={count('unavailable')}",
+        f"estimated={count('estimated')}",
     ]
     row, input_cause = _hsl_input_console(data)
+    if not input_cause and count("unavailable") == "0" and hsl_observation_can_be_superseded(data):
+        # Keep a real freshness loss visible in one compact record. Earlier
+        # scope details remain in the structured observation.
+        return " ".join((
+            "[risk] HSL observation=stale",
+            "mode=" + token(data.get("signal_mode"), 13),
+            "stale_reason=" + token(data["stale_reasons"][0], 26),
+            f"last_green={count('green')}",
+            f"last_inactive={count('inactive')}",
+            f"estimated={count('estimated')}",
+        ))
     if input_cause:
         parts.append(input_cause)
 
@@ -3434,7 +3831,12 @@ def _format_hsl_console(event: LiveEvent) -> str:
         optional("account=" + ",".join(token(value, 12) for value in missing[:3]))
     stale_reasons = data.get("stale_reasons")
     if isinstance(stale_reasons, list) and stale_reasons:
-        optional("stale_reason=" + token(stale_reasons[0], 64))
+        cause = (
+            "account_generation_changed"
+            if "account_generation_changed" in stale_reasons
+            else stale_reasons[0]
+        )
+        optional("stale_reason=" + token(cause, 64))
     if row is not None:
         optional(
             "scope=" + token(row.get("symbol"), 24) + "/" + token(row.get("pside"), 5)
@@ -3446,13 +3848,102 @@ def _format_hsl_console(event: LiveEvent) -> str:
 
 
 def format_console_event(event: LiveEvent) -> str:
+    if event.event_type == EventTypes.MALFORMED_OPEN_ORDERS:
+        data = event.data
+        sample = ",".join(
+            f"{row['symbol']}:{row['count']}" for row in data["symbols"]
+        )
+        scope = "account" if data["account_wide"] else "affected symbols"
+        return (
+            f"[order] malformed open order snapshot; deferring {scope} | "
+            f"affected_symbols={data['symbol_count']} malformed={data['order_count']} "
+            f"symbols={sample} error_type={','.join(data['error_types'])}"
+        )
+    if event.event_type == EventTypes.ORDINARY_PLANNING_STARVED:
+        return (
+            f"[risk] ordinary planning starved | deferrals={event.data['deferral_count']} "
+            f"elapsed={event.data['stalled_seconds']:.1f}s reason={event.reason_code}"
+        )
+    if event.event_type in {
+        EventTypes.REALIZED_CLOSE_RESERVATION_EXPIRED,
+        EventTypes.BITUNIX_CREATE_RECOVERY_EXPIRED,
+    }:
+        hold = (
+            "Bitunix create hold"
+            if event.event_type == EventTypes.BITUNIX_CREATE_RECOVERY_EXPIRED
+            else "realized-close reservation"
+        )
+        return (
+            f"[risk] {event.symbol} {event.pside} {hold} expired | "
+            f"clean_refreshes={event.data['clean_refreshes']} age={event.data['age_seconds']:.1f}s"
+            + (f" expiry={event.data['expiry']}" if "expiry" in event.data else "")
+        )
+    if event.event_type == EventTypes.HELD_POSITION_UNCOVERED_CLOSE_STALLED:
+        return (
+            f"[risk] {event.symbol} {event.pside} held position close stalled | "
+            f"elapsed={event.data['stalled_seconds']:.1f}s reason={event.data['blocking_reason']} "
+            f"resting_close_qty={event.data['resting_close_qty']} "
+            f"close_available={event.data['close_available']}"
+        )
+    if event.event_type == EventTypes.CLOSE_AVAILABILITY:
+        prefix = f"[risk] {event.symbol} {event.pside}"
+        if event.data.get("degraded_threshold_only"):
+            return f"{prefix} trailing unavailable; using passive threshold-only close"
+        if event.data.get("status") == "close_unavailable":
+            suffix = "; suppressing entries" if event.data.get("entries_suppressed") else ""
+            return f"{prefix} close inputs unavailable{suffix}"
+        return f"{prefix} degraded close handling ended"
+    if event.event_type == EventTypes.HELD_ENTRY_AVAILABILITY:
+        return format_held_entry_availability_console(
+            event.symbol, event.pside, event.data
+        )
+    if event.event_type == EventTypes.RESTING_CLOSE_PRESERVED:
+        cause = (
+            "realized-loss budget degraded"
+            if event.reason_code == ReasonCodes.REALIZED_LOSS_GATE_BLOCKED
+            else "realized-PnL unavailable (unstuck)"
+            if event.reason_code == ReasonCodes.REALIZED_CLOSE_ADMISSION_DEFERRED
+            else "close unavailable"
+        )
+        return (
+            f"[order] {event.symbol} {event.pside} {cause}; preserving "
+            f"{event.data.get('order_count')} resting closes totaling "
+            f"{event.data.get('remaining_qty')} of position {event.data.get('position_qty')}"
+        )
+    if event.event_type == EventTypes.UNSTUCK_STATUS:
+        sides = event.data.get("sides", {})
+        if isinstance(sides, Mapping) and any(
+            isinstance(v, Mapping) and v.get("native") is True for v in sides.values()
+        ):
+            from live.unstuck_diagnostics import format_sides
+
+            return "\n".join(format_sides(sides))
     if event.event_type == EventTypes.HSL_STATUS and event.data.get("engine") == "hsl":
-        return _format_hsl_console(event)
+        return format_hsl_status_console(event.data)
+    if event.event_type == EventTypes.CYCLE_COMPLETED:
+        stall = event.data.get("ordinary_stall")
+        if isinstance(stall, Mapping):
+            elapsed = (_data_int(stall, "without_acceptance_ms") or 0) / 1000.0
+            surfaces = stall.get("missing_surfaces")
+            missing = ",".join(
+                _format_console_label(surface)
+                for surface in surfaces[:6] if isinstance(surface, str)
+            ) if isinstance(surfaces, list) else ""
+            return (
+                f"[health] ordinary planning stalled | no_accepted_plan={elapsed:.1f}s"
+                f" last_defer_phase={_format_console_label(_data_str(stall, 'phase') or 'unknown')}"
+                f" reason={_format_console_label(_data_str(stall, 'reason') or 'unknown')}"
+                f" missing={missing or '-'}"
+            )
     if (
         event.event_type == EventTypes.HEALTH_SUMMARY
         and event.reason_code == ReasonCodes.PERIODIC_HEALTH_SUMMARY
     ):
         return format_periodic_health_summary(event.data)
+    if event.event_type == EventTypes.BOT_STARTED:
+        return format_bot_started_console(event.data)
+    if event.event_type == EventTypes.BOT_READY:
+        return "[boot] startup checks complete"
     if event.event_type == EventTypes.FILL_INGESTED:
         return _format_console_fill_ingested(event)
     if event.event_type == EventTypes.FILLS_INGESTED_SUMMARY:
@@ -3474,6 +3965,10 @@ def format_console_event(event: LiveEvent) -> str:
         )
     if event.event_type == EventTypes.EMA_FALLBACK_USED:
         return format_ema_fallback_console(event.data)
+    if event.event_type == EventTypes.EMA_RMS_READ_FAILED:
+        return format_rms_read_failed_console(event.data)
+    if event.event_type == EventTypes.EMA_RMS_DEGRADED_INPUTS:
+        return format_rms_degraded_inputs_console(event.data)
     if event.event_type == EventTypes.EMA_UNAVAILABLE:
         return format_ema_unavailable_console(event.data)
     if event.event_type == EventTypes.FORAGER_ELIGIBILITY_CHANGED:
@@ -3491,9 +3986,18 @@ def format_console_event(event: LiveEvent) -> str:
         if trailing_status is not None:
             return trailing_status
     base = f"[{_console_tag(event)}]"
-    if event.status:
-        base += f" {event.status}"
-    if event.cycle_id and event.event_type != EventTypes.ORDER_WAVE_COMPLETED:
+    status = event.status
+    order_wave = event.event_type == EventTypes.ORDER_WAVE_COMPLETED
+    if order_wave and status in {"deferred", "skipped"} and any(
+        (_data_int(event.data, field) or 0) > 0
+        for field in ("cancel_posted", "create_posted")
+    ):
+        status = "partially executed"
+    if status:
+        base += f" {status}"
+    if order_wave and event.reason_code:
+        base += f" reason={event.reason_code}"
+    if event.cycle_id and not order_wave:
         base += f" cycle={event.cycle_id}"
     for part in _console_data_summary(event):
         base += f" {part}"
@@ -3501,11 +4005,34 @@ def format_console_event(event: LiveEvent) -> str:
         base += f" symbol={event.symbol}"
     if event.pside:
         base += f" pside={event.pside}"
-    if event.reason_code:
+    if event.reason_code and not order_wave:
         base += f" reason={event.reason_code}"
     if event.message:
         base += f" {event.message}"
     return base
+
+
+def hsl_observation_can_be_superseded(data: Mapping) -> bool:
+    """Recognize expiry without a concurrent account, candle, or scope warning."""
+    counts = data.get("counts")
+    sources = data.get("candle_sources")
+    raw_pending = data.get("raw_pending_scope_count", 0)
+    return (
+        data.get("observation_status") == "stale"
+        and data.get("stale_reasons") == ["input_expired"]
+        and data.get("account_unavailable") == []
+        and data.get("unavailable_scope") is None
+        and isinstance(counts, Mapping)
+        and type(counts.get("red")) is int
+        and counts["red"] == 0
+        and type(counts.get("unavailable")) is int
+        and counts["unavailable"] == 0
+        and type(raw_pending) is int
+        and raw_pending == 0
+        and isinstance(sources, Mapping)
+        and type(sources.get("failure_count")) is int
+        and sources["failure_count"] == 0
+    )
 
 
 def _hsl_console_state(event: LiveEvent) -> tuple | None:
@@ -3529,33 +4056,13 @@ def _hsl_console_state(event: LiveEvent) -> tuple | None:
         )
     ):
         return None
-    return (token, observation, tuple(sorted(missing)), event.level, event.status)
-
-
-def _hsl_observation_only_expired(
-    data: Mapping[str, Any],
-    *,
-    level: str,
-    status: str,
-) -> bool:
-    """Recognize an expired diagnostic with no observed input or scope outage."""
-    counts = data.get("counts")
-    sources = data.get("candle_sources")
     return (
-        level == "warning"
-        and status == "degraded"
-        and data.get("observation_status") == "stale"
-        and data.get("stale_reasons") == ["input_expired"]
-        and data.get("account_unavailable") == []
-        and data.get("unavailable_scope") is None
-        and isinstance(counts, Mapping)
-        and type(counts.get("red")) is int
-        and counts["red"] == 0
-        and type(counts.get("unavailable")) is int
-        and counts["unavailable"] == 0
-        and isinstance(sources, Mapping)
-        and type(sources.get("failure_count")) is int
-        and sources["failure_count"] == 0
+        token,
+        observation,
+        tuple(sorted(missing)),
+        event.level,
+        event.status,
+        hsl_observation_can_be_superseded(data),
     )
 
 
@@ -3572,12 +4079,16 @@ class ConsoleSummarySink:
 
     def write(self, event: LiveEvent) -> str | None:
         key = (event.exchange, event.user, event.bot_id, event.event_type)
-        expiry_key = (*key, "hsl_observation_expiry")
         state = _hsl_console_state(event)
-        expiry_only = state is not None and _hsl_observation_only_expired(
-            event.data, level=event.level, status=event.status
-        )
-        if expiry_only and event.data.get("console_replaced_observation") is True:
+        if (
+            state is not None
+            and (
+                (event.level == "debug" and event.status == "succeeded")
+                or (event.level == "warning" and event.status == "degraded")
+            )
+            and event.data.get("console_replaced_observation") is True
+            and hsl_observation_can_be_superseded(event.data)
+        ):
             count, age = self._replaced_hsl.get(key, (0, 0))
             self._replaced_hsl[key] = (
                 min(count + 1, 999999),
@@ -3589,23 +4100,17 @@ class ConsoleSummarySink:
             self.logger.log(logging.DEBUG, format_console_event(event))
             return None
         message = format_console_event(event)
-        if state is not None and not expiry_only and key in self._replaced_hsl:
+        replaced_detail = None
+        if state is not None and key in self._replaced_hsl:
             count, age = self._replaced_hsl[key]
-            message += f" replaced_samples={count} max_sample_age={age / 1000.:.1f}s"
+            replaced_detail = f"{count} max_sample_age={age / 1000.:.1f}s"
 
         def emit(text):
             if state is not None:
-                main, separator, detail = text.partition(' replaced_samples=')
-                # Equivalent GREEN replacement churn remains durable detail.
+                # Equivalent historical replacement churn remains durable detail.
                 # Do not spend another INFO record on unchanged observation ages.
-                for line in split_health_console(main, '[risk]'):
+                for line in split_health_console(text, '[risk]'):
                     self.logger.log(_logging_level(event.level), line)
-                if separator:
-                    self.logger.log(logging.DEBUG, '[risk] prior observations replaced; count=' + detail)
-                if not expiry_only and event.level in {"warning", "error", "critical"}:
-                    # Preserve the next visible transition out of a substantive
-                    # warning even when the plain expiry itself repeats.
-                    self.admission.forget(expiry_key)
             else:
                 if len(text) > 170 and event.level not in ('debug', 'trace'):
                     prefix = text.split(' ', 1)[0]
@@ -3613,21 +4118,8 @@ class ConsoleSummarySink:
                         self.logger.log(_logging_level(event.level), line)
                 else:
                     self.logger.log(_logging_level(event.level), text)
-        if expiry_only:
-            def emit_expiry(text: str) -> None:
-                emit(text)
-                # An operator who saw this expiry still needs the next current
-                # observation. Suppressed expiry repeats leave that state alone.
-                self.admission.forget(key)
-
-            return self.admission.write(
-                expiry_key,
-                state,
-                message,
-                emit_expiry,
-                reminder_seconds=300.0,
-            )
         if state is not None:
+            key = (event.exchange, event.user, event.bot_id, event.event_type)
             written = self.admission.write(
                 key,
                 state,
@@ -3635,14 +4127,29 @@ class ConsoleSummarySink:
                 emit,
                 reminder_seconds=(
                     300.0
-                    if event.status == "degraded" or key in self._replaced_hsl
+                    if event.status == "degraded"
                     else None
                 ),
             )
             if written is not None:
                 self._replaced_hsl.pop(key, None)
+                if replaced_detail is not None:
+                    try:
+                        self.logger.log(
+                            logging.DEBUG,
+                            '[risk] prior observations replaced; count=' + replaced_detail,
+                        )
+                    except Exception:
+                        pass
             return written
-        if (
+        counts = event.data.get("filter_counts")
+        cancel_first_only = (
+            event.event_type == EventTypes.ORDER_WAVE_COMPLETED
+            and isinstance(counts, Mapping)
+            and counts == {ReasonCodes.ACCOUNT_CANCEL_FIRST_BARRIER: event.data.get("deferred_create")}
+            and not any(event.data.get(key) for key in ("create_posted", "cancel_posted", "skipped_create", "skipped_cancel"))
+        )
+        if cancel_first_only or (
             event.event_type == EventTypes.STATE_REFRESH_TIMING
             and event.data.get("summary") is True
         ):
@@ -3652,6 +4159,9 @@ class ConsoleSummarySink:
             and event.reason_code == ReasonCodes.PERIODIC_HEALTH_SUMMARY
         ):
             for line in split_health_console(message):
+                emit(line)
+        elif event.event_type == EventTypes.UNSTUCK_STATUS:
+            for line in message.splitlines():
                 emit(line)
         else:
             emit(message)
@@ -3848,6 +4358,11 @@ class _EventPipelineSinkWriteTiming:
             setattr(self, max_field, max(int(getattr(self, max_field)), value_max_ns))
 
 
+_QUEUE_DROP_REPORT_INTERVAL_SECONDS = 5.0
+_QUEUE_DROP_REPORT_TYPE_LIMIT = 16
+_COMPRESSION_BACKPRESSURE_WAKEUP = object()
+
+
 class LiveEventPipeline:
     def __init__(
         self,
@@ -3872,15 +4387,19 @@ class LiveEventPipeline:
         self.text_sink = text_sink
         self.debug_profiles = normalize_live_event_debug_profiles(debug_profiles)
         self.drop_counters: Counter[str] = Counter()
+        self._unreported_queue_drops: Counter[str] = Counter()
         self.sink_error_counters: Counter[str] = Counter()
         self.degraded_events: deque[LiveEvent] = deque(maxlen=1_000)
-        self._throttle_last_emit_ms: dict[tuple[str, str], int] = {}
-        self._queue: queue.Queue[_QueuedLiveEvent | None] = queue.Queue(
+        self._console_delivery_by_event_id: OrderedDict[str, bool] = OrderedDict()
+        self._throttle_last_emit_ms: dict[tuple[Any, ...], int] = {}
+        self._throttle_last_signature: dict[tuple[Any, ...], Any] = {}
+        self._queue: queue.Queue[_QueuedLiveEvent | object | None] = queue.Queue(
             maxsize=queue_maxsize
         )
         self._stop = threading.Event()
         self._enqueue_lock = threading.RLock()
         self._state_lock = threading.RLock()
+        self._compression_wakeup_queued = False
         self._timing_window_started_ns = time.monotonic_ns()
         self._timing_processed_count = 0
         self._timing_queue_wait_ns_total = 0
@@ -3930,8 +4449,56 @@ class LiveEventPipeline:
         self._pending_timing_windows: dict[int, _EventPipelineTimingWindow] = {}
         self._next_timing_snapshot_token = 1
         self._worker: threading.Thread | None = None
+        self._managed_compression_publishers: list[Any] = []
+        for sink in self.monitor_sinks:
+            if not isinstance(sink, MonitorEventSink):
+                continue
+            setter = getattr(
+                sink.publisher, "_set_compression_backpressure_managed", None
+            )
+            if callable(setter):
+                try:
+                    setter(
+                        True,
+                        wake_callback=self._wake_for_compression_backpressure,
+                    )
+                except TypeError:
+                    setter(True)
+                self._managed_compression_publishers.append(sink.publisher)
         if start:
             self.start()
+
+    def _wake_for_compression_backpressure(self) -> None:
+        with self._enqueue_lock:
+            if self._stop.is_set() or self._worker is None:
+                return
+            if self._compression_wakeup_queued:
+                return
+            try:
+                self._queue.put_nowait(_COMPRESSION_BACKPRESSURE_WAKEUP)
+            except queue.Full:
+                return
+            self._compression_wakeup_queued = True
+
+    def _detach_managed_compression_publishers(self) -> None:
+        with self._state_lock:
+            publishers = list(self._managed_compression_publishers)
+            self._managed_compression_publishers.clear()
+        for publisher in publishers:
+            setter = getattr(publisher, "_set_compression_backpressure_managed", None)
+            if callable(setter):
+                try:
+                    setter(
+                        False,
+                        wake_callback=self._wake_for_compression_backpressure,
+                    )
+                except TypeError:
+                    try:
+                        setter(False)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
 
     def start(self) -> None:
         if self._worker is not None and self._worker.is_alive():
@@ -3942,6 +4509,13 @@ class LiveEventPipeline:
             daemon=True,
         )
         self._worker.start()
+        for publisher in self._managed_compression_publishers:
+            checker = getattr(
+                publisher, "has_unreported_compression_backpressure", None
+            )
+            if callable(checker) and checker():
+                self._wake_for_compression_backpressure()
+                break
 
     def route_for(self, event: LiveEvent) -> EventRoute:
         return self.routes.get(event.event_type, DEFAULT_ROUTE)
@@ -4302,6 +4876,57 @@ class LiveEventPipeline:
                 timing_window.monitor_publisher_retention_cap_deleted
             ),
         }
+        compression_queue_depth = 0
+        compression_queue_maxsize = 0
+        compression_active = False
+        compression_skipped_total = 0
+        compression_skipped_by_category: dict[str, int] = {}
+        has_compression_stats = False
+        for sink in self.monitor_sinks:
+            if not isinstance(sink, MonitorEventSink):
+                continue
+            stats_fn = getattr(sink.publisher, "health_stats", None)
+            if not callable(stats_fn):
+                continue
+            try:
+                stats = stats_fn()
+            except Exception:
+                continue
+            if not isinstance(stats, Mapping):
+                continue
+            has_compression_stats = True
+            compression_queue_depth += max(
+                0, int(stats.get("compression_queue_depth", 0) or 0)
+            )
+            compression_queue_maxsize += max(
+                0, int(stats.get("compression_queue_maxsize", 0) or 0)
+            )
+            compression_active = compression_active or bool(
+                stats.get("compression_active", False)
+            )
+            compression_skipped_total += max(
+                0, int(stats.get("compression_skipped_total", 0) or 0)
+            )
+            raw_cats = stats.get("compression_skipped_by_category")
+            if isinstance(raw_cats, Mapping):
+                for cat, cnt in raw_cats.items():
+                    key = str(cat)
+                    compression_skipped_by_category[key] = (
+                        compression_skipped_by_category.get(key, 0)
+                        + max(0, int(cnt or 0))
+                    )
+        if has_compression_stats:
+            snapshot["event_monitor_compression_queue_depth"] = compression_queue_depth
+            snapshot["event_monitor_compression_queue_maxsize"] = (
+                compression_queue_maxsize
+            )
+            snapshot["event_monitor_compression_active"] = compression_active
+            snapshot["event_monitor_compression_skipped_total"] = (
+                compression_skipped_total
+            )
+            snapshot["event_monitor_compression_skipped_by_category"] = dict(
+                sorted(compression_skipped_by_category.items())
+            )
         return (
             {key: value for key, value in snapshot.items() if value is not None},
             timing_snapshot_token,
@@ -4463,50 +5088,244 @@ class LiveEventPipeline:
                         )
                         with self._state_lock:
                             self.drop_counters[dropped_event_type] += 1
-                        self._record_degraded(
-                            reason_code=ReasonCodes.QUEUE_FULL,
-                            message=(
-                                "live event queue full; dropped "
-                                f"{dropped_event_type}"
-                            ),
-                            data={"dropped_event_type": dropped_event_type},
-                        )
+                            self._unreported_queue_drops[dropped_event_type] += 1
         if require_enqueue and not enqueued:
             return None
         if defer_sync_sinks_until_enqueued:
             self._emit_sync_sinks(live_event, route)
         return live_event
 
+    def _record_console_delivery(self, event_id: str, delivered: bool) -> None:
+        with self._state_lock:
+            self._console_delivery_by_event_id[event_id] = bool(delivered)
+            self._console_delivery_by_event_id.move_to_end(event_id)
+            while len(self._console_delivery_by_event_id) > 256:
+                self._console_delivery_by_event_id.popitem(last=False)
+
+    def was_delivered_to_console(self, event: LiveEvent | str | None) -> bool:
+        """Return whether a specific emitted event reached the console sink."""
+        if event is None:
+            return False
+        event_id = event.event_id if isinstance(event, LiveEvent) else str(event)
+        with self._state_lock:
+            return bool(self._console_delivery_by_event_id.get(event_id, False))
+
     def _emit_sync_sinks(self, live_event: LiveEvent, route: EventRoute) -> None:
+        console_delivered = False
         if (
             route.console
             and self.console_sink is not None
             and _console_sink_event_visible(live_event)
-            and self._should_emit_throttled_sink("console", live_event, route)
         ):
-            self._write_sink("console", self.console_sink, live_event)
+            allowed, finish_console = self._check_throttled_sink(
+                "console", live_event, route
+            )
+            if allowed:
+                try:
+                    console_delivered = self._write_console_sink(live_event)
+                finally:
+                    if finish_console is not None:
+                        finish_console(console_delivered)
+        self._record_console_delivery(live_event.event_id, console_delivered)
         if (
             route.text
             and self.text_sink is not None
             and _operator_sink_event_visible(live_event)
-            and self._should_emit_throttled_sink("text", live_event, route)
         ):
-            self._write_sink("text", self.text_sink, live_event)
+            allowed, finish_text = self._check_throttled_sink(
+                "text", live_event, route
+            )
+            if allowed:
+                text_delivered = False
+                try:
+                    text_delivered = self._write_text_sink(live_event)
+                finally:
+                    if finish_text is not None:
+                        finish_text(text_delivered)
 
     def _should_emit_throttled_sink(
         self, sink_name: str, event: LiveEvent, route: EventRoute
     ) -> bool:
+        allowed, finish = self._check_throttled_sink(sink_name, event, route)
+        if allowed and finish is not None:
+            finish(True)
+        return allowed
+
+    def _check_throttled_sink(
+        self, sink_name: str, event: LiveEvent, route: EventRoute
+    ):
         interval_ms = int(route.throttle_interval_ms or 0)
-        if interval_ms <= 0:
-            return True
-        key = (str(sink_name), event.event_type)
+        if event.event_type == EventTypes.EXECUTION_CREATE_SKIPPED and event.reason_code == ReasonCodes.REALIZED_CLOSE_ADMISSION_DEFERRED:
+            interval_ms = 900_000
+        is_loss_gate_resting_close = bool(
+            event.event_type == EventTypes.RESTING_CLOSE_PRESERVED
+            and event.reason_code == ReasonCodes.REALIZED_LOSS_GATE_BLOCKED
+        )
+        if is_loss_gate_resting_close:
+            interval_ms = RESTING_CLOSE_PRESERVED_REMINDER_MS
+        is_ema_managed_or_held = bool(
+            event.event_type == EventTypes.EMA_UNAVAILABLE
+            and (
+                event.data.get("action") == "scope_consumers_in_rust"
+                or event.data.get("scope") in {"managed", "held_post_prep"}
+            )
+        )
+        ema_transition = (
+            event.data.get("transition")
+            if event.event_type == EventTypes.EMA_UNAVAILABLE
+            else None
+        )
+        if (
+            interval_ms <= 0
+            or (
+                event.event_type == EventTypes.FORAGER_SELECTION
+                and event.level == "warning"
+            )
+            or (
+                event.event_type == EventTypes.RUST_ORCHESTRATOR_RETURNED
+                and event.level == "error"
+            )
+            or (
+                event.event_type == EventTypes.CYCLE_COMPLETED
+                and "ordinary_stall" in event.data
+            )
+            or (
+                event.event_type == EventTypes.EMA_UNAVAILABLE
+                and not is_ema_managed_or_held
+                and ema_transition in {"entered", "changed", "cleared", "reminder"}
+            )
+        ):
+            # These observers already limit warnings by episode or condition,
+            # and error-level Rust orchestrator failures must never be hidden.
+            return True, None
+        ema_change_sig: Any = None
+        if event.event_type == EventTypes.RUST_ORCHESTRATOR_RETURNED:
+            key = (
+                str(sink_name),
+                event.event_type,
+                event.level,
+                str(event.data.get("action") or ""),
+            )
+        elif is_loss_gate_resting_close:
+            key = (
+                str(sink_name),
+                event.event_type,
+                str(event.symbol or ""),
+                str(event.pside or ""),
+                str(event.reason_code or ""),
+            )
+            if "orders_digest" in event.data:
+                orders_sig: Any = str(event.data.get("orders_digest") or "")
+            else:
+                orders_sig = tuple(
+                    sorted(
+                        (
+                            (
+                                row.get("id"),
+                                _data_number(row, "qty"),
+                                _data_number(row, "price"),
+                            )
+                            for row in (event.data.get("orders") or ())
+                            if isinstance(row, Mapping)
+                        ),
+                        key=lambda r: (
+                            r[0] is None,
+                            "" if r[0] is None else str(r[0]),
+                            r[1] is None,
+                            0.0 if r[1] is None else float(r[1]),
+                            r[2] is None,
+                            0.0 if r[2] is None else float(r[2]),
+                        ),
+                    )
+                )
+            ema_change_sig = (
+                _data_number(event.data, "position_qty"),
+                _data_int(event.data, "order_count"),
+                _data_number(event.data, "remaining_qty"),
+                orders_sig,
+            )
+        elif event.event_type == EventTypes.EMA_UNAVAILABLE:
+            primary_group = _ema_unavailable_console_group(event.data)
+            key = (
+                str(sink_name),
+                event.event_type,
+                str(event.data.get("action") or ""),
+                str(primary_group.get("reason") or ""),
+            )
+            if is_ema_managed_or_held:
+                cand = event.data.get("candidate_unavailable")
+                if isinstance(cand, Mapping):
+                    ema_change_sig = (
+                        int(cand.get("count") or 0),
+                        tuple(str(s) for s in (cand.get("sample") or ())[:12]),
+                    )
+        else:
+            key = (str(sink_name), event.event_type)
         now_ms = int(event.ts_ms)
-        with self._state_lock:
-            last_ms = self._throttle_last_emit_ms.get(key)
-            if last_ms is not None and now_ms - int(last_ms) < interval_ms:
+        is_ema_transition = bool(
+            is_ema_managed_or_held
+            and ema_transition in {"entered", "changed", "cleared", "reminder"}
+        )
+        stored_sig = (
+            ("transition_changed", ema_change_sig[0])
+            if is_ema_transition and ema_change_sig is not None
+            else ema_change_sig
+        )
+
+        def _matches_previous(prev_ms: Any, prev_sig: Any) -> bool:
+            if prev_ms is None or now_ms - int(prev_ms) >= interval_ms:
                 return False
-            self._throttle_last_emit_ms[key] = now_ms
-        return True
+            if ema_change_sig is None or prev_sig == ema_change_sig:
+                return True
+            return (
+                isinstance(prev_sig, tuple)
+                and len(prev_sig) == 2
+                and prev_sig[0] == "transition_changed"
+                and prev_sig[1] == ema_change_sig[0]
+            )
+
+        in_flight = self.__dict__.setdefault("_throttle_in_flight", {})
+        token = object()
+        with self._state_lock:
+            if not is_ema_transition:
+                if _matches_previous(
+                    self._throttle_last_emit_ms.get(key),
+                    self._throttle_last_signature.get(key),
+                ):
+                    return False, None
+                active_list = in_flight.get(key)
+                if active_list and any(
+                    _matches_previous(ts, sig) for ts, sig, _ in active_list
+                ):
+                    return False, None
+            in_flight.setdefault(key, []).append((now_ms, stored_sig, token))
+
+        def _finish(delivered: bool) -> None:
+            with self._state_lock:
+                active_list = in_flight.get(key)
+                if active_list:
+                    remaining = [entry for entry in active_list if entry[2] is not token]
+                    if remaining:
+                        in_flight[key] = remaining
+                    else:
+                        in_flight.pop(key, None)
+                if not delivered:
+                    return
+                if (
+                    key not in self._throttle_last_emit_ms
+                    and len(self._throttle_last_emit_ms) >= _THROTTLE_STATE_MAX_KEYS
+                ):
+                    oldest_key = min(
+                        self._throttle_last_emit_ms,
+                        key=lambda k: int(self._throttle_last_emit_ms[k]),
+                    )
+                    self._throttle_last_emit_ms.pop(oldest_key, None)
+                    self._throttle_last_signature.pop(oldest_key, None)
+                self._throttle_last_emit_ms[key] = now_ms
+                if stored_sig is not None:
+                    self._throttle_last_signature[key] = stored_sig
+
+        return True, _finish
 
     def flush(self, timeout: float = 2.0) -> bool:
         deadline = time.monotonic() + max(0.0, timeout)
@@ -4520,41 +5339,82 @@ class LiveEventPipeline:
         deadline = time.monotonic() + max(0.0, timeout)
         with self._enqueue_lock:
             self._stop.set()
-        if self._worker is None:
-            return self.flush(timeout=max(0.0, deadline - time.monotonic()))
-        sentinel_queued = False
-        while time.monotonic() < deadline:
-            try:
-                with self._enqueue_lock:
-                    self._queue.put(
-                        None,
-                        timeout=min(0.05, max(0.0, deadline - time.monotonic())),
-                    )
-                    sentinel_queued = True
-                    break
-            except queue.Full:
-                continue
-        if not sentinel_queued:
-            logging.warning(
-                "[event] live event pipeline close timed out before sentinel"
-            )
-            return False
-        if self._worker is not None:
-            self._worker.join(timeout=max(0.0, deadline - time.monotonic()))
-            closed = not self._worker.is_alive()
-            if not closed:
+        try:
+            if self._worker is None:
+                self._report_monitor_compression_backpressure(0.0)
+                return self.flush(timeout=max(0.0, deadline - time.monotonic()))
+            sentinel_queued = False
+            while time.monotonic() < deadline:
+                try:
+                    with self._enqueue_lock:
+                        self._queue.put(
+                            None,
+                            timeout=min(0.05, max(0.0, deadline - time.monotonic())),
+                        )
+                        sentinel_queued = True
+                        break
+                except queue.Full:
+                    continue
+            if not sentinel_queued:
                 logging.warning(
-                    "[event] live event pipeline close timed out while draining"
+                    "[event] live event pipeline close timed out before sentinel"
                 )
-            return closed
-        return True
+                return False
+            if self._worker is not None:
+                self._worker.join(timeout=max(0.0, deadline - time.monotonic()))
+                closed = not self._worker.is_alive()
+                if not closed:
+                    logging.warning(
+                        "[event] live event pipeline close timed out while draining"
+                    )
+                return closed
+            return True
+        finally:
+            self._detach_managed_compression_publishers()
+
+    @staticmethod
+    def _min_optional_timeout(*values: float | None) -> float | None:
+        present = [value for value in values if value is not None]
+        return min(present) if present else None
 
     def _drain(self) -> None:
+        next_drop_report = 0.0
+        next_compression_report = 0.0
+        timeout = None
         while True:
-            item = self._queue.get()
+            try:
+                item = self._queue.get(timeout=timeout)
+            except queue.Empty:
+                next_drop_report, drop_timeout = self._report_queue_drops(
+                    next_drop_report
+                )
+                next_compression_report, compression_timeout = (
+                    self._report_monitor_compression_backpressure(
+                        next_compression_report
+                    )
+                )
+                timeout = self._min_optional_timeout(drop_timeout, compression_timeout)
+                continue
             try:
                 if item is None:
+                    self._report_queue_drops(0.0)
+                    self._report_monitor_compression_backpressure(0.0)
                     return
+                if item is _COMPRESSION_BACKPRESSURE_WAKEUP:
+                    with self._enqueue_lock:
+                        self._compression_wakeup_queued = False
+                    next_drop_report, drop_timeout = self._report_queue_drops(
+                        next_drop_report
+                    )
+                    next_compression_report, compression_timeout = (
+                        self._report_monitor_compression_backpressure(
+                            next_compression_report
+                        )
+                    )
+                    timeout = self._min_optional_timeout(
+                        drop_timeout, compression_timeout
+                    )
+                    continue
                 service_started_ns = time.monotonic_ns()
                 sink_write_timing = _EventPipelineSinkWriteTiming()
                 live_event = item.event
@@ -4569,8 +5429,17 @@ class LiveEventPipeline:
                         self._write_monitor_sink_in_worker(
                             sink, live_event, sink_write_timing
                         )
+                next_drop_report, drop_timeout = self._report_queue_drops(
+                    next_drop_report, sink_write_timing
+                )
+                next_compression_report, compression_timeout = (
+                    self._report_monitor_compression_backpressure(
+                        next_compression_report, sink_write_timing
+                    )
+                )
+                timeout = self._min_optional_timeout(drop_timeout, compression_timeout)
             finally:
-                if item is not None:
+                if isinstance(item, _QueuedLiveEvent):
                     service_finished_ns = time.monotonic_ns()
                     queue_wait_ns = max(
                         0, int(service_started_ns) - int(item.enqueued_ns)
@@ -4703,6 +5572,111 @@ class LiveEventPipeline:
                             )
                 self._queue.task_done()
 
+    def _report_queue_drops(
+        self, next_report: float, sink_write_timing: _EventPipelineSinkWriteTiming | None = None,
+    ) -> tuple[float, float | None]:
+        with self._state_lock:
+            if not self._unreported_queue_drops:
+                return next_report, None
+            now = time.monotonic()
+            if now < next_report:
+                return next_report, next_report - now
+            drops = self._unreported_queue_drops
+            self._unreported_queue_drops = Counter()
+        dropped_count = drops.total()
+        top_types = drops.most_common(_QUEUE_DROP_REPORT_TYPE_LIMIT)
+        self._record_degraded(
+            reason_code=ReasonCodes.QUEUE_FULL,
+            message=f"live event queue full; dropped {dropped_count} events",
+            data={
+                "dropped_event_type": top_types[0][0],
+                "dropped_count": dropped_count,
+                "dropped_event_types": [
+                    {"event_type": event_type, "count": count} for event_type, count in top_types
+                ],
+            },
+            sink_write_timing=sink_write_timing,
+        )
+        return time.monotonic() + _QUEUE_DROP_REPORT_INTERVAL_SECONDS, None
+
+    def _report_monitor_compression_backpressure(
+        self,
+        next_report: float,
+        sink_write_timing: _EventPipelineSinkWriteTiming | None = None,
+    ) -> tuple[float, float | None]:
+        has_pending = False
+        for sink in self.monitor_sinks:
+            if not isinstance(sink, MonitorEventSink):
+                continue
+            checker = getattr(
+                sink.publisher, "has_unreported_compression_backpressure", None
+            )
+            if callable(checker) and checker():
+                has_pending = True
+                break
+        if not has_pending:
+            return next_report, None
+        now = time.monotonic()
+        if now < next_report:
+            return next_report, next_report - now
+        reported = False
+        for sink in self.monitor_sinks:
+            if not isinstance(sink, MonitorEventSink):
+                continue
+            consumer = getattr(
+                sink.publisher, "consume_compression_backpressure", None
+            )
+            if not callable(consumer):
+                continue
+            summary = consumer()
+            if not isinstance(summary, Mapping):
+                continue
+            reported = True
+            skipped_count = int(summary.get("skipped_count", 0) or 0)
+            queue_depth = int(summary.get("queue_depth", 0) or 0)
+            queue_maxsize = int(summary.get("queue_maxsize", 0) or 0)
+            self._record_degraded(
+                reason_code=ReasonCodes.MONITOR_COMPRESSION_QUEUE_FULL,
+                message=(
+                    f"monitor compression queue full ({queue_depth}/{queue_maxsize}); "
+                    f"left {skipped_count} segments uncompressed"
+                ),
+                data=dict(summary),
+                sink_write_timing=sink_write_timing,
+            )
+        if not reported:
+            return next_report, None
+        return time.monotonic() + _QUEUE_DROP_REPORT_INTERVAL_SECONDS, None
+
+    def _write_console_sink(self, event: LiveEvent) -> bool:
+        if self.console_sink is None:
+            return False
+        try:
+            result = self.console_sink.write(event)
+        except Exception as exc:
+            self._handle_sink_failure("console", exc)
+            if event.event_type == EventTypes.RISK_INPUT_STATUS:
+                # Finite recovery attempts must remain visible even when the
+                # configured sink fails internally and emit() still succeeds.
+                try:
+                    logging.log(_logging_level(event.level), format_console_event(event))
+                except Exception:
+                    pass
+            return False
+        if isinstance(self.console_sink, ConsoleSummarySink):
+            return result is not None
+        return True
+
+    def _write_text_sink(self, event: LiveEvent) -> bool:
+        if self.text_sink is None:
+            return False
+        try:
+            self.text_sink.write(event)
+            return True
+        except Exception as exc:
+            self._handle_sink_failure("text", exc)
+            return False
+
     def _write_sink(self, name: str, sink: LiveEventSink, event: LiveEvent) -> Any:
         try:
             return sink.write(event)
@@ -4711,7 +5685,10 @@ class LiveEventPipeline:
             if name == "console" and event.event_type == EventTypes.RISK_INPUT_STATUS:
                 # Finite recovery attempts must remain visible even when the
                 # configured sink fails internally and emit() still succeeds.
-                logging.log(_logging_level(event.level), format_console_event(event))
+                try:
+                    logging.log(_logging_level(event.level), format_console_event(event))
+                except Exception:
+                    pass
             return None
 
     def _write_sink_in_worker(
@@ -4801,21 +5778,35 @@ class LiveEventPipeline:
         ).with_context(self.context)
         with self._state_lock:
             self.degraded_events.append(degraded)
-        logging.warning("[event] %s | reason=%s", message, reason_code)
+        console_projected = False
         if self.console_sink is not None:
             try:
-                self.console_sink.write(degraded)
+                console_projected = self.console_sink.write(degraded) is not None
             except Exception:
                 with self._state_lock:
                     self.sink_error_counters["console"] += 1
+        if not console_projected:
+            try:
+                logging.warning("[event] %s | reason=%s", message, reason_code)
+            except Exception:
+                pass
         if reason_code != "monitor_sink_failed":
+            disable_rotation = (
+                reason_code == ReasonCodes.MONITOR_COMPRESSION_QUEUE_FULL
+            )
             for sink in self.monitor_sinks:
                 sink_started_ns = (
                     time.monotonic_ns() if sink_write_timing is not None else 0
                 )
                 try:
                     if isinstance(sink, MonitorEventSink):
-                        result, phase_timing = sink._write_with_timing(degraded)
+                        if disable_rotation:
+                            result, phase_timing = sink._write_with_timing(
+                                degraded,
+                                allow_rotation=False,
+                            )
+                        else:
+                            result, phase_timing = sink._write_with_timing(degraded)
                         if sink_write_timing is not None:
                             sink_write_timing.record_monitor_phase_timing(phase_timing)
                         if result is None:
@@ -4829,17 +5820,23 @@ class LiveEventPipeline:
                         sink_write_timing.record_monitor_phase_timing(exc.timing)
                     with self._state_lock:
                         self.sink_error_counters["monitor"] += 1
-                    logging.warning(
-                        "[event] failed to emit sink.degraded to monitor: %s",
-                        bounded_exception_type(exc.error),
-                    )
+                    try:
+                        logging.warning(
+                            "[event] failed to emit sink.degraded to monitor: %s",
+                            bounded_exception_type(exc.error),
+                        )
+                    except Exception:
+                        pass
                 except Exception as exc:
                     with self._state_lock:
                         self.sink_error_counters["monitor"] += 1
-                    logging.warning(
-                        "[event] failed to emit sink.degraded to monitor: %s",
-                        bounded_exception_type(exc),
-                    )
+                    try:
+                        logging.warning(
+                            "[event] failed to emit sink.degraded to monitor: %s",
+                            bounded_exception_type(exc),
+                        )
+                    except Exception:
+                        pass
                 finally:
                     if sink_write_timing is not None:
                         sink_write_timing.record(
@@ -4875,9 +5872,12 @@ def emit_event(
         except Exception:
             raw_event_type = None
         event_type = bounded_diagnostic_event_type(raw_event_type)
-        logging.debug(
-            "[event] failed to emit %s error_type=%s",
-            event_type,
-            bounded_exception_type(exc),
-        )
+        try:
+            logging.debug(
+                "[event] failed to emit %s error_type=%s",
+                event_type,
+                bounded_exception_type(exc),
+            )
+        except Exception:
+            pass
         return None

@@ -20,7 +20,11 @@ from live.event_bus import (
     startup_timing_phase,
     utc_ms,
 )
-from live.event_file_rows import event_file_rows
+from live.event_file_rows import (
+    deduplicate_event_segments,
+    event_file_rows,
+    event_segment_sibling,
+)
 from live.event_query import (
     _limit_recent_event_files_per_bot,
     discover_event_files_with_metadata,
@@ -100,11 +104,11 @@ CURRENT_PROCESS_PRESSURE_FIELDS = (
     "rss_kb_total",
     "rss_kb_max",
     "rss_reporting_processes",
-    "cpu_pct_total",
-    "cpu_pct_max",
+    "cpu_total_percent",
+    "cpu_max_percent",
     "cpu_reporting_processes",
-    "mem_pct_total",
-    "mem_pct_max",
+    "memory_total_percent",
+    "memory_max_percent",
     "mem_reporting_processes",
 )
 PROCESS_SAMPLING_FIELDS = (
@@ -270,6 +274,9 @@ PROBLEM_EVENT_DATA_KEYS: dict[str, tuple[str, ...]] = {
         "candidate_unavailable_groups",
         "unavailable",
         "unavailable_reasons",
+        "transition",
+        "cleared",
+        "suppressed_cycles",
     ),
     EventTypes.STATE_REFRESH_PROGRESS: (
         "plan",
@@ -288,8 +295,8 @@ PROCESS_REPORT_FIELDS = {
     "ppid",
     "age_s",
     "stat",
-    "cpu_pct",
-    "mem_pct",
+    "cpu_percent",
+    "memory_percent",
     "rss_kb",
     "account",
     "config_path",
@@ -311,17 +318,17 @@ LIVE_COMMAND_VALUE_FLAGS = {
     "-bo": "balance_override",
     "--balance-override": "balance_override",
     "--balance_override": "balance_override",
-    "--live.balance_override": "balance_override",
+    "--live.account.balance_override": "balance_override",
     "--live.balance-override": "balance_override",
 }
 LIVE_COMMAND_EQ_PREFIXES = {
     "--user=": "account",
     "--balance-override=": "balance_override",
     "--balance_override=": "balance_override",
-    "--live.balance_override=": "balance_override",
+    "--live.account.balance_override=": "balance_override",
     "--live.balance-override=": "balance_override",
 }
-ACCOUNT_LEVEL_HSL_SIGNAL_MODES = {"unified", "pside", "per_side"}
+ACCOUNT_LEVEL_HSL_SIGNAL_MODES = {"portfolio", "position_side", "pside", "per_side"}
 HSL_BALANCE_OVERRIDE_UNSAFE_CODE = "hsl_balance_override_account_level_replay_unsafe"
 
 
@@ -873,8 +880,8 @@ def _summarize_remote_call_health(
             "succeeded": int(statuses.get("succeeded", 0)),
             "failed": group_failed_count,
             "throttled": group_throttled_count,
-            "failure_pct": _usage_pct(group_failed_count, count),
-            "throttled_pct": _usage_pct(group_throttled_count, count),
+            "failure_percent": _usage_percent(group_failed_count, count),
+            "throttled_percent": _usage_percent(group_throttled_count, count),
             "statuses": _top_counter_values(
                 statuses,
                 limit=REMOTE_CALL_HEALTH_VALUE_LIMIT,
@@ -924,8 +931,8 @@ def _summarize_remote_call_health(
         "succeeded": total_succeeded_count,
         "failed": total_failed_count,
         "throttled": total_throttled_count,
-        "failure_pct": _usage_pct(total_failed_count, total),
-        "throttled_pct": _usage_pct(total_throttled_count, total),
+        "failure_percent": _usage_percent(total_failed_count, total),
+        "throttled_percent": _usage_percent(total_throttled_count, total),
         "groups_truncated": len(ordered) > REMOTE_CALL_HEALTH_GROUP_LIMIT,
         "groups": compact_groups,
     }
@@ -1824,7 +1831,7 @@ def _summarize_fill_refresh_health(
             "history_scope": group.get("history_scope"),
             "count": count,
             "failed": failed_count,
-            "failure_pct": _usage_pct(failed_count, count),
+            "failure_percent": _usage_percent(failed_count, count),
             "statuses": _top_counter_values(
                 statuses,
                 limit=FILL_REFRESH_HEALTH_VALUE_LIMIT,
@@ -1874,7 +1881,7 @@ def _summarize_fill_refresh_health(
         "total": total,
         "bots": len(bots),
         "failed": total_failed_count,
-        "failure_pct": _usage_pct(total_failed_count, total),
+        "failure_percent": _usage_percent(total_failed_count, total),
         "failed_bots": len(failed_bots),
         "latest_failed_bots": len(latest_failed_bots),
         "recovered_groups": recovered_groups,
@@ -2295,6 +2302,14 @@ def _sum_counter_maps(values: Iterable[Any]) -> dict[str, int]:
     return dict(counts.most_common())
 
 
+def _is_ema_readiness_recovery_event(
+    live_event: dict[str, Any], payload: dict[str, Any]
+) -> bool:
+    status = str(live_event.get("status") or "").lower()
+    transition = str(payload.get("transition") or "").lower()
+    return status == "recovered" or transition == "cleared"
+
+
 def _ema_readiness_group(
     *,
     bot_key: str,
@@ -2306,13 +2321,54 @@ def _ema_readiness_group(
     data = live_event.get("data")
     payload = data if isinstance(data, dict) else {}
     ids = _event_ids(live_event)
+    has_current_unavail = bool(
+        _count_from_summary(payload.get("candidate_unavailable")) > 0
+        or _count_from_summary(payload.get("unavailable")) > 0
+    )
+    is_recovered = (
+        not has_current_unavail
+        and _is_ema_readiness_recovery_event(live_event, payload)
+    )
+    is_retired = (
+        not is_recovered
+        and not has_current_unavail
+        and str(payload.get("transition") or "").lower() == "retired"
+    )
+    cleared_symbols = (
+        _summary_symbol_sample(
+            payload.get("cleared"),
+            limit=EMA_READINESS_REASON_SYMBOL_SAMPLE_LIMIT,
+        )
+        if is_recovered
+        else None
+    )
+    raw_scope = payload.get("scope")
+    if isinstance(raw_scope, str) and raw_scope in {
+        "flat_candidates",
+        "managed",
+        "held_post_prep",
+    }:
+        scope = raw_scope
+    elif isinstance(payload.get("transition"), str) and payload.get("transition") in {
+        "entered",
+        "changed",
+        "reminder",
+        "cleared",
+        "retired",
+    }:
+        scope = "flat_candidates"
+    else:
+        scope = None
     return {
         "bot": bot_key,
         "reason_code": live_event.get("reason_code"),
+        "scope": scope,
         "status": live_event.get("status"),
         "level": live_event.get("level"),
         "component": live_event.get("component"),
-        "count": 1,
+        "count": 0 if (is_recovered or is_retired) else 1,
+        "recovered_count": 1 if is_recovered else 0,
+        "recovered": bool(is_recovered),
         "latest_ts": row.get("ts"),
         "latest_seq": row.get("seq"),
         "latest_path": str(path),
@@ -2339,6 +2395,7 @@ def _ema_readiness_group(
         "candidate_error_type_counts": _candidate_error_type_counts(
             payload.get("candidate_unavailable_groups")
         ),
+        "latest_cleared_symbols": cleared_symbols or None,
         "latest_ids": {
             key: ids.get(key)
             for key in ("cycle_id", "snapshot_id", "plan_id", "action_id")
@@ -2355,13 +2412,16 @@ def _merge_ema_readiness_group(
     key = (
         group.get("bot"),
         group.get("reason_code"),
-        group.get("status"),
+        group.get("scope"),
     )
     existing = groups.get(key)
     if existing is None:
         groups[key] = group
         return
-    existing["count"] = int(existing.get("count", 0)) + 1
+    existing["count"] = int(existing.get("count", 0)) + int(group.get("count", 0))
+    existing["recovered_count"] = int(existing.get("recovered_count", 0)) + int(
+        group.get("recovered_count", 0)
+    )
     current_key = _sort_event_position_key(
         ts=group.get("latest_ts"),
         seq=group.get("latest_seq"),
@@ -2376,8 +2436,10 @@ def _merge_ema_readiness_group(
     )
     if current_key > existing_key:
         for field in (
+            "status",
             "level",
             "component",
+            "recovered",
             "latest_ts",
             "latest_seq",
             "latest_path",
@@ -2390,6 +2452,7 @@ def _merge_ema_readiness_group(
             "candidate_reason_symbols",
             "unavailable_reason_symbols",
             "candidate_error_type_counts",
+            "latest_cleared_symbols",
             "latest_ids",
             "latest_data",
         ):
@@ -2399,6 +2462,8 @@ def _merge_ema_readiness_group(
 def _summarize_ema_readiness_health(
     groups: dict[tuple[Any, ...], dict[str, Any]],
     event_type_counts: Counter[str],
+    *,
+    latest_start_pos_by_bot: dict[str, tuple[Any, ...]] | None = None,
 ) -> dict[str, Any]:
     ordered = sorted(
         groups.values(),
@@ -2416,42 +2481,97 @@ def _summarize_ema_readiness_health(
             for key, value in group.items()
             if key not in {"latest_path", "latest_line", "latest_seq"}
             and value not in (None, {}, [])
+            and not (key == "recovered" and value is False)
+            and not (key == "recovered_count" and int(value or 0) <= 0)
         }
         for group in ordered[:EMA_READINESS_GROUP_LIMIT]
     ]
-    return {
+    def _group_pos(group: dict[str, Any]) -> tuple[Any, ...]:
+        return _sort_event_position_key(
+            ts=group.get("latest_ts"),
+            seq=group.get("latest_seq"),
+            path=group.get("latest_path") or "",
+            line_no=int(group.get("latest_line") or 0),
+        )
+
+    start_positions = latest_start_pos_by_bot or {}
+
+    def _is_current_run_group(group: dict[str, Any]) -> bool:
+        start_pos = start_positions.get(group.get("bot"))
+        if start_pos is None:
+            return True
+        return _group_pos(group) >= start_pos
+
+    current_run_groups = [
+        group for group in groups.values() if _is_current_run_group(group)
+    ]
+
+    newest_scoped_by_bot_reason: dict[tuple[Any, Any], tuple[Any, ...]] = {}
+    for group in current_run_groups:
+        scope = group.get("scope")
+        if scope in {"flat_candidates", "managed"}:
+            br_key = (group.get("bot"), group.get("reason_code"))
+            pos = _group_pos(group)
+            prev_pos = newest_scoped_by_bot_reason.get(br_key)
+            if prev_pos is None or pos > prev_pos:
+                newest_scoped_by_bot_reason[br_key] = pos
+
+    active_latest_groups = [
+        group
+        for group in current_run_groups
+        if not (
+            group.get("scope") is None
+            and (group.get("bot"), group.get("reason_code")) in newest_scoped_by_bot_reason
+            and newest_scoped_by_bot_reason[(group.get("bot"), group.get("reason_code"))]
+            >= _group_pos(group)
+        )
+    ]
+
+    recovered_total = sum(
+        int(group.get("recovered_count") or 0) for group in groups.values()
+    )
+    recovered_groups = sum(
+        1 for group in active_latest_groups if bool(group.get("recovered"))
+    )
+    summary: dict[str, Any] = {
         "total": sum(int(group.get("count", 0)) for group in groups.values()),
         "groups_truncated": len(ordered) > EMA_READINESS_GROUP_LIMIT,
         "event_types": dict(event_type_counts.most_common()),
         "bots": len({group.get("bot") for group in groups.values()}),
         "latest_candidate_unavailable_total": sum(
             int(group.get("latest_candidate_unavailable_count") or 0)
-            for group in groups.values()
+            for group in active_latest_groups
         ),
         "latest_unavailable_total": sum(
-            int(group.get("latest_unavailable_count") or 0) for group in groups.values()
+            int(group.get("latest_unavailable_count") or 0)
+            for group in active_latest_groups
         ),
         "latest_optional_drop_total": sum(
             int(group.get("latest_optional_drop_count") or 0)
-            for group in groups.values()
+            for group in active_latest_groups
         ),
         "latest_candidate_reason_counts": _sum_counter_maps(
-            group.get("candidate_reason_counts") for group in groups.values()
+            group.get("candidate_reason_counts") for group in active_latest_groups
         ),
         "latest_unavailable_reason_counts": _sum_counter_maps(
-            group.get("unavailable_reason_counts") for group in groups.values()
+            group.get("unavailable_reason_counts") for group in active_latest_groups
         ),
         "latest_candidate_reason_symbols": _sum_reason_symbol_summaries(
-            group.get("candidate_reason_symbols") for group in groups.values()
+            group.get("candidate_reason_symbols") for group in active_latest_groups
         ),
         "latest_unavailable_reason_symbols": _sum_reason_symbol_summaries(
-            group.get("unavailable_reason_symbols") for group in groups.values()
+            group.get("unavailable_reason_symbols") for group in active_latest_groups
         ),
         "latest_candidate_error_type_counts": _sum_counter_maps(
-            group.get("candidate_error_type_counts") for group in groups.values()
+            group.get("candidate_error_type_counts") for group in active_latest_groups
         ),
         "groups": compact_groups,
     }
+    if recovered_total > 0:
+        summary["recovered_total"] = recovered_total
+    if recovered_groups > 0:
+        summary["recovered_groups"] = recovered_groups
+    return summary
 
 
 def _forager_feature_health_group(
@@ -2937,7 +3057,7 @@ def _summarize_exchange_config_refresh_health(
         "total": total,
         "succeeded": int(status_counts.get("succeeded", 0)),
         "failed": failed,
-        "failure_pct": round((failed / total) * 100.0, 3) if total else 0,
+        "failure_percent": round((failed / total) * 100.0, 3) if total else 0,
         "groups_truncated": len(ordered) > EXCHANGE_CONFIG_REFRESH_HEALTH_GROUP_LIMIT,
         "event_types": dict(event_type_counts.most_common()),
         "statuses": dict(status_counts.most_common()),
@@ -5279,7 +5399,7 @@ def _risk_event_group(
             "nonpanic_close_orders",
             "flat_confirmations",
             "changed",
-            "price_diff_pct",
+            "signed_entry_distance_fraction",
             "status_counts",
             "over_budget_sides",
         )
@@ -5437,7 +5557,7 @@ def _summarize_hsl_flat_finalization_anchors(
             "total": 0,
             "source_counts": {},
             "fallback_used": 0,
-            "fallback_used_pct": 0,
+            "fallback_used_percent": 0,
             "bots": 0,
             "symbols": {"count": 0, "sample": [], "truncated": 0},
         }
@@ -5445,7 +5565,7 @@ def _summarize_hsl_flat_finalization_anchors(
         "total": total,
         "source_counts": dict(source_counts.most_common()),
         "fallback_used": fallback_used,
-        "fallback_used_pct": round((fallback_used / total) * 100.0, 3),
+        "fallback_used_percent": round((fallback_used / total) * 100.0, 3),
         "bots": len(bots),
         "symbols": _symbol_sample(symbols, limit=8),
     }
@@ -5466,7 +5586,7 @@ def _hsl_scope_groups(group):
         if not isinstance(scope, dict):
             continue
         raw, ema, threshold = (
-            _numeric_value(scope.get(key)) for key in ("raw", "ema", "threshold")
+            _numeric_value(scope.get(key)) for key in ("signal_raw_fraction", "signal_ema_fraction", "drawdown_threshold_fraction")
         )
         score = min(raw, ema) if raw is not None and ema is not None else None
         available = (
@@ -5481,11 +5601,11 @@ def _hsl_scope_groups(group):
             "red_at": scope.get("red_at"),
             "availability": scope.get("availability"),
             "observation_status": data.get("observation_status"),
-            "drawdown_raw": raw,
-            "drawdown_ema": ema,
-            "drawdown_score": score if available else None,
-            "red_threshold": threshold,
-            "dist_to_red": (
+            "signal_raw_fraction": raw,
+            "signal_ema_fraction": ema,
+            "trigger_signal_fraction": score if available else None,
+            "drawdown_threshold_fraction": threshold,
+            "red_threshold_gap_fraction": (
                 threshold - score
                 if available and score is not None and threshold is not None
                 else None
@@ -5592,19 +5712,28 @@ def _summarize_hsl_status(
                         if value not in (None, "", {})
                     }
                 )
-            dist_to_red = _numeric_value(data.get("dist_to_red"))
+            # Current scoped observations use explicit units; old event tapes keep
+            # their original top-level vocabulary at this isolated reader.
+            current = "_current_raw_pending" in scoped
+            dist_to_red = _numeric_value(data.get(
+                "red_threshold_gap_fraction" if current else "dist_to_red"
+            ))
             if dist_to_red is None:
                 continue
-            red_threshold = _numeric_value(data.get("red_threshold"))
-            drawdown_score = _numeric_value(data.get("drawdown_score"))
-            red_proximity_pct = None
+            red_threshold = _numeric_value(data.get(
+                "drawdown_threshold_fraction" if current else "red_threshold"
+            ))
+            drawdown_score = _numeric_value(data.get(
+                "trigger_signal_fraction" if current else "drawdown_score"
+            ))
+            red_threshold_proximity_percent = None
             if red_threshold is not None and red_threshold > 0:
                 if drawdown_score is not None:
-                    red_proximity_pct = round(
+                    red_threshold_proximity_percent = round(
                         (drawdown_score / red_threshold) * 100.0, 3
                     )
                 else:
-                    red_proximity_pct = round(
+                    red_threshold_proximity_percent = round(
                         max(0.0, 1.0 - (dist_to_red / red_threshold)) * 100.0,
                         3,
                     )
@@ -5618,9 +5747,9 @@ def _summarize_hsl_status(
                     "signal_mode": (
                         str(signal_mode) if signal_mode not in (None, "") else None
                     ),
-                    "dist_to_red": dist_to_red,
-                    "red_threshold": red_threshold,
-                    "red_proximity_pct": red_proximity_pct,
+                    "red_threshold_gap_fraction": dist_to_red,
+                    "drawdown_threshold_fraction": red_threshold,
+                    "red_threshold_proximity_percent": red_threshold_proximity_percent,
                     "latest_ts": _non_negative_int(group.get("latest_ts")),
                 }.items()
                 if value not in (None, "", {})
@@ -5638,7 +5767,7 @@ def _summarize_hsl_status(
     closest_sorted = sorted(
         closest,
         key=lambda item: (
-            float(item.get("dist_to_red")),
+            float(item.get("red_threshold_gap_fraction")),
             str(item.get("bot") or ""),
             str(item.get("symbol") or ""),
             str(item.get("pside") or ""),
@@ -5709,25 +5838,32 @@ def _summarize_hsl_raw_red_pending(
         if signal_mode not in (None, ""):
             signal_mode_counts[str(signal_mode)] += count
         tier = data.get("tier")
-        red_threshold = _numeric_value(data.get("red_threshold"))
-        drawdown_score = _numeric_value(data.get("drawdown_score"))
-        red_proximity_pct = None
+        current = "_current_raw_pending" in group
+        red_threshold = _numeric_value(data.get(
+            "drawdown_threshold_fraction" if current else "red_threshold"
+        ))
+        drawdown_score = _numeric_value(data.get(
+            "trigger_signal_fraction" if current else "drawdown_score"
+        ))
+        red_threshold_proximity_percent = None
         if (
             red_threshold is not None
             and red_threshold > 0
             and drawdown_score is not None
         ):
-            red_proximity_pct = round((drawdown_score / red_threshold) * 100.0, 3)
+            red_threshold_proximity_percent = round((drawdown_score / red_threshold) * 100.0, 3)
         if group.get("_current_raw_pending"):
-            data = {**data, "ema_gap_to_red": red_threshold - data["drawdown_ema"]}
-        ema_gap_to_red = _numeric_value(data.get("ema_gap_to_red"))
-        ema_gap_to_red_pct = None
+            data = {**data, "ema_red_threshold_gap_fraction": red_threshold - data["signal_ema_fraction"]}
+        ema_gap_to_red = _numeric_value(data.get(
+            "ema_red_threshold_gap_fraction" if current else "ema_gap_to_red"
+        ))
+        ema_red_threshold_gap_percent = None
         if (
             red_threshold is not None
             and red_threshold > 0
             and ema_gap_to_red is not None
         ):
-            ema_gap_to_red_pct = round((ema_gap_to_red / red_threshold) * 100.0, 3)
+            ema_red_threshold_gap_percent = round((ema_gap_to_red / red_threshold) * 100.0, 3)
         pending.append(
             {
                 key: value
@@ -5739,8 +5875,8 @@ def _summarize_hsl_raw_red_pending(
                     "signal_mode": (
                         str(signal_mode) if signal_mode not in (None, "") else None
                     ),
-                    "red_proximity_pct": red_proximity_pct,
-                    "ema_gap_to_red_pct": ema_gap_to_red_pct,
+                    "red_threshold_proximity_percent": red_threshold_proximity_percent,
+                    "ema_red_threshold_gap_percent": ema_red_threshold_gap_percent,
                     "elapsed_minutes": _non_negative_int(data.get("elapsed_minutes")),
                     "latest_ts": _non_negative_int(group.get("latest_ts")),
                 }.items()
@@ -5759,7 +5895,7 @@ def _summarize_hsl_raw_red_pending(
     pending_sorted = sorted(
         pending,
         key=lambda item: (
-            -float(item.get("red_proximity_pct") or 0.0),
+            -float(item.get("red_threshold_proximity_percent") or 0.0),
             -int(item.get("latest_ts") or 0),
             str(item.get("bot") or ""),
             str(item.get("symbol") or ""),
@@ -5835,7 +5971,7 @@ def _shareable_hsl_status(hsl_status: Any) -> dict[str, Any]:
                     "pside",
                     "tier",
                     "signal_mode",
-                    "red_proximity_pct",
+                    "red_threshold_proximity_percent",
                     "latest_ts",
                 )
                 if isinstance(item, dict) and item.get(key) not in (None, "", {})
@@ -5897,8 +6033,8 @@ def _shareable_hsl_raw_red_pending(raw_red_pending: Any) -> dict[str, Any]:
                     "pside",
                     "tier",
                     "signal_mode",
-                    "red_proximity_pct",
-                    "ema_gap_to_red_pct",
+                    "red_threshold_proximity_percent",
+                    "ema_red_threshold_gap_percent",
                     "elapsed_minutes",
                     "latest_ts",
                 )
@@ -6773,8 +6909,8 @@ def _process_record_from_ps_line(line: str) -> dict[str, Any] | None:
         "ppid": _int_or_none(ppid),
         "age_s": age_s,
         "stat": stat_value,
-        "cpu_pct": _float_or_none(pcpu),
-        "mem_pct": _float_or_none(pmem),
+        "cpu_percent": _float_or_none(pcpu),
+        "memory_percent": _float_or_none(pmem),
         "rss_kb": _int_or_none(rss) if rss is not None else None,
         "command": _redact_live_command_for_report(command, max_len=500),
         "command_key": _redact_live_command_for_report(command_key, max_len=500),
@@ -6935,7 +7071,7 @@ def _summarize_current_process_pressure(
         rss_kb = process.get("rss_kb")
         if isinstance(rss_kb, int) and not isinstance(rss_kb, bool) and rss_kb >= 0:
             rss_values.append(rss_kb)
-        for field, values in (("cpu_pct", cpu_values), ("mem_pct", mem_values)):
+        for field, values in (("cpu_percent", cpu_values), ("memory_percent", mem_values)):
             value = process.get(field)
             if (
                 isinstance(value, (int, float))
@@ -6950,11 +7086,11 @@ def _summarize_current_process_pressure(
         "rss_kb_total": sum(rss_values) if rss_values else None,
         "rss_kb_max": max(rss_values) if rss_values else None,
         "rss_reporting_processes": len(rss_values),
-        "cpu_pct_total": round(sum(cpu_values), 3) if cpu_values else None,
-        "cpu_pct_max": max(cpu_values) if cpu_values else None,
+        "cpu_total_percent": round(sum(cpu_values), 3) if cpu_values else None,
+        "cpu_max_percent": max(cpu_values) if cpu_values else None,
         "cpu_reporting_processes": len(cpu_values),
-        "mem_pct_total": round(sum(mem_values), 3) if mem_values else None,
-        "mem_pct_max": max(mem_values) if mem_values else None,
+        "memory_total_percent": round(sum(mem_values), 3) if mem_values else None,
+        "memory_max_percent": max(mem_values) if mem_values else None,
         "mem_reporting_processes": len(mem_values),
     }
 
@@ -7013,39 +7149,30 @@ def _smoke_hsl_enabled_scopes(config: dict[str, Any]) -> list[str]:
     bot = config.get("bot")
     if not isinstance(bot, dict):
         return enabled
-    if (
-        _normalize_smoke_hsl_signal_mode(config.get("live", {}).get("hsl_signal_mode"))
-        == "unified"
-    ):
-        policy = bot.get("hsl")
-        return (
-            ["portfolio"]
-            if isinstance(policy, dict) and _truthy_config_flag(policy.get("enabled"))
-            else []
-        )
+    portfolio = bot.get("portfolio")
+    risk = portfolio.get("risk") if isinstance(portfolio, dict) else None
+    policy = risk.get("hsl") if isinstance(risk, dict) else None
+    policy = policy if isinstance(policy, dict) else {}
+    if _normalize_smoke_hsl_signal_mode(policy.get("scope")) == "portfolio":
+        return ["portfolio"] if _truthy_config_flag(policy.get("enabled")) else []
     for pside in ("long", "short"):
         side_config = bot.get(pside)
         if not isinstance(side_config, dict):
             continue
-        hsl_config = side_config.get("hsl")
+        side_risk = side_config.get("risk")
+        hsl_config = side_risk.get("hsl") if isinstance(side_risk, dict) else None
         nested_enabled = (
             hsl_config.get("enabled") if isinstance(hsl_config, dict) else None
         )
-        flat_enabled = side_config.get("hsl_enabled")
-        if _truthy_config_flag(nested_enabled) or _truthy_config_flag(flat_enabled):
+        if _truthy_config_flag(nested_enabled):
             enabled.append(pside)
     return enabled
 
 
 def _normalize_smoke_hsl_signal_mode(value: Any) -> str:
     text = str(value if value not in (None, "") else "coin").strip().lower()
-    aliases = {
-        "per_side": "pside",
-        "side": "pside",
-        "symbol": "coin",
-        "coins": "coin",
-    }
-    return aliases.get(text, text)
+    return text
+
 
 
 def _balance_override_active(value: Any) -> bool:
@@ -7094,14 +7221,15 @@ def _smoke_config_check_records(
             )
             continue
         live = config.get("live") if isinstance(config.get("live"), dict) else {}
-        signal_mode = _normalize_smoke_hsl_signal_mode(live.get("hsl_signal_mode"))
-        config_balance_override = live.get("balance_override")
+        global_hsl = config.get("bot", {}).get("portfolio", {}).get("risk", {}).get("hsl", {})
+        signal_mode = _normalize_smoke_hsl_signal_mode(global_hsl.get("scope"))
+        config_balance_override = live.get("account", {}).get("balance_override")
         launch_balance_override = record.get("balance_override")
         balance_override_source = None
         if _balance_override_active(launch_balance_override):
             balance_override_source = "argument"
         elif _balance_override_active(config_balance_override):
-            balance_override_source = "live.balance_override"
+            balance_override_source = "live.account.balance_override"
         enabled_scopes = _smoke_hsl_enabled_scopes(config)
         if (
             enabled_scopes
@@ -7442,7 +7570,7 @@ def _ms_summary(values: list[int]) -> dict[str, int | None]:
     }
 
 
-def _usage_pct(value: int | None, budget: int | None) -> int | None:
+def _usage_percent(value: int | None, budget: int | None) -> int | None:
     if value is None or budget is None or budget <= 0:
         return None
     return int(round(float(value) * 100.0 / float(budget)))
@@ -7461,7 +7589,7 @@ def _startup_budget_projection(
             "latest_ms": latest_ms,
             "budget_ms": None,
             "baseline_samples": len(baseline_values),
-            "usage_pct": None,
+            "usage_percent": None,
             "over_budget_by_ms": None,
             "source": "config",
         }
@@ -7478,7 +7606,7 @@ def _startup_budget_projection(
             "latest_ms": latest_ms,
             "budget_ms": explicit_budget_ms,
             "baseline_samples": len(baseline_values),
-            "usage_pct": _usage_pct(latest_ms, explicit_budget_ms),
+            "usage_percent": _usage_percent(latest_ms, explicit_budget_ms),
             "over_budget_by_ms": over_budget_by_ms,
             "source": "config",
         }
@@ -7488,7 +7616,7 @@ def _startup_budget_projection(
             "latest_ms": None,
             "budget_ms": None,
             "baseline_samples": len(baseline_values),
-            "usage_pct": None,
+            "usage_percent": None,
             "over_budget_by_ms": None,
             "source": "prior_p95_ms",
         }
@@ -7498,7 +7626,7 @@ def _startup_budget_projection(
             "latest_ms": latest_ms,
             "budget_ms": None,
             "baseline_samples": 0,
-            "usage_pct": None,
+            "usage_percent": None,
             "over_budget_by_ms": None,
             "source": "prior_p95_ms",
         }
@@ -7509,7 +7637,7 @@ def _startup_budget_projection(
         "latest_ms": latest_ms,
         "budget_ms": budget_ms,
         "baseline_samples": len(baseline_values),
-        "usage_pct": _usage_pct(latest_ms, budget_ms),
+        "usage_percent": _usage_percent(latest_ms, budget_ms),
         "over_budget_by_ms": over_budget_by_ms,
         "source": "prior_p95_ms",
     }
@@ -7666,10 +7794,10 @@ def _summarize_startup_timings(
                         latest.get("since_previous_budget_ms_invalid")
                     ),
                 ),
-                "latest_elapsed_vs_p95_pct": _usage_pct(
+                "latest_elapsed_vs_p95_percent": _usage_percent(
                     latest_elapsed, elapsed_summary["p95_ms"]
                 ),
-                "latest_phase_vs_p95_pct": _usage_pct(
+                "latest_phase_vs_p95_percent": _usage_percent(
                     latest_phase, phase_summary["p95_ms"]
                 ),
             }
@@ -7886,20 +8014,31 @@ def _event_segment_end_upper_ms(path: Path) -> int | None:
 
 
 def _event_segment_scan_bytes(path: Path) -> int | None:
-    try:
-        file_size = int(path.stat().st_size)
-        if not path.name.endswith(".gz"):
+    def _read_scan_bytes(target: Path) -> int | None:
+        file_size = int(target.stat().st_size)
+        if not target.name.endswith(".gz"):
             return file_size
         if file_size < 4:
             return None
-        with path.open("rb") as stream:
+        with target.open("rb") as stream:
             stream.seek(-4, 2)
             trailer = stream.read(4)
+        if len(trailer) != 4:
+            return None
+        return int.from_bytes(trailer, byteorder="little", signed=False)
+
+    try:
+        return _read_scan_bytes(path)
+    except FileNotFoundError:
+        sibling = event_segment_sibling(path)
+        if sibling is None:
+            return None
+        try:
+            return _read_scan_bytes(sibling)
+        except OSError:
+            return None
     except OSError:
         return None
-    if len(trailer) != 4:
-        return None
-    return int.from_bytes(trailer, byteorder="little", signed=False)
 
 
 def _current_event_segment_started_ms(path: Path) -> int | None:
@@ -7941,6 +8080,7 @@ def _select_event_segments_for_window(
     if max_total_bytes <= 0:
         raise ValueError("max_window_event_bytes_total must be positive")
 
+    files = deduplicate_event_segments(files)
     grouped: dict[Path, list[Path]] = defaultdict(list)
     for path in files:
         grouped[path.parent].append(path)
@@ -7982,13 +8122,17 @@ def _select_event_segments_for_window(
         if predecessor_indexes:
             first_overlap_index = predecessor_indexes[-1] + 1
             group_selected: list[Path] = []
-            end_covered = False
+            terminal_end_upper_ms: int | None = None
             for end_upper_ms, path in rotated_rows[first_overlap_index:]:
+                if terminal_end_upper_ms is not None:
+                    if end_upper_ms != terminal_end_upper_ms:
+                        break
+                    group_selected.append(path)
+                    continue
                 group_selected.append(path)
                 if end_upper_ms >= until_ms:
-                    end_covered = True
-                    break
-            if not end_covered:
+                    terminal_end_upper_ms = end_upper_ms
+            if terminal_end_upper_ms is None:
                 group_selected.append(current_files[0])
         else:
             current_started_ms = _current_event_segment_started_ms(current_files[0])
@@ -8176,6 +8320,7 @@ def _scan_events(
     cache_health_groups: dict[tuple[Any, ...], dict[str, Any]] = {}
     fill_refresh_health_groups: dict[tuple[Any, ...], dict[str, Any]] = {}
     ema_readiness_groups: dict[tuple[Any, ...], dict[str, Any]] = {}
+    ema_readiness_latest_start_pos: dict[str, tuple[Any, ...]] = {}
     ema_readiness_event_type_counts: Counter[str] = Counter()
     forager_feature_health_groups: dict[tuple[str, str], dict[str, Any]] = {}
     forager_feature_health_event_type_counts: Counter[str] = Counter()
@@ -8417,6 +8562,16 @@ def _scan_events(
                                 line_no=line_no,
                             ),
                         )
+                    if event_type == EventTypes.BOT_STARTED:
+                        start_pos = _sort_event_position_key(
+                            ts=row.get("ts"),
+                            seq=row.get("seq"),
+                            path=str(path),
+                            line_no=int(line_no),
+                        )
+                        prev_start = ema_readiness_latest_start_pos.get(bot_key)
+                        if prev_start is None or start_pos > prev_start:
+                            ema_readiness_latest_start_pos[bot_key] = start_pos
                     if event_type == EventTypes.EMA_UNAVAILABLE:
                         ema_readiness_event_type_counts[str(event_type)] += 1
                         _merge_ema_readiness_group(
@@ -8771,6 +8926,7 @@ def _scan_events(
         "ema_readiness_health": _summarize_ema_readiness_health(
             ema_readiness_groups,
             ema_readiness_event_type_counts,
+            latest_start_pos_by_bot=ema_readiness_latest_start_pos,
         ),
         "forager_feature_health": _summarize_forager_feature_health(
             forager_feature_health_groups,
@@ -9355,8 +9511,8 @@ def _summary_limited_groups(
             "rejected": summary.get("rejected"),
             "ambiguous": summary.get("ambiguous"),
             "confirmation_timeout": summary.get("confirmation_timeout"),
-            "failure_pct": summary.get("failure_pct"),
-            "throttled_pct": summary.get("throttled_pct"),
+            "failure_percent": summary.get("failure_percent"),
+            "throttled_percent": summary.get("throttled_percent"),
             "event_types": summary.get("event_types"),
             "statuses": summary.get("statuses"),
             "outcomes": summary.get("outcomes"),
@@ -10383,8 +10539,8 @@ def _brief_remote_call_health(summary: Any) -> dict[str, Any]:
             "succeeded": _count_value(summary.get("succeeded")),
             "failed": _count_value(summary.get("failed")),
             "throttled": _count_value(summary.get("throttled")),
-            "failure_pct": summary.get("failure_pct"),
-            "throttled_pct": summary.get("throttled_pct"),
+            "failure_percent": summary.get("failure_percent"),
+            "throttled_percent": summary.get("throttled_percent"),
         }.items()
         if value is not None
     }
@@ -10412,7 +10568,7 @@ def _brief_fill_refresh_health(summary: Any) -> dict[str, Any]:
             "total": _count_value(summary.get("total")),
             "bots": _count_value(summary.get("bots")),
             "failed": _count_value(summary.get("failed")),
-            "failure_pct": summary.get("failure_pct"),
+            "failure_percent": summary.get("failure_percent"),
             "failed_bots": _count_value(summary.get("failed_bots")),
             "latest_failed_bots": _count_value(summary.get("latest_failed_bots")),
             "recovered_groups": _count_value(summary.get("recovered_groups")),
@@ -10804,6 +10960,13 @@ def summarize_live_smoke_report_brief(report: dict[str, Any]) -> dict[str, Any]:
         "event_types": ema_readiness_health.get("event_types") or {},
     }
     for key in (
+        "recovered_total",
+        "recovered_groups",
+    ):
+        value = _count_value(ema_readiness_health.get(key))
+        if value > 0:
+            ema_readiness_brief[key] = value
+    for key in (
         "latest_candidate_reason_counts",
         "latest_unavailable_reason_counts",
         "latest_candidate_reason_symbols",
@@ -11019,7 +11182,7 @@ def summarize_live_smoke_report_brief(report: dict[str, Any]) -> dict[str, Any]:
             "bots": _count_value(exchange_config_refresh_health.get("bots")),
             "succeeded": _count_value(exchange_config_refresh_health.get("succeeded")),
             "failed": _count_value(exchange_config_refresh_health.get("failed")),
-            "failure_pct": exchange_config_refresh_health.get("failure_pct"),
+            "failure_percent": exchange_config_refresh_health.get("failure_percent"),
             "failed_bots": _count_value(
                 exchange_config_refresh_health.get("failed_bots")
             ),

@@ -61,7 +61,7 @@ def _make_monitor_publisher(tmp_path, **overrides):
         "root_dir": str(tmp_path),
         "snapshot_interval_seconds": 1.0,
         "checkpoint_interval_minutes": 10.0,
-        "event_rotation_mb": 128.0,
+        "event_rotation_mib": 128.0,
         "event_rotation_minutes": 60.0,
         "retain_days": 7.0,
         "max_total_bytes": 1_000_000,
@@ -659,6 +659,33 @@ def test_live_event_data_budget_revalidates_mutated_data_at_every_output_boundar
     assert pipeline.close(timeout=2.0) is True
 
 
+def test_unchanged_canonical_event_data_is_serialized_for_size_only_once(monkeypatch):
+    sizes = []
+    measure = live_event_bus_module._live_event_json_size
+
+    def count_size(data):
+        sizes.append(data)
+        return measure(data)
+
+    monkeypatch.setattr(live_event_bus_module, "_live_event_json_size", count_size)
+    event = LiveEvent(EventTypes.CYCLE_COMPLETED, data={"nested": [{"value": 2}]})
+    pipeline = LiveEventPipeline(context=LiveEventContext(bot_id="bot_a"), start=False)
+    emitted = pipeline.emit(event)
+    structured = emitted.to_dict()["data"]
+    _, _, monitor = emitted.to_monitor_event()
+    assert len(sizes) == 1
+    assert structured == monitor["_live_event"]["data"] == event.data
+    monitor["nested"][0]["value"] = 3
+    event.data["nested"][0]["value"] = 7
+    assert emitted.data == {"nested": [{"value": 2}]}
+    assert structured == emitted.data
+
+    # Equal Python values can have a different JSON representation.
+    emitted.data["nested"][0]["value"] = 2.0
+    assert type(emitted.to_dict()["data"]["nested"][0]["value"]) is float
+    assert len(sizes) == 2
+
+
 def test_live_event_data_budget_visible_metadata_cannot_erase_or_forge_counters():
     limited = LiveEvent(
         EventTypes.CYCLE_COMPLETED,
@@ -759,7 +786,6 @@ def test_route_table_keeps_data_events_off_console_by_default():
         EventTypes.CACHE_WARMUP_DECISION,
         EventTypes.EXCHANGE_CONFIG_REFRESH,
         EventTypes.WEBSOCKET_RECONNECT,
-        EventTypes.FILLS_REFRESH_SUMMARY,
         EventTypes.PLANNING_DEFER_SUMMARY,
         EventTypes.HSL_RAW_RED_PENDING,
         EventTypes.HSL_RED_TRIGGERED,
@@ -1005,11 +1031,17 @@ def test_pipeline_queue_overflow_is_observable_without_raising():
     assert first.event_type == EventTypes.DATA_PACKET_UPDATED
     assert second.event_type == EventTypes.DATA_PACKET_UPDATED
     assert pipeline.drop_counters[EventTypes.DATA_PACKET_UPDATED] == 1
+    assert not pipeline.degraded_events
+    pipeline.start()
+    assert pipeline.flush()
     assert pipeline.degraded_events[-1].event_type == EventTypes.SINK_DEGRADED
     assert pipeline.degraded_events[-1].reason_code == "queue_full"
     assert pipeline.degraded_events[-1].data == {
-        "dropped_event_type": EventTypes.DATA_PACKET_UPDATED
+        "dropped_event_type": EventTypes.DATA_PACKET_UPDATED,
+        "dropped_count": 1,
+        "dropped_event_types": [{"event_type": EventTypes.DATA_PACKET_UPDATED, "count": 1}],
     }
+    assert pipeline.close()
 
 
 def test_bounded_diagnostic_event_type_preserves_only_registered_labels():
@@ -1061,12 +1093,14 @@ def test_pipeline_health_snapshot_reports_queue_and_degraded_counters():
     assert snapshot["event_drop_counts"] == {EventTypes.DATA_PACKET_UPDATED: 1}
     assert snapshot["event_sink_error_total"] == 0
     assert snapshot["event_sink_error_counts"] == {}
-    assert snapshot["event_degraded_count"] == 1
+    assert snapshot["event_degraded_count"] == 0
     assert snapshot["event_pipeline_stopping"] is False
     assert snapshot["event_pipeline_worker_alive"] is False
 
-    pipeline._queue.get_nowait()
-    pipeline._queue.task_done()
+    pipeline.start()
+    assert pipeline.flush()
+    assert pipeline.health_snapshot()["event_degraded_count"] == 1
+    assert pipeline.close()
 
 
 def test_pipeline_health_snapshot_tracks_and_consumes_queue_timing(monkeypatch):
@@ -1651,8 +1685,28 @@ def test_pipeline_restore_merges_newly_processed_timing(monkeypatch):
     assert restored["event_monitor_sink_service_ms_max"] == 12
 
 
-def test_pipeline_queue_overflow_is_logged_and_monitor_visible(caplog):
-    monitor = ListEventSink()
+@pytest.mark.parametrize("flush_on_close", [True, False])
+def test_pipeline_queue_overflow_is_coalesced_by_monitor_worker(monkeypatch, caplog, flush_on_close):
+    monkeypatch.setattr(
+        live_event_bus_module, "_QUEUE_DROP_REPORT_INTERVAL_SECONDS", 60 if flush_on_close else 0.1
+    )
+    entering_sink = threading.Event()
+    allow_write = threading.Event()
+    final_report = threading.Event()
+    publisher_calls = []
+    caller_thread = threading.get_ident()
+
+    class Publisher:
+        def record_event(self, kind, tags, payload, **kwargs):
+            if payload.get("block"):
+                entering_sink.set()
+                assert allow_write.wait(2)
+            publisher_calls.append((threading.get_ident(), kind, payload))
+            if kind == EventTypes.SINK_DEGRADED and payload["dropped_count"] == 1:
+                final_report.set()
+            return True
+
+    monitor = MonitorEventSink(Publisher())
     pipeline = LiveEventPipeline(
         queue_maxsize=1,
         start=False,
@@ -1666,18 +1720,35 @@ def test_pipeline_queue_overflow_is_logged_and_monitor_visible(caplog):
 
     with caplog.at_level(logging.WARNING):
         assert pipeline.emit(LiveEvent(EventTypes.DATA_PACKET_UPDATED)) is not None
-        assert (
-            pipeline.emit(
+        for _ in range(3):
+            assert pipeline.emit(
                 LiveEvent(EventTypes.DATA_PACKET_UPDATED),
                 require_enqueue=True,
-            )
-            is None
-        )
+            ) is None
+        assert not publisher_calls
+        assert not pipeline.degraded_events
+        pipeline.start()
+        try:
+            assert pipeline.flush()
+            assert pipeline.degraded_events[-1].data["dropped_count"] == 3
+            pipeline.emit(LiveEvent(EventTypes.DATA_PACKET_UPDATED, data={"block": True}))
+            assert entering_sink.wait(2)
+            pipeline.emit(LiveEvent(EventTypes.DATA_PACKET_UPDATED))
+            assert pipeline.emit(LiveEvent(EventTypes.DATA_PACKET_UPDATED), require_enqueue=True) is None
+        finally:
+            allow_write.set()
+        assert pipeline.flush()
+        if flush_on_close:
+            assert len(pipeline.degraded_events) == 1
+        else:
+            assert final_report.wait(2)
+        assert pipeline.close()
 
-    assert pipeline.drop_counters[EventTypes.DATA_PACKET_UPDATED] == 1
-    assert monitor.events[-1].event_type == EventTypes.SINK_DEGRADED
-    assert monitor.events[-1].reason_code == "queue_full"
-    assert any("live event queue full" in record.message for record in caplog.records)
+    assert pipeline.drop_counters[EventTypes.DATA_PACKET_UPDATED] == 4
+    summaries = [payload for _, kind, payload in publisher_calls if kind == EventTypes.SINK_DEGRADED]
+    assert [payload["dropped_count"] for payload in summaries] == [3, 1]
+    assert all(thread != caller_thread for thread, _, _ in publisher_calls)
+    assert sum("live event queue full" in record.message for record in caplog.records) == 2
 
 
 def test_sink_failure_degrades_observability_without_raising(monkeypatch, caplog):
@@ -1806,10 +1877,14 @@ def test_drop_diagnostics_bound_hostile_event_types(caplog, pipeline_closing):
         if pipeline_closing:
             pipeline._stop.set()
         else:
-            assert pipeline.emit(LiveEvent(hostile_event_type)) is not None
+            assert pipeline.emit(LiveEvent(EventTypes.DATA_PACKET_UPDATED)) is not None
         assert (
             pipeline.emit(LiveEvent(hostile_event_type), require_enqueue=True) is None
         )
+        if not pipeline_closing:
+            pipeline.start()
+            assert pipeline.flush()
+            assert pipeline.close()
 
     expected_reason = (
         ReasonCodes.SINK_PIPELINE_CLOSING if pipeline_closing else ReasonCodes.QUEUE_FULL
@@ -1817,7 +1892,7 @@ def test_drop_diagnostics_bound_hostile_event_types(caplog, pipeline_closing):
     assert pipeline.drop_counters == {"unknown_event": 1}
     assert pipeline.health_snapshot()["event_drop_counts"] == {"unknown_event": 1}
     assert pipeline.degraded_events[-1].reason_code == expected_reason
-    assert pipeline.degraded_events[-1].data == {"dropped_event_type": "unknown_event"}
+    assert pipeline.degraded_events[-1].data["dropped_event_type"] == "unknown_event"
     assert monitor.events[-1] == pipeline.degraded_events[-1]
     emitted_diagnostics = "\n".join(
         [repr(pipeline.degraded_events), repr(monitor.events)]
@@ -2200,7 +2275,7 @@ def test_memory_snapshot_event_payload_is_bounded_and_monitor_safe():
     live_event_emitters.emit_memory_snapshot_event(
         bot,
         rss_bytes=198 * 1024 * 1024,
-        rss_delta_pct=91.0,
+        rss_delta_percent=91.0,
         cache_bytes=5 * 1024 * 1024,
         cache_candles=100,
         cache_symbols=39,
@@ -2240,7 +2315,7 @@ def test_memory_snapshot_event_payload_is_bounded_and_monitor_safe():
     )
     data = kwargs["data"]
     assert data["rss_bytes"] == 198 * 1024 * 1024
-    assert data["rss_delta_pct"] == 91.0
+    assert data["rss_delta_percent"] == 91.0
     assert data["cache"]["bytes"] == 5 * 1024 * 1024
     assert len(data["cache"]["samples"]) == 3
     assert data["cache"]["samples"][0]["bytes"] == (1 << 63) - 1
@@ -2261,7 +2336,7 @@ def test_memory_snapshot_event_payload_is_bounded_and_monitor_safe():
 def test_memory_snapshot_console_formatter_is_compact_and_omits_samples():
     data = {
         "rss_bytes": 198 * 1024 * 1024,
-        "rss_delta_pct": 91.0,
+        "rss_delta_percent": 91.0,
         "cache": {
             "bytes": 5 * 1024 * 1024,
             "symbols": 39,
@@ -2636,6 +2711,191 @@ def test_ema_unavailable_console_formatter_keeps_identity_under_pathological_len
     assert event.to_dict() == before
 
 
+def test_ema_unavailable_console_formatter_and_routing_for_transitions_and_held_symbols():
+    structured = ListEventSink()
+    console = ListEventSink()
+    text = ListEventSink()
+    pipeline = LiveEventPipeline(
+        structured_sinks=[structured],
+        monitor_sinks=[],
+        console_sink=console,
+        text_sink=text,
+    )
+    entered = LiveEvent(
+        EventTypes.EMA_UNAVAILABLE,
+        ts_ms=1_000,
+        level="warning",
+        status="degraded",
+        data={
+            "transition": "entered",
+            "candidate_unavailable": {"count": 1, "sample": ["NEW1/USDT:USDT"]},
+            "candidate_unavailable_groups": [
+                {
+                    "reason": "cache_only_fetch_failed",
+                    "symbols": {"count": 1, "sample": ["NEW1/USDT:USDT"]},
+                    "error_types": ["MissingRequiredEma"],
+                    "ema_types": [{"ema_type": "h1_log_range", "count": 1}],
+                    "spans": [3000.0],
+                }
+            ],
+        },
+    )
+    changed = LiveEvent(
+        EventTypes.EMA_UNAVAILABLE,
+        ts_ms=5_000,
+        level="warning",
+        status="degraded",
+        data={
+            "transition": "changed",
+            "candidate_unavailable": {
+                "count": 2,
+                "sample": ["NEW1/USDT:USDT", "NEW2/USDT:USDT"],
+            },
+            "candidate_unavailable_groups": [
+                {
+                    "reason": "cache_only_fetch_failed",
+                    "symbols": {
+                        "count": 2,
+                        "sample": ["NEW1/USDT:USDT", "NEW2/USDT:USDT"],
+                    },
+                    "error_types": ["MissingRequiredEma"],
+                    "ema_types": [{"ema_type": "h1_log_range", "count": 2}],
+                    "spans": [3000.0],
+                }
+            ],
+        },
+    )
+    held_race = LiveEvent(
+        EventTypes.EMA_UNAVAILABLE,
+        ts_ms=6_000,
+        level="warning",
+        status="degraded",
+        data={
+            "action": "scope_consumers_in_rust",
+            "candidate_unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"]},
+            "candidate_unavailable_groups": [
+                {
+                    "reason": "position_opened_after_preparation",
+                    "symbols": {"count": 1, "sample": ["BTC/USDT:USDT"]},
+                    "error_types": ["position_opened_after_preparation"],
+                    "ema_types": [],
+                    "spans": [],
+                }
+            ],
+        },
+    )
+    reminder = LiveEvent(
+        EventTypes.EMA_UNAVAILABLE,
+        ts_ms=7_000,
+        level="warning",
+        status="degraded",
+        data={
+            "transition": "reminder",
+            "suppressed_cycles": 42,
+            "candidate_unavailable": {
+                "count": 2,
+                "sample": ["NEW1/USDT:USDT", "NEW2/USDT:USDT"],
+            },
+            "candidate_unavailable_groups": [
+                {
+                    "reason": "cache_only_fetch_failed",
+                    "symbols": {
+                        "count": 2,
+                        "sample": ["NEW1/USDT:USDT", "NEW2/USDT:USDT"],
+                    },
+                    "error_types": ["MissingRequiredEma"],
+                    "ema_types": [{"ema_type": "h1_log_range", "count": 2}],
+                    "spans": [3000.0],
+                }
+            ],
+        },
+    )
+    cleared = LiveEvent(
+        EventTypes.EMA_UNAVAILABLE,
+        ts_ms=8_000,
+        level="info",
+        status="recovered",
+        data={
+            "transition": "cleared",
+            "cleared": {"count": 2, "sample": ["NEW1/USDT:USDT", "NEW2/USDT:USDT"]},
+            "suppressed_cycles": 5,
+            "candidate_unavailable": {"count": 0, "sample": []},
+            "candidate_unavailable_groups": [],
+        },
+    )
+
+    for ev in (entered, changed, held_race, reminder, cleared):
+        pipeline.emit(ev)
+
+    assert console.events == [entered, changed, held_race, reminder, cleared]
+    assert text.events == [entered, changed, held_race, reminder, cleared]
+    assert pipeline.flush(timeout=2.0) is True
+    assert structured.events == [entered, changed, held_race, reminder, cleared]
+    assert pipeline.close(timeout=2.0) is True
+
+    longest_prefix = "2026-07-15T23:45:40Z WARNING  [hyperliquid] "
+    reminder_msg = format_ema_unavailable_console(reminder.data)
+    assert "reminder" in reminder_msg
+    assert "suppressed=42" in reminder_msg
+    assert len(longest_prefix + reminder_msg) <= 240
+
+    cleared_msg = format_ema_unavailable_console(cleared.data)
+    assert cleared_msg == "[ema] unavailable cleared sym=2(NEW1,NEW2) suppressed=5"
+    assert len(longest_prefix + cleared_msg) <= 240
+
+    # Mixed groups prioritize non-flat active/held groups over flat cache-only groups.
+    mixed_msg = format_ema_unavailable_console(
+        {
+            "candidate_unavailable": {"count": 2, "sample": ["ACTIVE/USDT:USDT", "NEW1/USDT:USDT"]},
+            "candidate_unavailable_groups": [
+                {
+                    "reason": "cache_only_fetch_failed",
+                    "symbols": {"count": 1, "sample": ["NEW1/USDT:USDT"]},
+                    "error_types": ["MissingRequiredEma"],
+                    "ema_types": [{"ema_type": "h1_log_range", "count": 1}],
+                },
+                {
+                    "reason": "flat_active_required_ema_unavailable",
+                    "symbols": {"count": 1, "sample": ["ACTIVE/USDT:USDT"]},
+                    "error_types": ["MissingRequiredEma"],
+                    "ema_types": [{"ema_type": "m1_close", "count": 1}],
+                },
+            ],
+        }
+    )
+    assert "group=flat_active_required_ema_unavailable" in mixed_msg
+    assert "ACTIVE" in mixed_msg
+
+    # Pathological reminder & cleared messages stay within the 188-char record limit.
+    maximum = (1 << 63) - 1
+    pathological_reminder = format_ema_unavailable_console(
+        {
+            "transition": "reminder",
+            "suppressed_cycles": maximum,
+            "candidate_unavailable": {"count": maximum},
+            "candidate_unavailable_groups": [
+                {
+                    "reason": "r" * 10_000,
+                    "symbols": {"count": maximum, "sample": ["S" * 10_000] * 3},
+                    "error_types": ["E" * 10_000],
+                    "ema_types": [{"ema_type": "h1_log_range", "count": maximum}],
+                }
+            ],
+        }
+    )
+    assert len(pathological_reminder) <= 188
+    assert "reminder" in pathological_reminder
+    pathological_cleared = format_ema_unavailable_console(
+        {
+            "transition": "cleared",
+            "suppressed_cycles": maximum,
+            "cleared": {"count": maximum, "sample": ["S" * 10_000] * 3},
+        }
+    )
+    assert len(pathological_cleared) <= 188
+    assert pathological_cleared.startswith("[ema] unavailable cleared ")
+
+
 def test_state_refresh_timing_console_formatters_retain_operator_timing_signals():
     detail = {
         "plan": ["balance", "fills", "open_orders", "positions"],
@@ -2785,10 +3045,8 @@ def test_console_format_summarizes_order_wave_payload():
     )
 
     assert format_console_event(event) == (
-        "[execute] deferred wave=ow_7 cancel=1/1 create=2/3 "
-        "deferred_create=1 elapsed=642ms "
-        "symbols=BTC/USDT:USDT,ETH/USDT:USDT,SOL/USDT:USDT "
-        "reason=create_deferred"
+        "[execute] partially executed reason=create_deferred wave=ow_7 cancel=1/1 create=2/3 "
+        "deferred_create=1 elapsed=642ms symbols=BTC/USDT:USDT,ETH/USDT:USDT,+1"
     )
 
 
@@ -3198,6 +3456,32 @@ def test_rust_forager_selection_event_skips_console_and_text_only():
     assert pipeline.close(timeout=2.0) is True
 
 
+def test_rust_forager_entry_stall_warning_is_operator_visible():
+    console = ListEventSink()
+    text = ListEventSink()
+    pipeline = LiveEventPipeline(console_sink=console, text_sink=text)
+    event = LiveEvent(
+        EventTypes.FORAGER_SELECTION,
+        level="warning",
+        pside="long",
+        reason_code="no_entries_with_free_slots",
+        data={
+            "source": "rust_orchestrator",
+            "eligible_count": 2,
+            "slots_to_fill": 1,
+            "entry_stall_ms": 900_000,
+        },
+    )
+
+    pipeline.emit(event)
+
+    assert pipeline.flush(timeout=2.0)
+    assert console.events == [event]
+    assert text.events == [event]
+    assert "no_entry_for=15.0m" in format_console_event(event)
+    assert pipeline.close(timeout=2.0)
+
+
 def test_python_forager_selection_event_remains_operator_visible():
     structured = ListEventSink()
     monitor = ListEventSink()
@@ -3240,7 +3524,7 @@ def test_console_format_summarizes_hsl_status_distance_to_red():
             "tier": "green",
             "dist_to_red": 0.02,
             "drawdown_score": 0.03,
-            "red_threshold": 0.05,
+            "drawdown_threshold_fraction": 0.05,
             "cooldown_remaining": "none",
             "last_red_ts": 1_600_000,
             "has_open_position": True,
@@ -3249,7 +3533,7 @@ def test_console_format_summarizes_hsl_status_distance_to_red():
 
     assert format_console_event(event) == (
         "[risk] succeeded cycle=cy_hsl mode=coin tier=green "
-        "dist_to_red=0.020000 drawdown_score=0.030000 red_threshold=0.050000 "
+        "dist_to_red=0.020000 drawdown_score=0.030000 drawdown_threshold_fraction=0.050000 "
         "cooldown=none last_red_ts=1600000 symbol=ZEC/USDT:USDT "
         "pside=long reason=green"
     )
@@ -3284,7 +3568,7 @@ def test_console_format_summarizes_min_effective_cost_block():
             "effective_min_cost": 10.0,
             "balance": 250.0,
             "effective_limit": 0.12,
-            "entry_initial_qty_pct": 0.05,
+            "entry_initial_qty_fraction": 0.05,
         },
     )
 
@@ -3309,7 +3593,7 @@ def test_console_format_summarizes_realized_loss_gate_block():
             "projected_pnl": -12.5,
             "projected_balance_after": 987.5,
             "balance_floor": 990.0,
-            "max_realized_loss_pct": 0.01,
+            "loss_gate_max_drawdown_fraction": 0.01,
         },
     )
 
@@ -3334,15 +3618,15 @@ def test_console_format_summarizes_trailing_status():
             "trailing_status": "waiting_threshold",
             "selected_mode": "grid",
             "threshold_met": False,
-            "threshold_pct": 0.0125,
+            "threshold_fraction": 0.0125,
             "threshold_price": 98_750.0,
             "retracement_met": False,
-            "retracement_pct": 0.004,
+            "retracement_fraction": 0.004,
             "retracement_price": 99_145.0,
             "threshold_projection_retracement_price": 99_145.0,
             "current_price": 101_000.0,
-            "current_vs_threshold_ratio": 101_000.0 / 98_750.0 - 1.0,
-            "current_vs_retracement_ratio": 101_000.0 / 99_145.0 - 1.0,
+            "current_price_change_from_threshold_fraction": 101_000.0 / 98_750.0 - 1.0,
+            "current_price_change_from_retracement_fraction": 101_000.0 / 99_145.0 - 1.0,
         },
     )
 
@@ -3367,14 +3651,14 @@ def test_console_format_compacts_trailing_status_with_long_identifiers():
             "trailing_status": "armed",
             "selected_mode": "auto_reduce",
             "threshold_met": True,
-            "threshold_pct": -0.019649,
+            "threshold_fraction": -0.019649,
             "threshold_price": 887.25,
             "retracement_met": True,
-            "retracement_pct": 0.000212,
+            "retracement_fraction": 0.000212,
             "retracement_price": 1049.58,
             "current_price": 902.465,
-            "current_vs_threshold_ratio": -0.140163,
-            "current_vs_retracement_ratio": -0.140163,
+            "current_price_change_from_threshold_fraction": -0.140163,
+            "current_price_change_from_retracement_fraction": -0.140163,
             "threshold_projection_retracement_price": 1030.0,
         },
     )
@@ -3386,8 +3670,8 @@ def test_console_format_compacts_trailing_status_with_long_identifiers():
         "gates=t:y/r:y threshold=-1.9649%@887.25 retracement=0.0212%@1049.58 cur=902.465"
     )
     assert len(rendered) <= 240
-    assert event.data["current_vs_threshold_ratio"] == -0.140163
-    assert event.data["current_vs_retracement_ratio"] == -0.140163
+    assert event.data["current_price_change_from_threshold_fraction"] == -0.140163
+    assert event.data["current_price_change_from_retracement_fraction"] == -0.140163
     assert event.data["threshold_projection_retracement_price"] == 1030.0
 
 
@@ -3428,8 +3712,8 @@ def test_console_format_summarizes_unstuck_status():
                     "over_budget": True,
                     "next_symbol": "BTC/USDT:USDT",
                     "next_target_price": 101_000.0,
-                    "next_target_distance_ratio": 0.005,
-                    "next_unstuck_trigger_distance_ratio": 0.0125,
+                    "next_target_price_offset_fraction": 0.005,
+                    "next_unstuck_trigger_price_offset_fraction": 0.0125,
                 },
                 "short": {"status": "disabled"},
             },
@@ -3454,13 +3738,13 @@ def test_console_format_summarizes_unstuck_selection():
             "changed": True,
             "entry_price": 1.0,
             "current_price": 1.1,
-            "price_diff_pct": 10.0,
+            "signed_entry_distance_fraction": 0.1,
             "allowance": -12.3,
         },
     )
 
     assert format_console_event(event) == (
-        "[unstuck] succeeded entry=1 current=1.1 pos_pnl_dist=10.0000% "
+        "[unstuck] succeeded entry=1 current=1.1 entry_dist=+10.00% "
         "allowance=-12.3 changed=true symbol=SUI/USDT:USDT pside=long "
         "reason=unstuck_selection"
     )
@@ -3498,9 +3782,8 @@ def test_console_format_summarizes_periodic_health():
     )
 
     assert format_console_event(event) == (
-        "[health] up=2m3s last_loop=1.2s pos=2L/1S open_orders=? account_age=? last_cycle=? last_write=? "
-        "errors_1h=1/10 ws_reconnects_total=2 rate_limits_total=3 "
-        "rss=150.0MiB event_q=4/1000 event_drop=2 sink_err=1"
+        "[health] last_accepted_plan=? last_order_ack=? pos=2L/1S ws_reconn=2 rl=3 loop=1.2s "
+        "execution_errors_1h=1/10 event_drop=2 sink_err=1"
     )
 
 
@@ -3534,8 +3817,7 @@ def test_console_health_keeps_cumulative_activity_in_durable_event():
     )
 
     assert format_console_event(event) == (
-        "[health] up=19m33s last_loop=39.5s pos=0L/0S open_orders=? account_age=? last_cycle=? last_write=? "
-        "errors_1h=0/10 rss=83.6MiB"
+        "[health] last_accepted_plan=? last_order_ack=? pos=0L/0S loop=39.5s"
     )
 
 
@@ -3571,9 +3853,8 @@ def test_console_format_periodic_health_compacts_representative_longest_payload(
     rendered = format_console_event(event)
 
     assert rendered == (
-        "[health] up=19m33s last_loop=39.5s pos=0L/0S open_orders=? account_age=? last_cycle=? last_write=? "
-        "errors_1h=0/10 ws_reconnects_total=4 rate_limits_total=5 rss=83.6MiB "
-        "summary_late=2.3s slow=maintenance:5.0s,account:3.0s,market:1.0s"
+        "[health] last_accepted_plan=? last_order_ack=? pos=0L/0S ws_reconn=4 rl=5 loop=39.5s summary_late=2.3s "
+        "slow=maintenance:5.0s,account:3.0s,market:1.0s"
     )
     from live.event_bus import split_health_console
     assert all(len("2026-07-15T12:34:56Z INFO [hyperliquid] " + line) <= 240
@@ -3740,7 +4021,7 @@ def test_operator_visibility_suppresses_all_operator_sinks_only():
     )
     trailing_event = LiveEvent(
         EventTypes.TRAILING_STATUS,
-        data={"operator_visible": False, "threshold_pct": 0.01},
+        data={"operator_visible": False, "threshold_fraction": 0.01},
     )
     missing_metadata_event = LiveEvent(EventTypes.TRAILING_STATUS, data={})
 
@@ -3881,6 +4162,7 @@ def test_console_format_position_changed_aligns_columns_and_preserves_event_data
             "wel_ratio": 1.095924,
             "wele_ratio": 0.862929,
             "twel_ratio": 0.178443,
+            "signed_entry_distance_fraction": -0.02,
             "upnl": -265.815872,
         },
     )
@@ -3891,7 +4173,7 @@ def test_console_format_position_changed_aligns_columns_and_preserves_event_data
     assert rendered == (
         "[pos]     new BTC        long  0 @ 0                  "
         "-> 0.07328 @ 67352.9      | WE=23.4841% WEL=109.5924% "
-        "eWEL=86.2929% TWEL=17.8443% uPnL=-265.815872"
+        "eWEL=86.2929% TWEL=17.8443% uPnL=-265.815872 entry_dist=-2.00%"
     )
     assert event.to_dict() == before
 
@@ -3904,6 +4186,7 @@ def test_console_format_position_changed_renders_zero_and_missing_metrics():
         data={
             "action": "closed",
             "old_size": 0.0,
+            "price_action_distance": 0.02,
             "old_price": 0.0,
             "new_size": 0.0,
             "new_price": 0.0,
@@ -3917,6 +4200,7 @@ def test_console_format_position_changed_renders_zero_and_missing_metrics():
 
     assert "0 @ 0" in rendered
     assert "WE=0.0000% WEL=0.0000% eWEL=- TWEL=- uPnL=0" in rendered
+    assert "entry_dist=" not in rendered
 
 
 def test_console_format_position_changed_does_not_truncate_long_values():
@@ -3949,6 +4233,7 @@ def test_console_format_position_changed_preserves_signed_short_values():
         pside="short",
         data={
             "action": "added",
+            "signed_entry_distance_fraction": 0.02,
             "old_size": -0.2,
             "old_price": 67_000.0,
             "new_size": -0.35,
@@ -3967,6 +4252,7 @@ def test_console_format_position_changed_preserves_signed_short_values():
     assert "-> -0.35 @ 66500" in rendered
     assert "eWEL=50.0000%" in rendered
     assert "uPnL=-7.5" in rendered
+    assert "entry_dist=+2.00%" in rendered
 
 
 def test_console_format_position_changed_handles_nonfinite_and_missing_values():
@@ -4284,7 +4570,7 @@ def test_console_format_summarizes_hsl_transition():
             "tier": "orange",
             "dist_to_red": 0.012345678,
             "drawdown_score": 0.1875,
-            "red_threshold": 0.2,
+            "drawdown_threshold_fraction": 0.2,
             "balance": 1_000.0,
             "strategy_equity": 950.0,
             "metrics": {"balance": 1_000.0},
@@ -4294,7 +4580,7 @@ def test_console_format_summarizes_hsl_transition():
 
     assert format_console_event(event) == (
         "[risk] succeeded cycle=cy_hsl_transition mode=coin tier=yellow->orange "
-        "dist_to_red=0.012346 drawdown_score=0.187500 red_threshold=0.200000 "
+        "dist_to_red=0.012346 drawdown_score=0.187500 drawdown_threshold_fraction=0.200000 "
         "ts=1782946000000 symbol=NEAR/USDT:USDT pside=long reason=yellow_to_orange"
     )
 
@@ -4547,3 +4833,565 @@ def test_authoritative_duration_is_numeric_only_and_context_scoped():
     for value in ('secret', {'secret': 'value'}, True, -1, 10**1000, float('inf'), float('nan')):
         assert redact_payload({'timings_ms': {'authoritative': value}})['timings_ms']['authoritative'] == REDACTED
         assert LiveEvent(EventTypes.CYCLE_COMPLETED, data={'timings_ms': {'authoritative': value}}).data['timings_ms']['authoritative'] == REDACTED
+
+
+def test_slow_fill_refresh_console_threshold_and_throttle():
+    from live.event_bus import FILLS_REFRESH_SLOW_WARNING_MS
+
+    assert FILLS_REFRESH_SLOW_WARNING_MS == 30_000
+    console = ListEventSink()
+    structured = ListEventSink()
+    pipeline = LiveEventPipeline(structured_sinks=[structured], console_sink=console)
+    for stamp, elapsed in (
+        (1, 12_000),
+        (2, 29_999),
+        (3, 30_000),
+        (4, 45_000),
+        (900_003, 30_000),
+    ):
+        pipeline.emit(
+            LiveEvent(
+                EventTypes.FILLS_REFRESH_SUMMARY,
+                ts_ms=stamp,
+                level="warning",
+                data={"elapsed_ms": elapsed},
+            )
+        )
+    assert pipeline.close(timeout=2)
+    assert [event.ts_ms for event in console.events] == [3, 900_003]
+    assert len(structured.events) == 5
+
+
+def test_emit_fills_refresh_summary_slow_warning_threshold_aligned_to_30s():
+    from types import SimpleNamespace
+
+    structured = ListEventSink()
+    console = ListEventSink()
+    pipeline = LiveEventPipeline(structured_sinks=[structured], console_sink=console)
+    bot = SimpleNamespace(
+        exchange="binance",
+        user="test_user",
+        bot_id="bot_fills",
+        _live_event_current_cycle_id="cy_fills",
+        _live_event_pipeline=pipeline,
+        _emit_live_event=lambda kind, **kw: pipeline.emit(LiveEvent(kind, **kw)),
+    )
+    for elapsed_ms, caller_level in (
+        (12_000, "info"),
+        (29_999, "debug"),
+        (30_000, "info"),
+        (50_000, "error"),
+    ):
+        live_event_emitters.emit_fills_refresh_summary_event(
+            bot,
+            source="periodic",
+            refresh_mode="incremental",
+            status="succeeded" if caller_level != "error" else "failed",
+            reason_code="fills_refresh_succeeded" if caller_level != "error" else "fill_refresh_failed",
+            elapsed_ms=elapsed_ms,
+            lookback=30.0,
+            history_scope="window",
+            event_count_before=10,
+            event_count_after=10,
+            new_count=0,
+            level=caller_level,
+        )
+    assert pipeline.close(timeout=2)
+    assert [(e.data["elapsed_ms"], e.level) for e in structured.events] == [
+        (12_000, "info"),
+        (29_999, "debug"),
+        (30_000, "warning"),
+        (50_000, "error"),
+    ]
+    assert [e.data["elapsed_ms"] for e in console.events] == [30_000]
+
+
+def test_realized_close_warning_throttle_preserves_other_skip_reasons():
+    console = ListEventSink()
+    pipeline = LiveEventPipeline(console_sink=console)
+    for stamp, reason in ((1, ReasonCodes.REALIZED_CLOSE_ADMISSION_DEFERRED),
+                          (2, ReasonCodes.REALIZED_CLOSE_ADMISSION_DEFERRED),
+                          (3, ReasonCodes.STATE_CHANGE_DETECTED)):
+        pipeline.emit(LiveEvent(EventTypes.EXECUTION_CREATE_SKIPPED, reason_code=reason,
+                                ts_ms=stamp, level="warning"))
+    assert pipeline.close(timeout=2)
+    assert [event.ts_ms for event in console.events] == [1, 3]
+
+
+def test_rust_returned_event_samples_close_availability_without_debug_profile():
+    from types import SimpleNamespace
+
+    emitted = []
+    bot = SimpleNamespace(_emit_live_event=lambda kind, **kw: emitted.append(LiveEvent(kind, **kw)))
+    rows = [
+        {"symbol_idx": i, "pside": "long", "status": "evaluated_with_orders",
+         "degraded_threshold_only": True, "entries_suppressed": False}
+        for i in range(15)
+    ]
+    symbols = {i: f"S{i}" for i in range(len(rows))}
+    live_event_emitters.emit_rust_orchestrator_returned_event(
+        bot, rust_call_id="test", status="succeeded", input_hash="abc", elapsed_ms=1,
+        diagnostics={"close_availability": rows}, idx_to_symbol=symbols,
+    )
+    event, = emitted
+    assert event.data["close_availability_count"] == 15
+    assert event.data["close_availability"] == [
+        dict(row, symbol=symbols[row["symbol_idx"]]) for row in rows[:12]
+    ]
+
+
+def test_pipeline_reports_monitor_compression_backpressure_via_event_stream_and_health_snapshot(
+    tmp_path, monkeypatch
+):
+    from live.event_bus import LIVE_EVENT_MONITOR_PAYLOAD_KEY
+    from monitor_publisher import MonitorPublisher
+
+    publisher = MonitorPublisher(
+        exchange="bybit",
+        user="user01",
+        root_dir=str(tmp_path),
+        snapshot_interval_seconds=1.0,
+        checkpoint_interval_minutes=0.0,
+        event_rotation_mib=0.00001,
+        event_rotation_minutes=60.0,
+        retain_days=7.0,
+        max_total_bytes=10_000_000,
+        compress_rotated_segments=True,
+        retain_price_ticks=False,
+        retain_candles=False,
+        retain_fills=False,
+        price_tick_min_interval_ms=1000,
+        emit_completed_candles=False,
+        include_raw_fill_payloads=False,
+    )
+    publisher._compression_queue_max_size = 1
+
+    compression_started = threading.Event()
+    release_compression = threading.Event()
+    original_gzip_file = publisher._gzip_file
+    paused_once = {"done": False}
+
+    def blocked_first_gzip(path):
+        if not paused_once["done"]:
+            paused_once["done"] = True
+            compression_started.set()
+            assert release_compression.wait(5.0)
+        return original_gzip_file(path)
+
+    monkeypatch.setattr(publisher, "_gzip_file", blocked_first_gzip)
+
+    console = ListEventSink()
+    pipeline = LiveEventPipeline(
+        monitor_sinks=[MonitorEventSink(publisher, publisher_phase_timing=True)],
+        console_sink=console,
+    )
+
+    try:
+        # Emit enough events through the centralized pipeline to rotate 3 times while
+        # compression is blocked on the first rotated segment:
+        # 1st rotated -> active, 2nd rotated -> queued (1/1 full), 3rd rotated -> skipped!
+        for idx in range(4):
+            pipeline.emit(
+                LiveEvent(
+                    EventTypes.DATA_PACKET_UPDATED,
+                    ts_ms=1_700_000_000_000 + idx * 1_000,
+                    data={"seq_idx": idx, "blob": "x" * 128},
+                )
+            )
+            if idx == 1:
+                assert compression_started.wait(2.0)
+
+        assert pipeline.flush(timeout=5.0) is True
+
+        degraded = [
+            ev
+            for ev in pipeline.degraded_events
+            if ev.event_type == EventTypes.SINK_DEGRADED
+            and ev.reason_code == ReasonCodes.MONITOR_COMPRESSION_QUEUE_FULL
+        ]
+        assert len(degraded) == 1
+        assert degraded[0].level == "warning"
+        assert degraded[0].status == "degraded"
+        assert degraded[0].data["sink"] == "monitor"
+        assert degraded[0].data["skipped_count"] >= 1
+        assert degraded[0].data["skipped_total"] >= 1
+        assert degraded[0].data["queue_depth"] == 1
+        assert degraded[0].data["queue_maxsize"] == 1
+        assert degraded[0].data["skipped_segment_category"] == "events"
+        assert degraded[0].data["skipped_segment_categories"] == [
+            {"category": "events", "count": degraded[0].data["skipped_count"]}
+        ]
+
+        console_degraded = [
+            ev
+            for ev in console.events
+            if ev.event_type == EventTypes.SINK_DEGRADED
+            and ev.reason_code == ReasonCodes.MONITOR_COMPRESSION_QUEUE_FULL
+        ]
+        assert len(console_degraded) == 1
+        rendered = format_console_event(console_degraded[0])
+        assert "reason=monitor_compression_queue_full" in rendered
+        assert len(rendered) <= 240
+
+        snapshot = pipeline.health_snapshot()
+        assert snapshot["event_monitor_compression_queue_depth"] == 1
+        assert snapshot["event_monitor_compression_queue_maxsize"] == 1
+        assert snapshot["event_monitor_compression_active"] is True
+        assert snapshot["event_monitor_compression_skipped_total"] >= 1
+        assert snapshot["event_monitor_compression_skipped_by_category"]["events"] >= 1
+    finally:
+        release_compression.set()
+
+    assert pipeline.close(timeout=5.0) is True
+    publisher.close(timeout=5.0)
+
+    # Confirm the degraded event was persisted durably in monitor event segments on disk.
+    persisted_degraded = []
+    for seg_path in sorted(publisher.events_dir.iterdir()):
+        if seg_path.suffix == ".gz":
+            import gzip
+
+            raw_text = gzip.decompress(seg_path.read_bytes()).decode("utf-8")
+        elif seg_path.suffix == ".ndjson":
+            raw_text = seg_path.read_text(encoding="utf-8")
+        else:
+            continue
+        for line in raw_text.splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            live = row.get("payload", {}).get(LIVE_EVENT_MONITOR_PAYLOAD_KEY, {})
+            if (
+                row.get("kind") == EventTypes.SINK_DEGRADED
+                and live.get("reason_code") == ReasonCodes.MONITOR_COMPRESSION_QUEUE_FULL
+            ):
+                persisted_degraded.append(live)
+    assert len(persisted_degraded) >= 1
+    assert persisted_degraded[0]["data"]["sink"] == "monitor"
+    assert str(tmp_path) not in json.dumps(persisted_degraded)
+
+
+def test_pipeline_wakes_when_idle_for_direct_monitor_history_compression_backpressure(
+    tmp_path, monkeypatch
+):
+    from monitor_publisher import MonitorPublisher
+
+    publisher = MonitorPublisher(
+        exchange="bybit",
+        user="user01",
+        root_dir=str(tmp_path),
+        snapshot_interval_seconds=1.0,
+        checkpoint_interval_minutes=0.0,
+        event_rotation_mib=0.00001,
+        event_rotation_minutes=60.0,
+        retain_days=7.0,
+        max_total_bytes=10_000_000,
+        compress_rotated_segments=True,
+        retain_price_ticks=False,
+        retain_candles=False,
+        retain_fills=True,
+        price_tick_min_interval_ms=1000,
+        emit_completed_candles=False,
+        include_raw_fill_payloads=False,
+    )
+    publisher._compression_queue_max_size = 1
+
+    compression_started = threading.Event()
+    release_compression = threading.Event()
+    original_gzip_file = publisher._gzip_file
+    paused_once = {"done": False}
+
+    def blocked_first_gzip(path):
+        if not paused_once["done"]:
+            paused_once["done"] = True
+            compression_started.set()
+            assert release_compression.wait(5.0)
+        return original_gzip_file(path)
+
+    monkeypatch.setattr(publisher, "_gzip_file", blocked_first_gzip)
+
+    console = ListEventSink()
+    pipeline = LiveEventPipeline(
+        monitor_sinks=[MonitorEventSink(publisher, publisher_phase_timing=True)],
+        console_sink=console,
+    )
+
+    try:
+        # Pipeline is completely idle (no events emitted via pipeline.emit).
+        # Trigger 3 direct history rotations while compression is blocked on the first:
+        # 1st rotated -> active, 2nd rotated -> queued (1/1 full), 3rd rotated -> skipped!
+        for idx in range(4):
+            assert (
+                publisher.record_history_entry(
+                    "fills",
+                    "fill",
+                    {"idx": idx, "blob": "h" * 128},
+                    ts=1_700_000_000_000 + idx * 1_000,
+                    symbol="BTC/USDT:USDT",
+                )
+                is not None
+            )
+            if idx == 1:
+                assert compression_started.wait(2.0)
+
+        # Without emitting any live event and without closing the pipeline,
+        # sink.degraded(monitor_compression_queue_full) must appear promptly.
+        deadline = time.monotonic() + 2.0
+        matched = []
+        while time.monotonic() < deadline:
+            matched = [
+                ev
+                for ev in list(pipeline.degraded_events)
+                if ev.event_type == EventTypes.SINK_DEGRADED
+                and ev.reason_code == ReasonCodes.MONITOR_COMPRESSION_QUEUE_FULL
+            ]
+            if matched:
+                break
+            time.sleep(0.02)
+
+        assert len(matched) == 1
+        assert matched[0].data["sink"] == "monitor"
+        assert matched[0].data["skipped_count"] >= 1
+        assert matched[0].data["skipped_segment_category"] == "history"
+        assert pipeline.health_snapshot()["event_pipeline_processed_count"] == 0
+    finally:
+        release_compression.set()
+
+    assert pipeline.close(timeout=5.0) is True
+    publisher.close(timeout=5.0)
+
+
+def test_pipeline_compression_backpressure_diagnostic_does_not_rotate_or_loop_while_idle(
+    tmp_path, monkeypatch
+):
+    from live import event_bus as event_bus_module
+    from monitor_publisher import MonitorPublisher
+
+    monkeypatch.setattr(event_bus_module, "_QUEUE_DROP_REPORT_INTERVAL_SECONDS", 0.05)
+
+    publisher = MonitorPublisher(
+        exchange="bybit",
+        user="user01",
+        root_dir=str(tmp_path),
+        snapshot_interval_seconds=1.0,
+        checkpoint_interval_minutes=0.0,
+        event_rotation_mib=0.00001,
+        event_rotation_minutes=60.0,
+        retain_days=7.0,
+        max_total_bytes=10_000_000,
+        compress_rotated_segments=True,
+        retain_price_ticks=False,
+        retain_candles=False,
+        retain_fills=True,
+        price_tick_min_interval_ms=1000,
+        emit_completed_candles=False,
+        include_raw_fill_payloads=False,
+    )
+    publisher._compression_queue_max_size = 1
+
+    # Seed current.ndjson so it is already rotation-due (> event_rotation_bytes)
+    # before backpressure happens, without having rotated yet.
+    assert (
+        publisher.record_event(
+            "seed.event",
+            ("test",),
+            {"blob": "e" * 128},
+            ts=1_700_000_000_000,
+        )
+        is not None
+    )
+    assert publisher.current_events_path.stat().st_size >= publisher.event_rotation_bytes
+    assert [p.name for p in publisher.events_dir.iterdir()] == ["current.ndjson"]
+
+    compression_started = threading.Event()
+    release_compression = threading.Event()
+    original_gzip_file = publisher._gzip_file
+    paused_once = {"done": False}
+
+    def blocked_first_gzip(path):
+        if not paused_once["done"]:
+            paused_once["done"] = True
+            compression_started.set()
+            assert release_compression.wait(5.0)
+        return original_gzip_file(path)
+
+    monkeypatch.setattr(publisher, "_gzip_file", blocked_first_gzip)
+
+    console = ListEventSink()
+    pipeline = LiveEventPipeline(
+        monitor_sinks=[MonitorEventSink(publisher, publisher_phase_timing=True)],
+        console_sink=console,
+    )
+
+    try:
+        # Fill the compression queue via direct history rotations until exactly one
+        # history segment is skipped while the pipeline stays idle.
+        for idx in range(4):
+            assert (
+                publisher.record_history_entry(
+                    "fills",
+                    "fill",
+                    {"idx": idx, "blob": "h" * 128},
+                    ts=1_700_000_000_000 + (idx + 1) * 1_000,
+                    symbol="BTC/USDT:USDT",
+                )
+                is not None
+            )
+            if idx == 1:
+                assert compression_started.wait(2.0)
+
+        deadline = time.monotonic() + 2.0
+        matched = []
+        while time.monotonic() < deadline:
+            matched = [
+                ev
+                for ev in list(pipeline.degraded_events)
+                if ev.event_type == EventTypes.SINK_DEGRADED
+                and ev.reason_code == ReasonCodes.MONITOR_COMPRESSION_QUEUE_FULL
+            ]
+            if matched:
+                break
+            time.sleep(0.01)
+
+        assert len(matched) == 1
+        assert matched[0].data["skipped_segment_category"] == "history"
+
+        # Wait multiple report intervals while idle: writing sink.degraded must not
+        # rotate the rotation-due event segment or generate follow-up "events" skips.
+        time.sleep(0.2)
+        matched_after = [
+            ev
+            for ev in list(pipeline.degraded_events)
+            if ev.event_type == EventTypes.SINK_DEGRADED
+            and ev.reason_code == ReasonCodes.MONITOR_COMPRESSION_QUEUE_FULL
+        ]
+        assert len(matched_after) == 1
+        assert [p.name for p in publisher.events_dir.iterdir()] == ["current.ndjson"]
+        stats = publisher.health_stats()
+        assert stats["compression_skipped_by_category"] == {"history": 1}
+        assert stats["compression_skipped_total"] == 1
+        assert publisher.has_unreported_compression_backpressure() is False
+    finally:
+        release_compression.set()
+
+    assert pipeline.close(timeout=5.0) is True
+    publisher.close(timeout=5.0)
+
+
+def test_throttle_cap_applies_to_managed_ema_transitions_and_degraded_warns_once(caplog):
+    """Managed EMA transitions respect the 512-key throttle cap and _record_degraded warns once."""
+    import logging
+    from live.event_bus import (
+        ConsoleSummarySink,
+        EventTypes,
+        LiveEvent,
+        LiveEventPipeline,
+        ReasonCodes,
+        _THROTTLE_STATE_MAX_KEYS,
+    )
+
+    logger = logging.getLogger("test.event_bus.r2_slim")
+    logger.setLevel(logging.INFO)
+    logger.propagate = True
+    pipeline = LiveEventPipeline(
+        console_sink=ConsoleSummarySink(logger=logger),
+    )
+    try:
+        for i in range(_THROTTLE_STATE_MAX_KEYS):
+            pipeline._throttle_last_emit_ms[
+                (
+                    "console",
+                    EventTypes.RESTING_CLOSE_PRESERVED,
+                    f"S{i}",
+                    "long",
+                    ReasonCodes.REALIZED_LOSS_GATE_BLOCKED,
+                )
+            ] = 1_000 + i
+        ema_ev = LiveEvent(
+            EventTypes.EMA_UNAVAILABLE,
+            level="warning",
+            source="live",
+            component="strategy",
+            status="degraded",
+            ts_ms=2_000_000,
+            data={
+                "action": "scope_consumers_in_rust",
+                "transition": "entered",
+                "candidate_unavailable": {"count": 1, "sample": ["BTC/USDT:USDT"]},
+            },
+        )
+        route = pipeline.routes[ema_ev.event_type]
+        assert pipeline._should_emit_throttled_sink("console", ema_ev, route) is True
+        assert len(pipeline._throttle_last_emit_ms) == _THROTTLE_STATE_MAX_KEYS
+
+        with caplog.at_level(logging.WARNING):
+            caplog.clear()
+            pipeline._record_degraded(
+                reason_code="queue_overflow", message="live event queue full"
+            )
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+    finally:
+        pipeline.close(timeout=2.0)
+
+
+def test_failed_text_sink_does_not_arm_throttle_and_degraded_warning_fault_keeps_monitor_alive(
+    monkeypatch,
+):
+    """Failed text writes leave throttle unarmed, and logging faults in _record_degraded still deliver to monitor."""
+    import logging
+    from live.event_bus import (
+        EventTypes,
+        LiveEvent,
+        LiveEventPipeline,
+        ReasonCodes,
+    )
+
+    text_calls = 0
+    fail_text = True
+    monitor_events: list[LiveEvent] = []
+
+    class _TextSink:
+        def write(self, event: LiveEvent) -> None:
+            nonlocal text_calls
+            text_calls += 1
+            if fail_text:
+                raise OSError("disk temporarily full")
+
+    class _MonitorSink:
+        def write(self, event: LiveEvent) -> None:
+            monitor_events.append(event)
+
+    pipeline = LiveEventPipeline(
+        console_sink=None,
+        text_sink=_TextSink(),
+        monitor_sinks=[_MonitorSink()],
+    )
+    try:
+        ev = LiveEvent(
+            EventTypes.RESTING_CLOSE_PRESERVED,
+            level="info",
+            source="live",
+            component="execution",
+            symbol="BTC/USDT:USDT",
+            pside="long",
+            reason_code=ReasonCodes.REALIZED_LOSS_GATE_BLOCKED,
+            ts_ms=10_000,
+            data={"position_qty": 1.0, "order_count": 1, "remaining_qty": 1.0, "orders_digest": "abc"},
+        )
+        pipeline.emit(ev)
+        assert text_calls == 1
+        fail_text = False
+        pipeline.emit(ev)
+        assert text_calls == 2, "failed text write must not arm 30m throttle"
+        # Next identical repeat AFTER successful text write IS throttled.
+        pipeline.emit(ev)
+        assert text_calls == 2
+
+        # Fallback logging.warning raising ValueError (closed stderr) must still deliver to monitor sink.
+        monkeypatch.setattr(logging, "warning", lambda *a, **k: (_ for _ in ()).throw(ValueError("I/O operation on closed file")))
+        monitor_events.clear()
+        pipeline._record_degraded(reason_code="queue_overflow", message="queue full")
+        assert any(e.reason_code == "queue_overflow" for e in monitor_events)
+    finally:
+        pipeline.close(timeout=2.0)

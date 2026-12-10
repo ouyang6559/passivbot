@@ -1,16 +1,20 @@
 from __future__ import annotations
 
-import logging
 import hashlib
+import json
+import logging
 import math
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Set as AbstractSet
+from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 
 from live.event_bus import (
     EventTags,
     EventTypes,
+    FILLS_REFRESH_SLOW_WARNING_MS,
     LiveEvent,
     ReasonCodes,
     authoritative_reason_code,
@@ -20,7 +24,12 @@ from live.event_bus import (
     utc_ms,
     format_console_event,
 )
-from live.balance_composition import balance_composition_signature, public_balance_composition
+from live.balance_composition import (
+    balance_composition_signature,
+    balance_delta_is_material,
+    balance_observation_changed,
+    public_balance_composition,
+)
 from live.diagnostic_safety import (
     bounded_exception_type as _bounded_exception_type,
     bounded_exchange_error_context as _bounded_exchange_error_context,
@@ -73,7 +82,7 @@ _AUTH_HEADER_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
 _EXCHANGE_CONFIG_EVENT_SYMBOL_RE = re.compile(r"[A-Za-z0-9_./:-]{1,160}")
 _EXCHANGE_CONFIG_EVENT_RESPONSE_CODE_RE = re.compile(r"-?[0-9]{1,12}")
 _EXCHANGE_CONFIG_EVENT_ERROR_TYPE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
-_EXCHANGE_CONFIG_EVENT_OUTCOMES = {"confirmed", "unchanged", "failed"}
+_EXCHANGE_CONFIG_EVENT_OUTCOMES = {"confirmed", "unchanged", "portfolio_margin_noop", "failed"}
 _LIVE_EVENT_LEVELS = {"debug", "info", "warning", "error"}
 _MEMORY_SNAPSHOT_MAX_BYTES = (1 << 63) - 1
 _MEMORY_SNAPSHOT_MAX_COUNT = 1_000_000_000
@@ -438,6 +447,7 @@ def _remote_call_debug_payload(
         "state_epoch",
         "url_hash",
         "error_type",
+        "budget_expired",
     ):
         if key in data:
             debug[key] = data.get(key)
@@ -648,11 +658,13 @@ def emit_candle_remote_fetch_event(bot: Any, payload: dict[str, Any]) -> Any:
             call_map, key
         )
         cycle_id = current_live_event_cycle_id(bot)
-        if stage == "error":
+        if stage == "error" and data.get("budget_expired") is not True:
             event_type = EventTypes.REMOTE_CALL_FAILED
             status = "failed"
             level = "warning"
-        elif stage in {"throttled", "rate_limited"}:
+        elif stage in {"throttled", "rate_limited", "budget_expired"} or (
+            stage == "error" and data.get("budget_expired") is True
+        ):
             event_type = EventTypes.REMOTE_CALL_THROTTLED
             status = "deferred"
             level = "debug"
@@ -1033,19 +1045,21 @@ def emit_live_cycle_completed(
     loop_start_ms: int,
     timings_ms: dict[str, int],
     execution_owner: str = "ordinary",
-    ordinary_executed: bool | None = None,
     ordinary_pending: bool | None = None,
+    ordinary_executed: bool | None = None,
     ordinary_prepare_elapsed_ms: int | None = None,
     ordinary_pending_age_ms: int | None = None,
+    ordinary_admission: dict[str, Any] | None = None,
+    ordinary_stall: dict[str, Any] | None = None,
 ) -> None:
-    if not cycle_id:
+    if not cycle_id and ordinary_stall is None:
         return
     now_ms = int(utc_ms())
     bot._console_last_cycle_completed_ms = now_ms
     elapsed_ms = max(0, now_ms - int(loop_start_ms))
-    bot._emit_live_event(
+    event = bot._emit_live_event(
         EventTypes.CYCLE_COMPLETED,
-        level="debug",
+        level="warning" if ordinary_stall is not None else "debug",
         component="execution_loop",
         tags=(EventTags.CYCLE, EventTags.EXECUTION),
         cycle_id=cycle_id,
@@ -1054,11 +1068,7 @@ def emit_live_cycle_completed(
             "elapsed_ms": elapsed_ms,
             "timings_ms": dict(timings_ms or {}),
             "execution_owner": execution_owner,
-            **(
-                {"ordinary_executed": ordinary_executed}
-                if ordinary_executed is not None
-                else {}
-            ),
+            **({"ordinary_executed": ordinary_executed} if ordinary_executed is not None else {}),
             **(
                 {"ordinary_pending": ordinary_pending}
                 if ordinary_pending is not None
@@ -1074,10 +1084,26 @@ def emit_live_cycle_completed(
                 if ordinary_pending_age_ms is not None
                 else {}
             ),
+            **(
+                {"ordinary_stalled": bool(getattr(bot, "_console_ordinary_stalled", False))}
+                if ordinary_executed is not None or ordinary_stall is not None else {}
+            ),
+            **({"ordinary_stall": ordinary_stall} if ordinary_stall is not None else {}),
+            **(
+                {"ordinary_admission": ordinary_admission}
+                if ordinary_admission is not None
+                else {}
+            ),
             "authoritative_epoch": _freshness_epoch(bot),
             "orders_changed": bool(getattr(bot, "execution_scheduled", False)),
         },
     )
+    if ordinary_stall is not None:
+        pipeline = getattr(bot, "_live_event_pipeline", None)
+        delivered = getattr(pipeline, "was_delivered_to_console", None)
+        if not (callable(delivered) and delivered(event)):
+            diagnostic = LiveEvent(EventTypes.CYCLE_COMPLETED, data={"ordinary_stall": ordinary_stall})
+            logging.warning("%s", format_console_event(diagnostic))
     if (
         execution_owner == "ordinary"
         and getattr(bot, "_live_event_current_cycle_id", None) == cycle_id
@@ -1207,6 +1233,7 @@ def emit_order_wave_completed_event(
         "skipped_cancel": skipped_cancel,
         "deferred_create": deferred_create,
         "skipped_create": skipped_create,
+        "filter_counts": dict(wave.get("filter_counts") or {}),
         "symbols": list(wave.get("symbols") or []),
         "requested_confirmations": dict(wave.get("requested_confirmations") or {}),
     }
@@ -1390,7 +1417,7 @@ def emit_memory_snapshot_event(
     bot: Any,
     *,
     rss_bytes: Any,
-    rss_delta_pct: Any = None,
+    rss_delta_percent: Any = None,
     cache_bytes: Any = None,
     cache_candles: Any = None,
     cache_symbols: Any = None,
@@ -1414,9 +1441,9 @@ def emit_memory_snapshot_event(
         if bounded_rss is None:
             return None
         data["rss_bytes"] = bounded_rss
-        delta = _bounded_memory_snapshot_delta(rss_delta_pct)
+        delta = _bounded_memory_snapshot_delta(rss_delta_percent)
         if delta is not None:
-            data["rss_delta_pct"] = delta
+            data["rss_delta_percent"] = delta
         cache: dict[str, Any] = {}
         for key, raw_value, maximum in (
             ("bytes", cache_bytes, _MEMORY_SNAPSHOT_MAX_BYTES),
@@ -2033,6 +2060,7 @@ def _emit_state_refresh_progress_event_unchecked(
     threshold_s: float | None = None,
     repeated: bool = False,
     level: str = "info",
+    suppressed_refreshes: int = 0,
 ) -> None:
     data: dict[str, Any] = {
         "plan": _sorted_str_list(plan),
@@ -2044,6 +2072,8 @@ def _emit_state_refresh_progress_event_unchecked(
     threshold = _safe_float(threshold_s)
     if threshold is not None:
         data["threshold_s"] = max(0.0, float(threshold))
+    if suppressed_refreshes > 0:
+        data["suppressed_refreshes"] = min(suppressed_refreshes, 999_999)
     if live_event_debug_profile_enabled(bot, "state"):
         data["debug"] = _state_refresh_debug_payload(data)
         data["debug_profile"] = "state"
@@ -2194,6 +2224,7 @@ _EMA_DIAGNOSTIC_REASON_CODES = frozenset(
         "missing_volume+missing_log_range",
         "never_fetched_cache_only",
         "non_finite_value",
+        "position_opened_after_preparation",
         "projected_metric_missing",
         "projected_metric_non_finite",
         "required_missing",
@@ -2231,14 +2262,38 @@ def _safe_ema_symbol(value: Any) -> str:
     return "unknown"
 
 
-def _ema_symbol_sample(symbols: Any, *, limit: int = 12) -> dict[str, Any]:
+def _ema_symbol_sample(
+    symbols: Any,
+    *,
+    limit: int = 12,
+    priority_symbols: Iterable[str] | None = None,
+) -> dict[str, Any]:
     if symbols is None:
         return _symbol_sample((), limit=limit)
     try:
         values = (_safe_ema_symbol(symbol) for symbol in symbols)
     except TypeError:
         values = (_safe_ema_symbol(symbols),)
-    return _symbol_sample(values, limit=limit)
+    if not priority_symbols:
+        return _symbol_sample(values, limit=limit)
+    unique = sorted({str(symbol) for symbol in values})
+    unique_set = set(unique)
+    prioritized = sorted(
+        {
+            _safe_ema_symbol(symbol)
+            for symbol in priority_symbols
+            if _safe_ema_symbol(symbol) in unique_set
+        }
+    )
+    prioritized_set = set(prioritized)
+    ordered = prioritized + [
+        symbol for symbol in unique if symbol not in prioritized_set
+    ]
+    return {
+        "count": len(ordered),
+        "sample": ordered[:limit],
+        "truncated": max(0, len(ordered) - limit),
+    }
 
 
 def _ema_span_sample(spans: Any, *, limit: int = 8) -> list[float]:
@@ -2336,6 +2391,7 @@ def _candidate_unavailable_summary(
     values: dict[str, list[tuple]] | None,
     *,
     limit: int = 8,
+    priority_symbols: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for reason, items in sorted((values or {}).items())[:limit]:
@@ -2359,7 +2415,9 @@ def _candidate_unavailable_summary(
         out.append(
             {
                 "reason": _safe_ema_reason_code(reason),
-                "symbols": _ema_symbol_sample(symbols),
+                "symbols": _ema_symbol_sample(
+                    symbols, priority_symbols=priority_symbols
+                ),
                 "error_types": error_types[:4],
                 "ema_types": [
                     {"ema_type": key, "count": int(count)}
@@ -2424,13 +2482,16 @@ def _reason_symbol_summary(
     values: dict[str, list[str]] | None,
     *,
     limit: int = 8,
+    priority_symbols: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for reason, symbols in sorted((values or {}).items())[:limit]:
         out.append(
             {
                 "reason": _safe_ema_reason_code(reason),
-                "symbols": _ema_symbol_sample(symbols),
+                "symbols": _ema_symbol_sample(
+                    symbols, priority_symbols=priority_symbols
+                ),
             }
         )
     return out
@@ -2457,8 +2518,8 @@ def _forager_top_score_sample(
         for key in (
             "volume_component",
             "ema_readiness_component",
-            "volatility_component",
-            "unilateralness_component",
+            "log_range_component",
+            "rms_directionality_component",
         ):
             value = _safe_float(item.get(key))
             if value is not None:
@@ -2576,6 +2637,8 @@ def _emit_rust_orchestrator_returned_event_unchecked(
     output_order_sample: dict[str, Any] | None = None,
     orders: Any = None,
     idx_to_symbol: dict[int, str] | None = None,
+    missing_ema_symbol: str | None = None,
+    missing_ema_action: str | None = None,
 ) -> None:
     event_status = str(status or "succeeded").lower()
     failed = event_status == "failed" or error is not None
@@ -2593,6 +2656,12 @@ def _emit_rust_orchestrator_returned_event_unchecked(
         tags.append("error")
         reason_code = error_type
         data["error_type"] = error_type
+        if missing_ema_symbol is not None:
+            data["missing_ema_symbol"] = _safe_ema_symbol(missing_ema_symbol)
+        if missing_ema_action is not None:
+            data["action"] = str(missing_ema_action)[:48]
+            if missing_ema_action == "defer_ordinary_plan":
+                level = "warning"
     else:
         if output_hash is not None:
             raw_hash = str(output_hash)
@@ -2601,6 +2670,20 @@ def _emit_rust_orchestrator_returned_event_unchecked(
         data["diagnostic_keys"] = (
             sorted(diagnostics) if isinstance(diagnostics, dict) else []
         )
+        availability = diagnostics.get("close_availability", []) if isinstance(diagnostics, dict) else []
+        if availability:
+            data["close_availability_count"] = len(availability)
+            data["close_availability"] = [
+                {**row, "symbol": (idx_to_symbol or {}).get(row["symbol_idx"])}
+                for row in availability[:12]
+            ]
+        close_rows = diagnostics.get("close_allocations", []) if isinstance(diagnostics, dict) else []
+        if close_rows and live_event_debug_profile_enabled(bot, "rust"):
+            data["close_allocation_count"] = len(close_rows)
+            data["close_allocation_sample"] = [
+                {**row, "symbol": (idx_to_symbol or {}).get(row["symbol_idx"])}
+                for row in close_rows[:32]
+            ]
         if output_order_sample is None and live_event_debug_profile_enabled(
             bot, "rust"
         ):
@@ -3013,13 +3096,12 @@ def _emit_forager_selection_event_unchecked(
     selected_symbols: list[str] | tuple[str, ...],
     slots_open: bool,
     max_n_positions: int | None,
-    clip_pct: float | None,
     volatility_drop_pct: float | None,
     max_age_ms: int | None,
     fetch_budget: int | None,
     incumbent_symbols: list[str] | tuple[str, ...] | None = None,
     slots_to_fill: int | None = None,
-    score_hysteresis_pct: float | None = None,
+    score_hysteresis_margin: float | None = None,
     top_scores: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
     hysteresis_event_count: int = 0,
     source: str = "python_filter",
@@ -3027,6 +3109,12 @@ def _emit_forager_selection_event_unchecked(
     volatility_dropped_count: int = 0,
     reason_code: str = "selected",
     status: str = "succeeded",
+    ranking_required: bool | None = None,
+    excluded_candidates: list[dict[str, str]] | None = None,
+    deferral_reason: str | None = None,
+    persistent_exclusions: list[dict[str, str]] | None = None,
+    entry_stall_ms: int = 0,
+    level: str = "info",
 ) -> None:
     selected = [str(symbol) for symbol in selected_symbols or []]
     incumbent = [str(symbol) for symbol in incumbent_symbols or []]
@@ -3042,12 +3130,11 @@ def _emit_forager_selection_event_unchecked(
             int(max_n_positions) if max_n_positions is not None else None
         ),
         "slots_to_fill": int(slots_to_fill) if slots_to_fill is not None else None,
-        "clip_pct": float(clip_pct) if clip_pct is not None else None,
         "volatility_drop_pct": (
             float(volatility_drop_pct) if volatility_drop_pct is not None else None
         ),
-        "score_hysteresis_pct": (
-            float(score_hysteresis_pct) if score_hysteresis_pct is not None else None
+        "score_hysteresis_margin": (
+            float(score_hysteresis_margin) if score_hysteresis_margin is not None else None
         ),
         "max_age_ms": int(max_age_ms) if max_age_ms is not None else None,
         "fetch_budget": int(fetch_budget) if fetch_budget is not None else None,
@@ -3057,13 +3144,21 @@ def _emit_forager_selection_event_unchecked(
         "hysteresis_event_count": int(hysteresis_event_count),
         "top_scores": _forager_top_score_sample(top_scores),
     }
+    if ranking_required is not None:
+        data.update(
+            ranking_required=ranking_required,
+            excluded_candidates=(excluded_candidates or [])[:12],
+            deferral_reason=deferral_reason,
+            persistent_exclusions=(persistent_exclusions or [])[:12],
+            entry_stall_ms=entry_stall_ms,
+        )
     if live_event_debug_profile_enabled(bot, "forager"):
         data["debug"] = _forager_debug_payload(data)
         data["debug_profile"] = "forager"
     _safe_emit(
         bot,
         EventTypes.FORAGER_SELECTION,
-        level="info",
+        level=level,
         component="forager.selection",
         tags=(EventTags.FORAGER, EventTags.SELECTION),
         cycle_id=current_live_event_cycle_id(bot),
@@ -3206,6 +3301,10 @@ def _emit_candle_coverage_checked_event_unchecked(
     report: dict[str, Any] | None,
     context: str = "required_disk_audit",
     required: bool = True,
+    level_override: str | None = None,
+    status_override: str | None = None,
+    transition: str | None = None,
+    suppressed_audits: int | None = None,
 ) -> None:
     report_in = dict(report or {})
     tf = str(report_in.get("timeframe") or timeframe or "1m")
@@ -3227,6 +3326,12 @@ def _emit_candle_coverage_checked_event_unchecked(
             timeframe_ms=tf_ms,
         ),
     }
+    if transition is not None:
+        data["transition"] = str(transition)
+    if suppressed_audits is not None:
+        safe_suppressed = _safe_int(suppressed_audits)
+        if safe_suppressed is not None:
+            data["suppressed_audits"] = int(max(0, safe_suppressed))
     for key, value in (
         ("start_ts", start_ts),
         ("end_ts", end_ts),
@@ -3243,15 +3348,25 @@ def _emit_candle_coverage_checked_event_unchecked(
             report=report_in,
             timeframe_ms=tf_ms,
         )
+    level = (
+        level_override
+        if level_override in _LIVE_EVENT_LEVELS
+        else ("debug" if ok or not required else "warning")
+    )
+    status = (
+        status_override
+        if status_override is not None
+        else ("succeeded" if ok else ("degraded" if required else "skipped"))
+    )
     _safe_emit(
         bot,
         EventTypes.CANDLE_COVERAGE_CHECKED,
-        level="debug" if ok or not required else "warning",
+        level=level,
         component="candle.coverage",
         tags=(EventTags.CANDLE, EventTags.COVERAGE, EventTags.CACHE),
         cycle_id=current_live_event_cycle_id(bot),
         symbol=str(symbol),
-        status="succeeded" if ok else ("degraded" if required else "skipped"),
+        status=status,
         reason_code=ReasonCodes.REQUIRED_CANDLE_DISK_COVERAGE,
         data=data,
     )
@@ -3388,6 +3503,137 @@ def emit_cache_load_completed_event(bot: Any, *args: Any, **kwargs: Any) -> None
             EventTypes.CACHE_LOAD_COMPLETED,
             _bounded_exception_type(exc),
         )
+
+
+def _emit_candle_ohlc_envelope_repaired_event_unchecked(
+    bot: Any,
+    payload: dict[str, Any],
+) -> None:
+    data_in = dict(payload or {})
+    source = str(data_in.get("source") or "rest")
+    count = _safe_int(data_in.get("count")) or 0
+    if count <= 0:
+        return
+    try:
+        max_rel_diff = float(data_in.get("max_rel_diff") or 0.0)
+        if not math.isfinite(max_rel_diff) or max_rel_diff < 0.0:
+            max_rel_diff = 0.0
+    except (TypeError, ValueError):
+        max_rel_diff = 0.0
+    raw_samples = data_in.get("sample_symbols") or ()
+    sample_symbols = sorted(
+        {str(sym) for sym in raw_samples if sym}
+    )[:3]
+    data: dict[str, Any] = {
+        "source": source,
+        "count": int(count),
+        "max_rel_diff": float(max_rel_diff),
+        "sample_symbols": sample_symbols,
+    }
+    _safe_emit(
+        bot,
+        EventTypes.CANDLE_OHLC_ENVELOPE_REPAIRED,
+        level="debug",
+        component="candles.ingress",
+        tags=(EventTags.CANDLE,),
+        cycle_id=current_live_event_cycle_id(bot),
+        symbol=sample_symbols[0] if len(sample_symbols) == 1 else None,
+        status="repaired",
+        reason_code=ReasonCodes.OHLC_ENVELOPE_REPAIRED,
+        data=data,
+    )
+
+
+def emit_candle_ohlc_envelope_repaired_event(
+    bot: Any, *args: Any, **kwargs: Any
+) -> None:
+    try:
+        _emit_candle_ohlc_envelope_repaired_event_unchecked(bot, *args, **kwargs)
+    except Exception as exc:
+        logging.debug(
+            "[event] failed to emit %s: %s",
+            EventTypes.CANDLE_OHLC_ENVELOPE_REPAIRED,
+            _bounded_exception_type(exc),
+        )
+
+
+def emit_candle_index_write_contended_event(
+    bot: Any, payload: Mapping[str, Any]
+) -> None:
+    """Emit bounded structured telemetry when candle index publication is skipped on lock contention."""
+    try:
+        data = dict(payload or {})
+        symbol = str(data.get("symbol") or "").strip()[:64] or None
+        timeframe = str(data.get("timeframe") or "1m").strip()[:16] or "1m"
+        operation = str(data.get("operation") or "save_index").strip()[:48] or "save_index"
+        error_type = str(data.get("error_type") or "LockException").strip()[:64] or "LockException"
+        _safe_emit(
+            bot,
+            EventTypes.CACHE_FLUSH_COMPLETED,
+            level="warning",
+            component="candles.cache",
+            tags=(EventTags.CACHE, EventTags.CANDLE, EventTags.DEGRADED),
+            cycle_id=current_live_event_cycle_id(bot),
+            symbol=symbol,
+            status="deferred",
+            reason_code=ReasonCodes.CANDLE_INDEX_WRITE_CONTENDED,
+            data={
+                "timeframe": timeframe,
+                "operation": operation,
+                "error_type": error_type,
+                "index_skipped": True,
+            },
+        )
+    except Exception as exc:
+        logging.debug(
+            "[event] failed to emit %s: %s",
+            EventTypes.CACHE_FLUSH_COMPLETED,
+            _bounded_exception_type(exc),
+        )
+
+
+def emit_transient_exchange_error_escalated_event(
+    bot: Any,
+    *,
+    surface: str,
+    error_type: str,
+    retry_count: int,
+    max_retries: int,
+) -> bool:
+    """Emit bounded structured telemetry when bounded transient read ExchangeError retries exhaust."""
+    try:
+        surf = str(surface or "unknown")[:48]
+        err = str(error_type or "ExchangeError")[:64]
+        return bool(
+            _safe_emit(
+                bot,
+                EventTypes.RISK_INPUT_STATUS,
+                level="error",
+                component="hsl.owner",
+                tags=(EventTags.RISK, EventTags.UNAVAILABLE),
+                cycle_id=current_live_event_cycle_id(bot),
+                status="failed",
+                reason_code=ReasonCodes.TRANSIENT_EXCHANGE_ERROR_RETRY_EXHAUSTED,
+                message=(
+                    f"transient exchange error persisted after {int(retry_count)} failures; "
+                    f"escalating (surface={surf}, error_type={err})"
+                ),
+                data={
+                    "surface": surf,
+                    "category": "exchange_error",
+                    "error_type": err,
+                    "retry_count": int(retry_count),
+                    "max_retries": int(max_retries),
+                },
+            )
+        )
+    except Exception as exc:
+        logging.debug(
+            "[event] failed to emit %s: %s",
+            EventTypes.RISK_INPUT_STATUS,
+            _bounded_exception_type(exc),
+        )
+        return False
 
 
 def _emit_cache_flush_completed_event_unchecked(
@@ -3609,7 +3855,9 @@ def _console_sink_error_count(bot: Any) -> int | None:
         return None
 
 
-def _emit_ema_warning_event(bot: Any, event_type: str, **kwargs: Any) -> bool:
+def _emit_ema_warning_event_delivery(
+    bot: Any, event_type: str, **kwargs: Any
+) -> tuple[bool, bool]:
     console_errors_before = _console_sink_error_count(bot)
     emitted = bot._emit_live_event(
         event_type,
@@ -3617,13 +3865,21 @@ def _emit_ema_warning_event(bot: Any, event_type: str, **kwargs: Any) -> bool:
         defer_sync_sinks_until_enqueued=True,
         **kwargs,
     )
+    enqueued = emitted is not None
     console_errors_after = _console_sink_error_count(bot)
-    console_ok = (
+    console_ok = enqueued and (
         console_errors_before is None
         or console_errors_after is None
         or console_errors_after == console_errors_before
     )
-    return emitted is not None and console_ok
+    return enqueued, console_ok
+
+
+def _emit_ema_warning_event(bot: Any, event_type: str, **kwargs: Any) -> bool:
+    enqueued, console_ok = _emit_ema_warning_event_delivery(
+        bot, event_type, **kwargs
+    )
+    return bool(enqueued and console_ok)
 
 
 def _emit_ema_fallback_used_event_unchecked(
@@ -3688,7 +3944,46 @@ def emit_ema_fallback_used_event(bot: Any, *args: Any, **kwargs: Any) -> bool:
         return False
 
 
-def _emit_ema_unavailable_event_unchecked(
+FLAT_CANDIDATE_EMA_UNAVAILABLE_REMINDER_SECONDS = 30 * 60.0
+_FLAT_CANDIDATE_EMA_UNAVAILABLE_REASONS = frozenset(
+    (
+        "cache_only_fetch_failed",
+        "candidate_required_ema_unavailable",
+        "never_fetched_cache_only",
+        "missing_volume",
+        "missing_log_range",
+        "missing_volume+missing_log_range",
+        "incomplete",
+    )
+)
+_EMA_UNAVAILABLE_TRANSITIONS = frozenset(
+    ("entered", "changed", "reminder", "cleared", "retired")
+)
+
+
+@dataclass(frozen=True)
+class EmaUnavailableEmissionItem:
+    optional_ema_drops: dict[tuple[str, str, str], list[tuple[str, float]]]
+    candidate_ema_unavailable_details: dict[str, list[tuple]]
+    ema_unavailable_reasons: dict[str, list[str]]
+    is_flat_candidate: bool = False
+    transition: str | None = None
+    cleared_symbols: tuple[str, ...] = ()
+    suppressed_cycles: int = 0
+
+
+@dataclass(frozen=True)
+class EmaUnavailableEmissionPlan:
+    emit: bool
+    suppressed: bool
+    transition: str | None = None
+    cleared_symbols: tuple[str, ...] = ()
+    suppressed_cycles: int = 0
+    next_state: dict[str, Any] | None = None
+    emissions: tuple[EmaUnavailableEmissionItem, ...] = ()
+
+
+def plan_ema_unavailable_emission(
     bot: Any,
     *,
     optional_ema_drops: (
@@ -3696,7 +3991,483 @@ def _emit_ema_unavailable_event_unchecked(
     ) = None,
     candidate_ema_unavailable_details: dict[str, list[tuple]] | None = None,
     ema_unavailable_reasons: dict[str, list[str]] | None = None,
-) -> bool:
+    flat_candidate_symbols: AbstractSet[str] = frozenset(),
+    managed_symbols: AbstractSet[str] = frozenset(),
+    evaluated_symbols: AbstractSet[str] | None = None,
+    now: float | None = None,
+    reminder_seconds: float = FLAT_CANDIDATE_EMA_UNAVAILABLE_REMINDER_SECONDS,
+) -> EmaUnavailableEmissionPlan:
+    """Throttle unchanged flat-candidate EMA unavailability independently of managed diagnostics."""
+    current_now = monotonic() if now is None else float(now)
+    candidate_details = candidate_ema_unavailable_details or {}
+    unavailable_reasons = ema_unavailable_reasons or {}
+    optional_drops = optional_ema_drops or {}
+    managed_set = set(managed_symbols)
+    flat_set = set(flat_candidate_symbols) - managed_set
+    safe_flat_set = {_safe_ema_symbol(sym) for sym in flat_set}
+    safe_evaluated_flat_set = (
+        safe_flat_set
+        if evaluated_symbols is None
+        else {_safe_ema_symbol(sym) for sym in (set(evaluated_symbols) & flat_set)}
+    )
+
+    non_flat_candidate_details: dict[str, list[tuple]] = {}
+    flat_candidate_details: dict[str, list[tuple]] = {}
+    flat_candidate_entries: set[
+        tuple[str, str, str, tuple[str, ...], tuple[float, ...]]
+    ] = set()
+    all_unavailable_syms: set[str] = set()
+
+    for reason, items in candidate_details.items():
+        if not items:
+            continue
+        reason_is_flat = str(reason) in _FLAT_CANDIDATE_EMA_UNAVAILABLE_REASONS
+        for item in items:
+            raw_sym = (
+                item[0]
+                if isinstance(item, (list, tuple)) and len(item) >= 1
+                else item
+            )
+            sym, error_type, ema_types, spans = _candidate_detail_tuple(item)
+            all_unavailable_syms.add(sym)
+            if (
+                not reason_is_flat
+                or raw_sym in managed_set
+                or raw_sym not in flat_set
+            ):
+                non_flat_candidate_details.setdefault(reason, []).append(item)
+            else:
+                flat_candidate_details.setdefault(reason, []).append(item)
+                flat_candidate_entries.add(
+                    (_safe_ema_reason_code(reason), sym, error_type, ema_types, spans)
+                )
+
+    non_flat_unavailable_reasons: dict[str, list[str]] = {}
+    flat_unavailable_reasons: dict[str, list[str]] = {}
+    flat_reason_entries: dict[str, set[str]] = {}
+    for reason, syms in unavailable_reasons.items():
+        if not syms:
+            continue
+        reason_is_flat = str(reason) in _FLAT_CANDIDATE_EMA_UNAVAILABLE_REASONS
+        for raw_sym in syms:
+            safe_sym = _safe_ema_symbol(raw_sym)
+            all_unavailable_syms.add(safe_sym)
+            if (
+                not reason_is_flat
+                or raw_sym in managed_set
+                or raw_sym not in flat_set
+            ):
+                non_flat_unavailable_reasons.setdefault(reason, []).append(raw_sym)
+            else:
+                flat_unavailable_reasons.setdefault(reason, []).append(raw_sym)
+                flat_reason_entries.setdefault(_safe_ema_reason_code(reason), set()).add(
+                    safe_sym
+                )
+
+    non_flat_optional_drops: dict[tuple[str, str, str], list[tuple[str, float]]] = {}
+    flat_optional_drops: dict[tuple[str, str, str], list[tuple[str, float]]] = {}
+    flat_optional_entries: dict[tuple[str, str, str], set[tuple[str, float]]] = {}
+    for key, items in optional_drops.items():
+        if not items:
+            continue
+        ema_type, drop_reason, error_type = key
+        for raw_sym, raw_span in items:
+            if raw_sym in managed_set or raw_sym not in flat_set:
+                non_flat_optional_drops.setdefault(key, []).append((raw_sym, raw_span))
+            else:
+                flat_optional_drops.setdefault(key, []).append((raw_sym, raw_span))
+                span = _safe_finite_float(raw_span)
+                if span is not None:
+                    flat_optional_entries.setdefault(
+                        (
+                            str(ema_type),
+                            _safe_ema_reason_code(drop_reason),
+                            _safe_ema_error_type(error_type),
+                        ),
+                        set(),
+                    ).add((_safe_ema_symbol(raw_sym), span))
+
+    non_flat_item = (
+        EmaUnavailableEmissionItem(
+            optional_ema_drops=non_flat_optional_drops,
+            candidate_ema_unavailable_details=non_flat_candidate_details,
+            ema_unavailable_reasons=non_flat_unavailable_reasons,
+            is_flat_candidate=False,
+            transition=None,
+        )
+        if (
+            non_flat_optional_drops
+            or non_flat_candidate_details
+            or non_flat_unavailable_reasons
+        )
+        else None
+    )
+
+    flat_candidate_sig = tuple(sorted(flat_candidate_entries))
+    flat_candidate_syms = tuple(sorted({entry[1] for entry in flat_candidate_sig}))
+    flat_reason_sig = tuple(
+        sorted(
+            (reason, tuple(sorted(syms)))
+            for reason, syms in flat_reason_entries.items()
+            if syms
+        )
+    )
+    flat_optional_sig = tuple(
+        sorted(
+            (key, tuple(sorted(items)))
+            for key, items in flat_optional_entries.items()
+            if items
+        )
+    )
+    flat_debug_sig = (
+        (flat_reason_sig, flat_optional_sig)
+        if (flat_reason_sig or flat_optional_sig)
+        else ()
+    )
+
+    raw_state = getattr(bot, "_flat_candidate_ema_unavailable_state", None)
+    state = raw_state if isinstance(raw_state, dict) else {}
+    prev_candidate_sig = tuple(state.get("candidate_sig") or ())
+    prev_candidate_syms = tuple(state.get("candidate_symbols") or ())
+    prev_outstanding_syms = tuple(
+        state.get("outstanding_symbols") or prev_candidate_syms
+    )
+    prev_recovered_syms = tuple(state.get("recovered_symbols") or ())
+    prev_emitted_at = state.get("last_emitted_at")
+    prev_suppressed = int(state.get("suppressed_cycles") or 0)
+    prev_debug_sig = state.get("debug_sig") or ()
+    prev_debug_emitted_at = state.get("debug_emitted_at")
+    prev_published_unavail_tuple = tuple(
+        state.get("published_unavailable_symbols") or prev_outstanding_syms
+    )
+    safe_managed_set = {_safe_ema_symbol(sym) for sym in managed_set}
+    prev_non_flat_syms = {
+        _safe_ema_symbol(sym)
+        for sym in (
+            getattr(bot, "_managed_ema_unavailable_symbols", set()) or set()
+        )
+    } | {
+        _safe_ema_symbol(sym)
+        for sym in (
+            getattr(bot, "_held_post_prep_ema_unavailable_symbols", set()) or set()
+        )
+    }
+    non_flat_syms: set[str] = set()
+    if non_flat_item is not None:
+        for items in non_flat_item.candidate_ema_unavailable_details.values():
+            for sym, *_rest in items:
+                non_flat_syms.add(_safe_ema_symbol(sym))
+        for syms in non_flat_item.ema_unavailable_reasons.values():
+            non_flat_syms.update(_safe_ema_symbol(sym) for sym in syms)
+    prev_flat_syms = (
+        set(prev_candidate_syms)
+        | set(prev_outstanding_syms)
+        | set(prev_published_unavail_tuple)
+    )
+    flat_promotes_to_managed = bool(
+        (prev_flat_syms & (non_flat_syms | safe_managed_set | prev_non_flat_syms))
+        or (prev_flat_syms - safe_flat_set)
+    )
+
+    flat_candidate_sym_set = set(flat_candidate_syms)
+    retained_unresolved: set[str] = set()
+    newly_recovered: set[str] = set()
+    departed_unrecovered: set[str] = set()
+    for sym in prev_outstanding_syms:
+        if sym in flat_candidate_sym_set:
+            continue
+        if sym in safe_flat_set and (
+            sym in all_unavailable_syms or sym not in safe_evaluated_flat_set
+        ):
+            retained_unresolved.add(sym)
+        elif sym in safe_evaluated_flat_set and sym not in all_unavailable_syms:
+            newly_recovered.add(sym)
+        else:
+            departed_unrecovered.add(sym)
+    flat_unavailable_syms = {
+        _safe_ema_symbol(sym)
+        for syms in flat_unavailable_reasons.values()
+        for sym in syms
+    }
+    transferred_stale_flat = {
+        sym
+        for sym in prev_non_flat_syms
+        if sym in safe_flat_set
+        and sym in all_unavailable_syms
+        and sym not in flat_candidate_sym_set
+    }
+    next_outstanding_syms = tuple(
+        sorted(retained_unresolved | flat_candidate_sym_set | transferred_stale_flat)
+    )
+    published_flat_unavail_tuple = tuple(
+        sorted(flat_unavailable_syms | flat_candidate_sym_set)
+    )
+    all_recovered = tuple(
+        sorted(
+            (set(prev_recovered_syms) | newly_recovered)
+            - all_unavailable_syms
+            - set(next_outstanding_syms)
+        )
+    )
+
+    flat_item: EmaUnavailableEmissionItem | None = None
+    flat_suppressed = False
+    next_state: dict[str, Any]
+
+    def _plan_flat_debug(
+        *,
+        kept_candidate_sig: tuple,
+        kept_candidate_syms: tuple[str, ...],
+        kept_outstanding_syms: tuple[str, ...],
+        kept_recovered_syms: tuple[str, ...],
+        kept_emitted_at: Any,
+        kept_suppressed: int,
+    ) -> tuple[EmaUnavailableEmissionItem | None, bool, dict[str, Any]]:
+        if flat_debug_sig:
+            if (
+                flat_debug_sig != prev_debug_sig
+                or bool(transferred_stale_flat)
+                or prev_debug_emitted_at is None
+                or (current_now - float(prev_debug_emitted_at))
+                >= float(reminder_seconds)
+            ):
+                return (
+                    EmaUnavailableEmissionItem(
+                        optional_ema_drops=flat_optional_drops,
+                        candidate_ema_unavailable_details={},
+                        ema_unavailable_reasons=flat_unavailable_reasons,
+                        is_flat_candidate=True,
+                        transition=None,
+                    ),
+                    False,
+                    {
+                        "candidate_sig": kept_candidate_sig,
+                        "candidate_symbols": kept_candidate_syms,
+                        "outstanding_symbols": kept_outstanding_syms,
+                        "recovered_symbols": kept_recovered_syms,
+                        "last_emitted_at": kept_emitted_at,
+                        "suppressed_cycles": kept_suppressed,
+                        "debug_sig": flat_debug_sig,
+                        "debug_emitted_at": current_now,
+                        "published_unavailable_symbols": published_flat_unavail_tuple,
+                    },
+                )
+            return (
+                None,
+                True,
+                {
+                    "candidate_sig": kept_candidate_sig,
+                    "candidate_symbols": kept_candidate_syms,
+                    "outstanding_symbols": kept_outstanding_syms,
+                    "recovered_symbols": kept_recovered_syms,
+                    "last_emitted_at": kept_emitted_at,
+                    "suppressed_cycles": kept_suppressed,
+                    "debug_sig": prev_debug_sig,
+                    "debug_emitted_at": prev_debug_emitted_at,
+                    "published_unavailable_symbols": prev_published_unavail_tuple,
+                },
+            )
+        return (
+            None,
+            False,
+            {
+                "candidate_sig": kept_candidate_sig,
+                "candidate_symbols": kept_candidate_syms,
+                "outstanding_symbols": kept_outstanding_syms,
+                "recovered_symbols": kept_recovered_syms,
+                "last_emitted_at": kept_emitted_at,
+                "suppressed_cycles": kept_suppressed,
+                "debug_sig": (),
+                "debug_emitted_at": None,
+                "published_unavailable_symbols": (),
+            },
+        )
+
+    if flat_candidate_sig:
+        if not prev_candidate_sig and not prev_outstanding_syms:
+            transition = "entered"
+        elif (
+            flat_candidate_sig != prev_candidate_sig
+            or next_outstanding_syms != prev_outstanding_syms
+            or bool(transferred_stale_flat)
+            or flat_promotes_to_managed
+        ):
+            transition = "changed"
+        elif (
+            prev_emitted_at is None
+            or (current_now - float(prev_emitted_at)) >= float(reminder_seconds)
+        ):
+            transition = "reminder"
+        else:
+            transition = None
+        if transition is None:
+            flat_suppressed = True
+            next_state = {
+                "candidate_sig": prev_candidate_sig,
+                "candidate_symbols": prev_candidate_syms,
+                "outstanding_symbols": next_outstanding_syms,
+                "recovered_symbols": all_recovered,
+                "last_emitted_at": prev_emitted_at,
+                "suppressed_cycles": min(prev_suppressed + 1, 999_999_999),
+                "debug_sig": prev_debug_sig,
+                "debug_emitted_at": prev_debug_emitted_at,
+                "published_unavailable_symbols": prev_published_unavail_tuple,
+            }
+        else:
+            flat_item = EmaUnavailableEmissionItem(
+                optional_ema_drops=flat_optional_drops,
+                candidate_ema_unavailable_details=flat_candidate_details,
+                ema_unavailable_reasons=flat_unavailable_reasons,
+                is_flat_candidate=True,
+                transition=transition,
+                suppressed_cycles=prev_suppressed,
+            )
+            next_state = {
+                "candidate_sig": flat_candidate_sig,
+                "candidate_symbols": flat_candidate_syms,
+                "outstanding_symbols": next_outstanding_syms,
+                "recovered_symbols": all_recovered,
+                "last_emitted_at": current_now,
+                "suppressed_cycles": 0,
+                "debug_sig": flat_debug_sig,
+                "debug_emitted_at": current_now if flat_debug_sig else None,
+                "published_unavailable_symbols": published_flat_unavail_tuple,
+            }
+    elif prev_candidate_sig or prev_outstanding_syms:
+        retained_sig = tuple(
+            sorted(
+                entry for entry in prev_candidate_sig if entry[1] in retained_unresolved
+            )
+        )
+        retained_syms = tuple(sorted({entry[1] for entry in retained_sig}))
+        remaining_flat_outstanding = tuple(
+            sorted(set(next_outstanding_syms) | flat_unavailable_syms)
+        )
+        if remaining_flat_outstanding:
+            flat_item, flat_suppressed, next_state = _plan_flat_debug(
+                kept_candidate_sig=retained_sig,
+                kept_candidate_syms=retained_syms,
+                kept_outstanding_syms=remaining_flat_outstanding,
+                kept_recovered_syms=all_recovered,
+                kept_emitted_at=prev_emitted_at,
+                kept_suppressed=prev_suppressed,
+            )
+        elif all_recovered and not departed_unrecovered:
+            flat_item = EmaUnavailableEmissionItem(
+                optional_ema_drops=flat_optional_drops,
+                candidate_ema_unavailable_details={},
+                ema_unavailable_reasons=flat_unavailable_reasons,
+                is_flat_candidate=True,
+                transition="cleared",
+                cleared_symbols=all_recovered,
+                suppressed_cycles=prev_suppressed,
+            )
+            next_state = {
+                "candidate_sig": (),
+                "candidate_symbols": (),
+                "outstanding_symbols": (),
+                "recovered_symbols": (),
+                "last_emitted_at": None,
+                "suppressed_cycles": 0,
+                "debug_sig": flat_debug_sig,
+                "debug_emitted_at": current_now if flat_debug_sig else None,
+                "published_unavailable_symbols": (),
+            }
+        else:
+            flat_item = EmaUnavailableEmissionItem(
+                optional_ema_drops=flat_optional_drops,
+                candidate_ema_unavailable_details={},
+                ema_unavailable_reasons=flat_unavailable_reasons,
+                is_flat_candidate=True,
+                transition="retired",
+                suppressed_cycles=prev_suppressed,
+            )
+            next_state = {
+                "candidate_sig": (),
+                "candidate_symbols": (),
+                "outstanding_symbols": (),
+                "recovered_symbols": (),
+                "last_emitted_at": None,
+                "suppressed_cycles": 0,
+                "debug_sig": flat_debug_sig,
+                "debug_emitted_at": current_now if flat_debug_sig else None,
+                "published_unavailable_symbols": (),
+            }
+    elif prev_published_unavail_tuple and not flat_unavailable_syms:
+        flat_item = EmaUnavailableEmissionItem(
+            optional_ema_drops=flat_optional_drops,
+            candidate_ema_unavailable_details={},
+            ema_unavailable_reasons=flat_unavailable_reasons,
+            is_flat_candidate=True,
+            transition="retired",
+            suppressed_cycles=0,
+        )
+        next_state = {
+            "candidate_sig": (),
+            "candidate_symbols": (),
+            "outstanding_symbols": (),
+            "recovered_symbols": (),
+            "last_emitted_at": None,
+            "suppressed_cycles": 0,
+            "debug_sig": flat_debug_sig,
+            "debug_emitted_at": current_now if flat_debug_sig else None,
+            "published_unavailable_symbols": (),
+        }
+    else:
+        flat_item, flat_suppressed, next_state = _plan_flat_debug(
+            kept_candidate_sig=(),
+            kept_candidate_syms=(),
+            kept_outstanding_syms=next_outstanding_syms,
+            kept_recovered_syms=(),
+            kept_emitted_at=None,
+            kept_suppressed=0,
+        )
+
+    emissions_list: list[EmaUnavailableEmissionItem] = []
+    non_flat_has_unavailability = bool(non_flat_syms)
+    if non_flat_has_unavailability:
+        if flat_item is not None and (
+            flat_item.transition == "retired" or flat_promotes_to_managed
+        ):
+            emissions_list.append(non_flat_item)
+            emissions_list.append(flat_item)
+        else:
+            if flat_item is not None:
+                emissions_list.append(flat_item)
+            if non_flat_item is not None:
+                emissions_list.append(non_flat_item)
+    else:
+        if non_flat_item is not None:
+            emissions_list.append(non_flat_item)
+        if flat_item is not None:
+            emissions_list.append(flat_item)
+    emissions = tuple(emissions_list)
+    return EmaUnavailableEmissionPlan(
+        emit=bool(emissions),
+        suppressed=bool(flat_suppressed),
+        transition=flat_item.transition if flat_item is not None else None,
+        cleared_symbols=flat_item.cleared_symbols if flat_item is not None else (),
+        suppressed_cycles=flat_item.suppressed_cycles if flat_item is not None else 0,
+        next_state=next_state,
+        emissions=emissions,
+    )
+
+
+def _emit_ema_unavailable_event_delivery_unchecked(
+    bot: Any,
+    *,
+    optional_ema_drops: (
+        dict[tuple[str, str, str], list[tuple[str, float]]] | None
+    ) = None,
+    candidate_ema_unavailable_details: dict[str, list[tuple]] | None = None,
+    ema_unavailable_reasons: dict[str, list[str]] | None = None,
+    action: str | None = None,
+    transition: str | None = None,
+    cleared_symbols: Iterable[str] | None = None,
+    suppressed_cycles: int | None = None,
+    scope: str | None = None,
+    priority_symbols: Iterable[str] | None = None,
+) -> tuple[bool, bool]:
     optional_count = sum(len(items) for items in (optional_ema_drops or {}).values())
     candidate_symbols = {
         _safe_ema_symbol(symbol)
@@ -3710,15 +4481,64 @@ def _emit_ema_unavailable_event_unchecked(
         for items in (ema_unavailable_reasons or {}).values()
         for symbol in items
     }
-    if not (optional_count or candidate_symbols or unavailable_symbols):
-        return False
-    level = "warning" if candidate_symbols else "debug"
-    status = "degraded" if candidate_symbols or unavailable_symbols else "skipped"
-    reason_code = (
-        ReasonCodes.REQUIRED_EMA_UNAVAILABLE
-        if candidate_symbols or unavailable_symbols
-        else ReasonCodes.OPTIONAL_EMA_DROPPED
+    safe_transition = (
+        str(transition)
+        if isinstance(transition, str) and transition in _EMA_UNAVAILABLE_TRANSITIONS
+        else None
     )
+    effective_cleared_symbols = (
+        [
+            symbol
+            for symbol in cleared_symbols
+            if _safe_ema_symbol(symbol) not in candidate_symbols
+            and _safe_ema_symbol(symbol) not in unavailable_symbols
+        ]
+        if safe_transition == "cleared" and cleared_symbols
+        else []
+    )
+    cleared_sample = (
+        _ema_symbol_sample(effective_cleared_symbols)
+        if effective_cleared_symbols
+        else None
+    )
+    is_cleared_recovery = bool(
+        safe_transition == "cleared"
+        and not candidate_symbols
+        and not unavailable_symbols
+        and cleared_sample is not None
+        and int(cleared_sample.get("count") or 0) > 0
+    )
+    is_retired_scope = bool(
+        safe_transition == "retired"
+        and not candidate_symbols
+        and not unavailable_symbols
+    )
+    if not (
+        optional_count
+        or candidate_symbols
+        or unavailable_symbols
+        or is_cleared_recovery
+        or is_retired_scope
+    ):
+        return False, False
+    if is_cleared_recovery:
+        level = "info"
+        status = "recovered"
+        reason_code = ReasonCodes.REQUIRED_EMA_UNAVAILABLE
+    elif is_retired_scope:
+        level = "debug"
+        status = "skipped"
+        reason_code = ReasonCodes.REQUIRED_EMA_UNAVAILABLE
+    else:
+        level = "warning" if candidate_symbols else "debug"
+        status = "degraded" if candidate_symbols or unavailable_symbols else "skipped"
+        reason_code = (
+            ReasonCodes.REQUIRED_EMA_UNAVAILABLE
+            if candidate_symbols or unavailable_symbols
+            else ReasonCodes.OPTIONAL_EMA_DROPPED
+        )
+        if safe_transition in {"cleared", "retired"}:
+            safe_transition = None
     optional_summary = []
     for (ema_type, drop_reason_code, error_type), items in sorted(
         (optional_ema_drops or {}).items()
@@ -3739,20 +4559,41 @@ def _emit_ema_unavailable_event_unchecked(
     data = {
         "optional_drop_count": int(optional_count),
         "optional_drop_groups": optional_summary,
-        "candidate_unavailable": _ema_symbol_sample(candidate_symbols),
-        "candidate_unavailable_groups": _candidate_unavailable_summary(
-            candidate_ema_unavailable_details
+        "candidate_unavailable": _ema_symbol_sample(
+            candidate_symbols, priority_symbols=priority_symbols
         ),
-        "unavailable": _ema_symbol_sample(unavailable_symbols),
-        "unavailable_reasons": _reason_symbol_summary(ema_unavailable_reasons),
+        "candidate_unavailable_groups": _candidate_unavailable_summary(
+            candidate_ema_unavailable_details, priority_symbols=priority_symbols
+        ),
+        "unavailable": _ema_symbol_sample(
+            unavailable_symbols, priority_symbols=priority_symbols
+        ),
+        "unavailable_reasons": _reason_symbol_summary(
+            ema_unavailable_reasons, priority_symbols=priority_symbols
+        ),
     }
+    if isinstance(action, str) and action:
+        data["action"] = action[:48]
+    if isinstance(scope, str) and scope in {
+        "flat_candidates",
+        "managed",
+        "held_post_prep",
+    }:
+        data["scope"] = scope
+    if safe_transition is not None:
+        data["transition"] = safe_transition
+    if is_cleared_recovery and cleared_sample is not None:
+        data["cleared"] = cleared_sample
+    safe_suppressed = _safe_int(suppressed_cycles)
+    if safe_suppressed is not None and safe_suppressed > 0:
+        data["suppressed_cycles"] = min(int(safe_suppressed), 999_999_999)
     if live_event_debug_profile_enabled(bot, "ema"):
         data["debug_profile"] = "ema"
         data["debug"] = _ema_unavailable_debug_summary(
             candidate_ema_unavailable_details,
             ema_unavailable_reasons,
         )
-    return _emit_ema_warning_event(
+    return _emit_ema_warning_event_delivery(
         bot,
         EventTypes.EMA_UNAVAILABLE,
         level=level,
@@ -3765,16 +4606,43 @@ def _emit_ema_unavailable_event_unchecked(
     )
 
 
+def _emit_ema_unavailable_event_unchecked(
+    bot: Any, *args: Any, **kwargs: Any
+) -> bool:
+    enqueued, console_ok = _emit_ema_unavailable_event_delivery_unchecked(
+        bot, *args, **kwargs
+    )
+    return bool(enqueued and console_ok)
+
+
 def emit_ema_unavailable_event(bot: Any, *args: Any, **kwargs: Any) -> bool:
+    enqueued = False
+    console_ok = False
     try:
-        return _emit_ema_unavailable_event_unchecked(bot, *args, **kwargs)
+        enqueued, console_ok = _emit_ema_unavailable_event_delivery_unchecked(
+            bot, *args, **kwargs
+        )
     except Exception as exc:
         logging.debug(
             "[event] failed to emit %s error_type=%s",
             EventTypes.EMA_UNAVAILABLE,
             _bounded_exception_type(exc),
         )
-        return False
+    try:
+        setattr(bot, "_last_ema_unavailable_delivery", (bool(enqueued), bool(console_ok)))
+    except Exception:
+        pass
+    return bool(enqueued and console_ok)
+
+
+def _event_client_order_id(bot, order):
+    from live.reconciler import extract_order_custom_id
+
+    client_id = extract_order_custom_id(order)
+    # CCXT adds Gate's wire prefix when submitting our generated marker.
+    if getattr(bot, "exchange", None) == "gateio" and client_id.startswith("0x"):
+        return "t-" + client_id
+    return client_id or None
 
 
 def _short_order_id(value: Any, *, max_len: int = 32) -> str | None:
@@ -3893,6 +4761,177 @@ def emit_action_planned_event(
         )
 
 
+def emit_close_liveness_alarm(
+    bot,
+    event_type,
+    *,
+    data,
+    symbol=None,
+    pside=None,
+    reason_code=None,
+    level="warning",
+):
+    return _safe_emit(
+        bot,
+        event_type,
+        level=level,
+        component="order.liveness",
+        tags=(EventTags.ORDER, EventTags.RISK),
+        cycle_id=current_live_event_cycle_id(bot),
+        symbol=symbol,
+        pside=pside,
+        reason_code=reason_code,
+        data=data,
+    )
+
+
+def emit_malformed_open_orders(bot, counts, error_types, *, account_wide):
+    if not counts:
+        bot._malformed_open_orders_diagnostic = None
+        return
+    data = {
+        "symbol_count": len(counts) - account_wide,
+        "order_count": sum(counts.values()),
+        "account_wide": account_wide,
+        "symbols": [
+            {"symbol": _safe_ema_symbol(symbol), "count": counts[symbol]}
+            for symbol in sorted(counts)[:8]
+        ],
+        "error_types": sorted(error_types),
+    }
+    now = monotonic()
+    previous = getattr(bot, "_malformed_open_orders_diagnostic", None)
+    if previous is not None and data == previous[0] and now - previous[1] < 60.0:
+        return
+    bot._malformed_open_orders_diagnostic = data, now
+    fields = dict(
+        level="warning",
+        component="order.reconciliation",
+        tags=(EventTags.ORDER, EventTags.EXECUTION),
+        status="deferred",
+        reason_code=ReasonCodes.MALFORMED_OPEN_ORDER_SNAPSHOT,
+        cycle_id=current_live_event_cycle_id(bot),
+        data=data,
+    )
+    event_type = EventTypes.MALFORMED_OPEN_ORDERS
+    emitted = _safe_emit(bot, event_type, **fields)
+    if emitted is None or not (
+        getattr(bot, "live_event_console_enabled", False)
+        and getattr(getattr(bot, "_live_event_pipeline", None), "console_sink", None) is not None
+    ):
+        logging.warning(format_console_event(LiveEvent(event_type, **fields)))
+
+
+def emit_realized_close_recovery(bot, reason, pending_count, *, message, symbol=None):
+    fields = dict(
+        level="warning",
+        component="risk",
+        tags=(EventTags.RISK, EventTags.ORDER),
+        status="deferred",
+        reason_code=reason,
+        symbol=_safe_ema_symbol(symbol) if symbol is not None else None,
+        message=f"{message} | pending={pending_count}",
+        data={"pending_count": pending_count},
+    )
+    event_type = EventTypes.REALIZED_CLOSE_RECOVERY
+    if _safe_emit(bot, event_type, **fields) is None:
+        logging.warning(format_console_event(LiveEvent(event_type, **fields)))
+
+
+def emit_close_availability(bot, symbol, pside, status, degraded, suppressed):
+    _safe_emit(
+        bot, EventTypes.CLOSE_AVAILABILITY,
+        level="warning" if degraded or status == "close_unavailable" else "info",
+        component="order.planning", tags=(EventTags.ORDER, EventTags.RISK),
+        cycle_id=current_live_event_cycle_id(bot), symbol=symbol, pside=pside,
+        data={"status": status, "degraded_threshold_only": degraded, "entries_suppressed": suppressed},
+    )
+
+
+def emit_held_entry_availability(
+    bot, symbol, pside, *, status, transition, rms_spans, suppressed_seconds
+):
+    _safe_emit(
+        bot, EventTypes.HELD_ENTRY_AVAILABILITY,
+        level="warning" if status == "suppressed" else "info",
+        component="order.planning", tags=(EventTags.ENTRY, EventTags.UNAVAILABLE),
+        cycle_id=current_live_event_cycle_id(bot), symbol=symbol, pside=pside,
+        reason_code=ReasonCodes.STRATEGY_INPUT_UNAVAILABLE,
+        data={
+            "status": status,
+            "transition": transition,
+            "rms_current_unavailable_spans": [float(span) for span in rms_spans[:4]],
+            "suppressed_seconds": float(suppressed_seconds),
+        },
+    )
+
+
+def _resting_close_order_qty(order: Mapping[str, Any]) -> float:
+    from live.reconciler import extract_order_remaining_qty
+
+    remaining = extract_order_remaining_qty(order) if isinstance(order, dict) else None
+    if remaining is not None:
+        return abs(float(remaining))
+    return abs(float(order["qty"]))
+
+
+def _resting_close_orders_digest(orders: Iterable[Mapping[str, Any]]) -> str:
+    canonical = sorted(
+        (
+            [
+                str(order["id"]) if order.get("id") is not None else None,
+                _safe_float(_resting_close_order_qty(order)),
+                _safe_float(order.get("price")),
+            ]
+            for order in orders
+        ),
+        key=lambda row: (
+            row[0] is None,
+            "" if row[0] is None else row[0],
+            row[1] is None,
+            0.0 if row[1] is None else row[1],
+            row[2] is None,
+            0.0 if row[2] is None else row[2],
+        ),
+    )
+    payload = json.dumps(canonical, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+def emit_resting_close_preserved(bot, symbol, pside, orders, position_qty, *, reason_code=None):
+    order_list = list(orders)
+    qtys = [_resting_close_order_qty(order) for order in order_list]
+    order_rows = [
+        {
+            "id": str(order["id"])[:96] if order.get("id") is not None else None,
+            "qty": qty,
+            "price": order["price"],
+        }
+        for order, qty in zip(order_list[:12], qtys[:12])
+    ]
+    is_loss_gate = reason_code == ReasonCodes.REALIZED_LOSS_GATE_BLOCKED
+    data: dict[str, Any] = {
+        "order_count": len(order_list),
+        "position_qty": position_qty,
+        "remaining_qty": math.fsum(sorted(qtys)),
+        "orders": order_rows,
+    }
+    if is_loss_gate:
+        data["orders_digest"] = _resting_close_orders_digest(order_list)
+    _safe_emit(
+        bot,
+        EventTypes.RESTING_CLOSE_PRESERVED,
+        level="info" if is_loss_gate else "warning",
+        component="order.reconciliation",
+        tags=(EventTags.ORDER, EventTags.RISK),
+        cycle_id=current_live_event_cycle_id(bot),
+        symbol=symbol,
+        pside=pside,
+        reason_code=reason_code,
+        data=data,
+    )
+
+
 def emit_order_churn_evidence_event(
     bot: Any,
     *,
@@ -3981,13 +5020,13 @@ def emit_order_churn_admission_event(
             "reason_counts": dict(sorted(reasons.items())[:16]),
             "rolling_count": max(0, int(rolling_count)),
             "activation_count": max(0, int(activation_count)),
-            "market_distance_threshold_pct": _safe_float(
+            "market_distance_threshold_percent": _safe_float(
                 float(market_distance_threshold) * 100.0
             ),
             "symbols": symbols[:12],
             "symbols_count": len(symbols),
             "symbols_truncated": len(symbols) > 12,
-            "distance_pct_sample": [
+            "distance_percent_sample": [
                 float(distance) * 100.0 for distance in sorted(distances)[:8]
             ],
         }
@@ -4077,7 +5116,7 @@ def _order_event_data(
     if isinstance(delta, dict):
         compact_delta = {
             key: delta.get(key)
-            for key in ("price_pct_diff", "qty_pct_diff")
+            for key in ("price_difference_percent", "qty_difference_percent")
             if delta.get(key) is not None
         }
         if compact_delta:
@@ -4175,7 +5214,7 @@ def emit_execution_connector_call_started_event(
         if isinstance(delta, dict):
             safe_delta = {
                 key: safe_value
-                for key in ("price_pct_diff", "qty_pct_diff")
+                for key in ("price_difference_percent", "qty_difference_percent")
                 if (safe_value := _safe_finite_float(delta.get(key))) is not None
             }
             if safe_delta:
@@ -4210,12 +5249,7 @@ def emit_execution_connector_call_started_event(
                 and (order.get("id") or order.get("order_id"))
                 else None
             ),
-            client_order_id=(
-                str(order.get("custom_id") or order.get("clientOrderId"))
-                if isinstance(order, dict)
-                and (order.get("custom_id") or order.get("clientOrderId"))
-                else None
-            ),
+            client_order_id=_event_client_order_id(bot, order),
             status="started",
             reason_code=ReasonCodes.CONNECTOR_CALL_STARTED,
             data=data,
@@ -4243,6 +5277,9 @@ def emit_execution_create_filter_event(
     data: dict | None = None,
 ) -> bool:
     """Emit a bounded event for create orders filtered before exchange write."""
+    from live.ordinary_diagnostics import observe_create_filter
+    observe_create_filter(bot, event_type=event_type, reason_code=reason_code,
+                          order_count=order_count, wave=wave, data=data, now_ms=utc_ms())
     try:
         order_wave_id, _action_id = _execution_event_ids(
             wave, action="create", index=None
@@ -4251,6 +5288,13 @@ def emit_execution_create_filter_event(
             symbol_values = sorted({str(symbol) for symbol in symbols or [] if symbol})
         except TypeError:
             symbol_values = [str(symbols)]
+        if wave is not None and reason_code in {
+            ReasonCodes.BATCH_CAPACITY, ReasonCodes.ACCOUNT_CANCEL_FIRST_BARRIER,
+            ReasonCodes.STATE_CHANGE_DETECTED, ReasonCodes.WRITE_CONFIRMATION_PENDING,
+            ReasonCodes.REALIZED_CLOSE_ADMISSION_DEFERRED,
+        }:
+            counts = wave.setdefault("filter_counts", {})
+            counts[reason_code] = counts.get(reason_code, 0) + order_count
         payload = dict(data or {})
         payload.update(
             {
@@ -4270,7 +5314,7 @@ def emit_execution_create_filter_event(
         )
         emitted = bot._emit_live_event(
             event_type,
-            level=level,
+            level="warning" if reason_code == ReasonCodes.REALIZED_CLOSE_ADMISSION_DEFERRED else level,
             component="execution.create_filter",
             tags=(EventTags.EXECUTION, EventTags.ORDER, EventTags.GATE, "create"),
             cycle_id=bot._current_live_event_cycle_id(),
@@ -4389,6 +5433,13 @@ def emit_execution_order_event(
     extra: dict | None = None,
 ) -> None:
     try:
+        from live.reconciler import extract_order_exchange_id
+
+        if status == "succeeded" and reason_code == ReasonCodes.EXCHANGE_ACKNOWLEDGED and event_type in {
+            EventTypes.EXECUTION_CREATE_SUCCEEDED,
+            EventTypes.EXECUTION_CANCEL_SUCCEEDED,
+        }:
+            bot._console_last_order_ack_ms = int(utc_ms())
         order_wave_id, action_id = _execution_event_ids(
             wave, action=action, index=index
         )
@@ -4448,15 +5499,11 @@ def emit_execution_order_event(
                 else None
             ),
             order_id=(
-                str((result or {}).get("id"))
-                if isinstance(result, dict) and (result or {}).get("id")
-                else None
+                extract_order_exchange_id(result)
+                or (extract_order_exchange_id(order) if action == "cancel" else None)
+                or None
             ),
-            client_order_id=(
-                str(order.get("custom_id"))
-                if isinstance(order, dict) and order.get("custom_id")
-                else None
-            ),
+            client_order_id=_event_client_order_id(bot, result) or _event_client_order_id(bot, order),
             status=status,
             reason_code=reason_code,
             data={key: value for key, value in data.items() if value is not None},
@@ -4689,6 +5736,9 @@ def emit_risk_mode_changed_event(
         )
 
 
+REALIZED_LOSS_GATE_BLOCKED_REMINDER_INTERVAL_MS = 30 * 60 * 1000
+
+
 def emit_realized_loss_gate_blocked_event(
     bot: Any,
     *,
@@ -4700,7 +5750,8 @@ def emit_realized_loss_gate_blocked_event(
     projected_pnl: float,
     projected_balance: float,
     balance_floor: float,
-    max_realized_loss_pct: float,
+    loss_gate_enabled: bool,
+    loss_gate_max_drawdown_fraction: float | None,
 ) -> None:
     try:
         bot._emit_live_event(
@@ -4720,7 +5771,8 @@ def emit_realized_loss_gate_blocked_event(
                 "projected_pnl": _safe_float(projected_pnl),
                 "projected_balance_after": _safe_float(projected_balance),
                 "balance_floor": _safe_float(balance_floor),
-                "max_realized_loss_pct": _safe_float(max_realized_loss_pct),
+                "loss_gate_enabled": loss_gate_enabled,
+                "loss_gate_max_drawdown_fraction": _safe_float(loss_gate_max_drawdown_fraction),
             },
         )
     except Exception as exc:
@@ -4783,7 +5835,7 @@ def emit_entry_min_effective_cost_blocked_event(
     effective_min_cost: float,
     balance: float,
     effective_limit: float,
-    entry_initial_qty_pct: float,
+    entry_initial_qty_fraction: float,
 ) -> None:
     try:
         bot._emit_live_event(
@@ -4801,7 +5853,7 @@ def emit_entry_min_effective_cost_blocked_event(
                 "effective_min_cost": _safe_float(effective_min_cost),
                 "balance": _safe_float(balance),
                 "effective_limit": _safe_float(effective_limit),
-                "entry_initial_qty_pct": _safe_float(entry_initial_qty_pct),
+                "entry_initial_qty_fraction": _safe_float(entry_initial_qty_fraction),
                 "action": "skip_create",
             },
         )
@@ -4819,27 +5871,30 @@ def _unstuck_status_side_summary(
     *,
     override_limit: int = 8,
 ) -> dict[str, Any]:
+    if info.get("native") is True:
+        # Constructed by live.unstuck_diagnostics from a fixed native schema.
+        return dict(info)
     status = str(info.get("status") or "unknown")
     out: dict[str, Any] = {"status": status}
-    for key in ("allowance", "peak", "pct_from_peak", "loss_allowance_pct"):
+    for key in ("allowance", "peak", "change_from_peak_percent", "loss_allowance_fraction"):
         value = _safe_float(info.get(key))
         if value is not None:
             out[key] = value
     allowance = _safe_float(info.get("allowance"))
     if allowance is not None:
         out["over_budget"] = allowance < 0.0
-    override_pcts = info.get("override_loss_allowance_pcts")
-    if isinstance(override_pcts, dict):
+    override_fractions = info.get("override_loss_allowance_fractions")
+    if isinstance(override_fractions, dict):
         items = sorted(
-            (str(symbol), _safe_float(pct)) for symbol, pct in override_pcts.items()
+            (str(symbol), _safe_float(fraction)) for symbol, fraction in override_fractions.items()
         )
-        clean_items = [(symbol, pct) for symbol, pct in items if pct is not None]
+        clean_items = [(symbol, fraction) for symbol, fraction in items if fraction is not None]
         if clean_items:
-            out["override_loss_allowance_pct_count"] = len(clean_items)
-            out["override_loss_allowance_pcts"] = {
-                symbol: pct for symbol, pct in clean_items[:override_limit]
+            out["override_loss_allowance_fraction_count"] = len(clean_items)
+            out["override_loss_allowance_fractions"] = {
+                symbol: fraction for symbol, fraction in clean_items[:override_limit]
             }
-            out["override_loss_allowance_pcts_truncated"] = max(
+            out["override_loss_allowance_fractions_truncated"] = max(
                 0, len(clean_items) - override_limit
             )
     override_allowances = info.get("override_allowances")
@@ -4862,8 +5917,8 @@ def _unstuck_status_side_summary(
     for key in (
         "next_symbol",
         "next_target_price",
-        "next_target_distance_ratio",
-        "next_unstuck_trigger_distance_ratio",
+        "next_target_price_offset_fraction",
+        "next_unstuck_trigger_price_offset_fraction",
     ):
         value = info.get(key)
         if value is None:
@@ -4882,24 +5937,26 @@ def _trailing_threshold_projection(
     kind: str,
     pside: str,
     threshold_price: float | None,
-    retracement_pct: float | None,
+    retracement_fraction: float | None,
 ) -> float | None:
-    if threshold_price is None or retracement_pct is None:
+    if threshold_price is None or retracement_fraction is None:
         return None
-    if threshold_price <= 0.0 or retracement_pct < 0.0:
+    if threshold_price <= 0.0 or retracement_fraction < 0.0:
         return None
     if (kind == "entry" and pside == "long") or (kind == "close" and pside == "short"):
-        return threshold_price * (1.0 + retracement_pct)
-    if (kind == "entry" and pside == "short") or (kind == "close" and pside == "long"):
-        return threshold_price * (1.0 - retracement_pct)
-    return None
+        projected = threshold_price * (1.0 + retracement_fraction)
+    elif (kind == "entry" and pside == "short") or (kind == "close" and pside == "long"):
+        projected = threshold_price * (1.0 - retracement_fraction)
+    else:
+        return None
+    return projected if math.isfinite(projected) else None
 
 
 def _trailing_status_summary(payload: dict[str, Any]) -> dict[str, Any]:
     kind = str(payload.get("kind") or "unknown")
     pside = str(payload.get("pside") or "unknown")
     threshold_price = _safe_float(payload.get("threshold_price"))
-    retracement_pct = _safe_float(payload.get("retracement_pct"))
+    retracement_fraction = _safe_float(payload.get("retracement_fraction"))
     out: dict[str, Any] = {
         "kind": kind,
         "diagnostics_supported": bool(payload.get("diagnostics_supported", True)),
@@ -4911,39 +5968,63 @@ def _trailing_status_summary(payload: dict[str, Any]) -> dict[str, Any]:
         "order_type": str(payload.get("order_type") or "") or None,
         "triggered": bool(payload.get("triggered", False)),
         "threshold_met": (
-            bool(payload.get("threshold_met", False))
-            if "threshold_met" in payload
+            bool(payload["threshold_met"])
+            if payload.get("threshold_met") is not None
             else None
         ),
         "retracement_met": (
-            bool(payload.get("retracement_met", False))
-            if "retracement_met" in payload
+            bool(payload["retracement_met"])
+            if payload.get("retracement_met") is not None
             else None
         ),
-        "threshold_pct": _safe_float(payload.get("threshold_pct")),
+        "threshold_fraction": _safe_float(payload.get("threshold_fraction")),
         "threshold_price": threshold_price,
-        "retracement_pct": retracement_pct,
+        "retracement_fraction": retracement_fraction,
         "retracement_price": _safe_float(payload.get("retracement_price")),
         "threshold_projection_retracement_price": _trailing_threshold_projection(
             kind=kind,
             pside=pside,
             threshold_price=threshold_price,
-            retracement_pct=retracement_pct,
+            retracement_fraction=retracement_fraction,
         ),
         "current_price": _safe_float(payload.get("current_price")),
         "position_price": _safe_float(payload.get("position_price")),
         "position_size": _safe_float(payload.get("position_size")),
-        "current_vs_threshold_ratio": _safe_float(
-            payload.get("current_vs_threshold_ratio")
+        "current_price_change_from_threshold_fraction": _safe_float(
+            payload.get("current_price_change_from_threshold_fraction")
         ),
-        "current_vs_retracement_ratio": _safe_float(
-            payload.get("current_vs_retracement_ratio")
+        "current_price_change_from_retracement_fraction": _safe_float(
+            payload.get("current_price_change_from_retracement_fraction")
         ),
         "unsupported_reason": str(payload.get("unsupported_reason") or "") or None,
         "changed": bool(payload.get("changed", False)),
         "operator_visible": bool(payload.get("operator_visible", True)),
     }
-    return {key: value for key, value in out.items() if value is not None}
+    summary = {key: value for key, value in out.items() if value is not None}
+    # Preserve explicit diagnostic absence rather than turning it into a negative
+    # comparison or omitting the producer's availability explanation.
+    for name in ("threshold", "retracement"):
+        for field in (
+            f"{name}_fraction", f"{name}_price", f"{name}_met",
+            f"current_price_change_from_{name}_fraction",
+        ):
+            if field in payload and payload[field] is None:
+                summary[field] = None
+            status = payload.get(f"{field}_status")
+            if status in ("available", "unavailable", "not_required"):
+                summary[f"{field}_status"] = status
+            reason = payload.get(f"{field}_reason")
+            if reason in (
+                "projection_fraction_unavailable", "projection_fraction_non_finite",
+                "trailing_extremum_non_finite",
+                "trailing_extremum_uninitialized", "position_price_non_finite",
+                "projected_price_overflow", "current_price_non_finite",
+                "projected_change_overflow",
+            ):
+                summary[f"{field}_reason"] = reason
+    if payload.get("projection_status") in ("available", "unavailable"):
+        summary["projection_status"] = payload["projection_status"]
+    return summary
 
 
 def emit_trailing_status_event(
@@ -4994,7 +6075,7 @@ def emit_unstuck_status_event(
     side_statuses: dict[str, dict[str, Any]],
     changed: bool,
     operator_visible: bool,
-) -> None:
+):
     try:
         sides = {
             str(pside): _unstuck_status_side_summary(dict(info or {}))
@@ -5010,8 +6091,10 @@ def emit_unstuck_status_event(
         over_budget_sides = sorted(
             pside for pside, info in sides.items() if bool(info.get("over_budget"))
         )
-        bot._emit_live_event(
+        return bot._emit_live_event(
             EventTypes.UNSTUCK_STATUS,
+            require_enqueue=True,
+            defer_sync_sinks_until_enqueued=True,
             level="info",
             component="risk.unstuck.status",
             tags=(EventTags.RISK, EventTags.UNSTUCK, EventTags.SUMMARY),
@@ -5044,16 +6127,17 @@ def emit_unstuck_selection_event(
     changed: bool,
 ) -> None:
     try:
+        from live.diagnostic_valuation import observe_signed_entry_distance_fraction
+
         entry = _safe_float(entry_price)
         current = _safe_float(current_price)
-        price_diff_pct = None
-        if entry is not None and current is not None and entry > 0.0 and current > 0.0:
-            price_diff_pct = (current / entry - 1.0) * 100.0
         data = {
             "changed": bool(changed),
             "entry_price": entry,
             "current_price": current,
-            "price_diff_pct": price_diff_pct,
+            "signed_entry_distance_fraction": observe_signed_entry_distance_fraction(
+                pside, entry, current
+            ),
             "allowance": _safe_float(allowance),
         }
         bot._emit_live_event(
@@ -5091,7 +6175,7 @@ def publish_committed_balance_observation(bot: Any) -> None:
         composition = getattr(bot, "_balance_composition", None)
         signature = (raw, snapped, balance_composition_signature(composition))
         previous = getattr(bot, "_balance_observation_signature", None)
-        if signature == previous:
+        if previous is not None and not balance_observation_changed(previous, signature):
             return
         initial = previous is None
         valuation = balance_equity_observation(bot, balance_raw=raw, now_ms=int(utc_ms()))
@@ -5160,7 +6244,9 @@ def emit_balance_changed_event(
         composition = public_balance_composition(balance_composition)
         if composition is not None:
             data["balance_composition"] = composition
-        if console_fallback and (initial_snapshot or snapped_delta != 0.0):
+        if console_fallback and (
+            initial_snapshot or balance_delta_is_material(previous_balance_snapped, balance_snapped)
+        ):
             try:
                 logging.info(format_console_event(LiveEvent(EventTypes.BALANCE_CHANGED, data=data)))
                 published = True
@@ -5320,6 +6406,7 @@ def _emit_fills_refresh_summary_event_unchecked(
     coverage_before: dict[str, Any] | None = None,
     coverage_after: dict[str, Any] | None = None,
     overlap_minutes: float | None = None,
+    refresh_work: dict[str, Any] | None = None,
     retry_count: int | None = None,
     next_retry_in_ms: int | None = None,
     start_ms: int | None = None,
@@ -5351,6 +6438,8 @@ def _emit_fills_refresh_summary_event_unchecked(
         "pending_pnl_count": _safe_int(pending_pnl_count),
         "degraded_pnl_count": _safe_int(degraded_pnl_count),
     }
+    if refresh_work is not None:
+        data["refresh_work"] = refresh_work
     if coverage_before_summary:
         data["coverage_before"] = coverage_before_summary
         if "ready" in coverage_before_summary:
@@ -5418,7 +6507,12 @@ def _emit_fills_refresh_summary_event_unchecked(
     _safe_emit(
         bot,
         EventTypes.FILLS_REFRESH_SUMMARY,
-        level=str(level).lower(),
+        level=(
+            "warning"
+            if data["elapsed_ms"] >= FILLS_REFRESH_SLOW_WARNING_MS
+            and str(level).lower() not in ("error", "critical")
+            else str(level).lower()
+        ),
         component="fills.refresh",
         tags=(EventTags.FILLS, EventTags.REFRESH, EventTags.COVERAGE),
         cycle_id=current_live_event_cycle_id(bot),
@@ -5448,6 +6542,12 @@ def emit_fill_ingested_event(
     try:
         fill_payload = dict(payload or {})
         fill_id = getattr(event, "id", None)
+        from live.realized_close_admission import fill_exchange_order_ids
+
+        order_ids = set(fill_exchange_order_ids(event))
+        direct_order_id = getattr(event, "order_id", None)
+        if direct_order_id not in (None, ""):
+            order_ids.add(str(direct_order_id))
         client_order_id = getattr(event, "client_order_id", None)
         source_ids = list(getattr(event, "source_ids", []) or [])
         data = {
@@ -5484,6 +6584,7 @@ def emit_fill_ingested_event(
             symbol=getattr(event, "symbol", None),
             pside=str(getattr(event, "position_side", "") or "").lower() or None,
             side=str(getattr(event, "side", "") or "").lower() or None,
+            order_id=next(iter(order_ids)) if len(order_ids) == 1 else None,
             client_order_id=str(client_order_id) if client_order_id else None,
             status="succeeded",
             reason_code=ReasonCodes.NEW_FILL,
@@ -5539,7 +6640,7 @@ def emit_position_changed_event(
     wel_ratio: float,
     wele_ratio: float,
     twel_ratio: float,
-    price_action_distance: float,
+    signed_entry_distance_fraction: float | None,
     upnl: float,
     last_price: float | None,
 ) -> None:
@@ -5548,6 +6649,12 @@ def emit_position_changed_event(
         new_size = _safe_float(new.get("size")) or 0.0
         old_price = _safe_float(old.get("price")) or 0.0
         new_price = _safe_float(new.get("price")) or 0.0
+        entry_distance = _safe_finite_float(signed_entry_distance_fraction)
+        entry_distance_data = (
+            {"signed_entry_distance_fraction": entry_distance}
+            if entry_distance is not None
+            else {}
+        )
         status = "succeeded"
         reason_code = str(action).strip().replace(" ", "_") or "position_changed"
         bot._emit_live_event(
@@ -5572,7 +6679,7 @@ def emit_position_changed_event(
                 "wel_ratio": float(wel_ratio),
                 "wele_ratio": float(wele_ratio),
                 "twel_ratio": float(twel_ratio),
-                "price_action_distance": float(price_action_distance),
+                **entry_distance_data,
                 "upnl": float(upnl),
             },
         )

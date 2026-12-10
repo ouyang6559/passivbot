@@ -1,4 +1,6 @@
+import os
 import sqlite3
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -84,7 +86,6 @@ def test_due_persistent_gap_remains_visible_to_planner(tmp_path):
     )
     plan = plan_local_symbol_range(
         catalog=catalog,
-        legacy_root=None,
         exchange="binance",
         timeframe="1m",
         symbol="ETH/USDT:USDT",
@@ -156,6 +157,116 @@ def test_store_rejects_missing_chunk_checksum_on_read(tmp_path):
         store.read_range("binance", "1m", "BTC/USDT", int(ts[0]), int(ts[-1]))
     chunk_after = catalog.list_chunks("binance", "1m", "BTC/USDT", int(ts[0]), int(ts[-1]))[0]
     assert chunk_after.checksum is None
+
+
+@pytest.mark.parametrize("partial_clear", [False, True])
+def test_partial_write_rejects_corruption_before_modifying_month(tmp_path, partial_clear):
+    catalog = OhlcvCatalog(tmp_path / "catalog.sqlite")
+    store = OhlcvStore(tmp_path, catalog)
+    key = ("binance", "1h", "BTC/USDT")
+    start = month_start_ts(2026, 4)
+    next_hour = start + 3_600_000
+    values = np.array([[101, 99, 100, 10]], dtype=np.float32)
+    store.write_rows(*key, np.array([start]), values)
+    (chunk,) = catalog.list_chunks(*key, start, next_hour)
+    assert chunk.checksum
+    store.verify_chunk_checksum(chunk)
+
+    # A prior verified read can have the same size and mtime as the damaged file.
+    path = Path(chunk.body_path)
+    stat = path.stat()
+    body = np.load(path, mmap_mode="r+")
+    body[0, 0] = 999
+    body.flush()
+    del body
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    damaged_body = path.read_bytes()
+    original_valid = Path(chunk.valid_path).read_bytes()
+
+    # Even a month-sized batch retains row zero when its timestamps repeat.
+    ts = np.full(rows_in_month(2026, 4, "1h"), next_hour) if partial_clear else np.array([next_hour])
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        store.write_rows(
+            *key, ts, np.repeat(values, len(ts), axis=0), preserve_existing=False,
+            clear_valid_range_ms=(next_hour, next_hour) if partial_clear else None,
+        )
+    assert path.read_bytes() == damaged_body
+    assert Path(chunk.valid_path).read_bytes() == original_valid
+    assert catalog.list_chunks(*key, start, next_hour) == [chunk]
+
+
+@pytest.mark.parametrize("clear_month", [False, True])
+def test_fresh_write_and_full_replacement_of_corrupt_month(tmp_path, clear_month):
+    catalog = OhlcvCatalog(tmp_path / "catalog.sqlite")
+    store = OhlcvStore(tmp_path, catalog)
+    key = ("binance", "1h", "BTC/USDT")
+    start = month_start_ts(2026, 4)
+    ts = start + np.arange(rows_in_month(2026, 4, "1h")) * 3_600_000
+    values = np.tile(np.array([[102, 98, 101, 5]], dtype=np.float32), (len(ts), 1))
+    if clear_month:
+        store.ensure_month(*key, 2026, 4)
+    assert store.write_rows(*key, ts[:1], values[:1]) == 1
+    initial = store.read_range(*key, start, start)
+    assert initial.valid.all()
+    np.testing.assert_array_equal(initial.values, values[:1])
+
+    (chunk,) = catalog.list_chunks(*key, start, start)
+    body = np.load(chunk.body_path, mmap_mode="r+")
+    body[0, 0] = 999
+    body.flush()
+    del body
+    if clear_month:
+        written = store.write_rows(*key, ts[-1:], values[-1:], clear_valid_range_ms=(start, ts[-1]))
+        assert written == 1
+    else:
+        assert store.write_rows(*key, ts, values) == len(ts)
+    repaired = store.read_range(*key, start, ts[-1])
+    if clear_month:
+        assert not repaired.valid[:-1].any()
+        assert np.isnan(repaired.values[:-1]).all()
+    else:
+        assert repaired.valid.all()
+    assert repaired.valid[-1]
+    np.testing.assert_array_equal(repaired.values[repaired.valid], values[repaired.valid])
+
+
+@pytest.mark.parametrize("orphan_kind", ["both", "body_only"])
+def test_partial_write_reinitializes_uncatalogued_orphan_month_files(tmp_path, orphan_kind):
+    catalog = OhlcvCatalog(tmp_path / "catalog.sqlite")
+    store = OhlcvStore(tmp_path, catalog)
+    key = ("binance", "1h", "BTC/USDT")
+    start = month_start_ts(2026, 4)
+    next_hour = start + 3_600_000
+    n_rows = rows_in_month(2026, 4, "1h")
+    paths = store.month_paths(*key, 2026, 4)
+
+    # Simulate orphan uncatalogued files left behind with junk/unverified data at row 0.
+    body = np.lib.format.open_memmap(paths.body_path, mode="w+", dtype=np.float32, shape=(n_rows, 4))
+    body[:] = np.nan
+    body[0] = np.array([999.0, 998.0, 997.0, 99.0], dtype=np.float32)
+    body.flush()
+    del body
+    if orphan_kind == "both":
+        valid = np.lib.format.open_memmap(paths.valid_path, mode="w+", dtype=np.bool_, shape=(n_rows,))
+        valid[:] = False
+        valid[0] = True
+        valid.flush()
+        del valid
+
+    # Explicit preserve_existing import still rejects uncatalogued orphan files.
+    values = np.array([[102.0, 98.0, 101.0, 5.0]], dtype=np.float32)
+    with pytest.raises(ValueError, match="uncatalogued current OHLCV chunk"):
+        store.write_rows(*key, np.array([next_hour]), values, preserve_existing=True)
+
+    # Normal partial write discards orphan bytes, writes authoritative rows, and registers checksum.
+    assert store.write_rows(*key, np.array([next_hour]), values, preserve_existing=False) == 1
+    out = store.read_range(*key, start, next_hour)
+    assert list(out.valid) == [False, True]
+    assert np.isnan(out.values[0]).all()
+    np.testing.assert_array_equal(out.values[1], values[0])
+    (chunk,) = catalog.list_chunks(*key, start, next_hour)
+    assert chunk.checksum
+    store.verify_chunk_checksum(chunk)
 
 
 def test_open_month_patch_extends_existing_chunk_and_symbol_bounds(tmp_path):
@@ -524,7 +635,7 @@ def test_materialize_frames_does_not_make_internal_synthetic_gap_tradable(tmp_pa
     assert handle.mss["ETH"]["synthetic_gap_fill_count"] == 9
 
 
-def test_materialize_frames_can_mark_synthetic_gaps_tradable_for_stock_source(tmp_path):
+def test_materialize_frames_limits_synthetic_gap_tradeability_to_stock_perps(tmp_path):
     start = month_start_ts(2026, 4)
     timestamps = np.array([start + idx * 60_000 for idx in range(11)], dtype=np.int64)
     aligned = np.full((11, 4), np.nan, dtype=np.float64)
@@ -534,13 +645,13 @@ def test_materialize_frames_can_mark_synthetic_gaps_tradable_for_stock_source(tm
     handle = materialize_frames(
         output_root=tmp_path / "materialized",
         exchange="hyperliquid",
-        coins=["xyz:AAPL"],
+        coins=["xyz:AAPL", "BTC"],
         timestamps=timestamps,
-        aligned_values_by_coin={"xyz:AAPL": aligned},
+        aligned_values_by_coin={"xyz:AAPL": aligned, "BTC": aligned},
         btc_usd_prices=np.linspace(30_000.0, 30_100.0, len(timestamps)),
-        mss={"xyz:AAPL": {}},
+        mss={"xyz:AAPL": {}, "BTC": {}},
         run_id="frame_stock_internal_gap",
-        synthetic_gaps_tradable=True,
+        synthetic_gap_tradable_coins={"xyz:AAPL"},
     )
 
     hlcvs = handle.open_hlcvs()
@@ -552,6 +663,9 @@ def test_materialize_frames_can_mark_synthetic_gaps_tradable_for_stock_source(tm
     assert handle.mss["xyz:AAPL"]["source_last_valid_index"] == 10
     assert handle.mss["xyz:AAPL"]["synthetic_gap_fill_count"] == 9
     assert handle.mss["xyz:AAPL"]["synthetic_gap_fill_tradable"] is True
+    assert handle.mss["BTC"]["coverage_internal_gap_count"] == 1
+    assert handle.mss["BTC"]["last_valid_index"] == 0
+    assert "synthetic_gap_fill_tradable" not in handle.mss["BTC"]
 
 
 def test_materializer_can_fill_accepted_edge_sparse_gaps(tmp_path):
@@ -591,7 +705,7 @@ def test_materializer_can_fill_accepted_edge_sparse_gaps(tmp_path):
     assert handle.mss["ETH/USDT"]["synthetic_gap_fill_source"] == "previous_or_edge_close"
 
 
-def test_materializer_can_mark_synthetic_edge_gaps_tradable_for_stock_source(tmp_path):
+def test_materializer_limits_synthetic_edge_tradeability_to_stock_perps(tmp_path):
     catalog = OhlcvCatalog(tmp_path / "caches" / "ohlcvs" / "catalog.sqlite")
     store = OhlcvStore(tmp_path / "caches" / "ohlcvs", catalog)
 
@@ -599,20 +713,21 @@ def test_materializer_can_mark_synthetic_edge_gaps_tradable_for_stock_source(tmp
     end = start + 2 * 60_000
     ts = np.array([start + 60_000], dtype=np.int64)
     vals = np.array([[101.0, 99.0, 100.0, 10.0]], dtype=np.float32)
-    store.write_rows("hyperliquid", "1m", "xyz:AAPL", ts, vals)
+    for coin in ("xyz:AAPL", "BTC"):
+        store.write_rows("hyperliquid", "1m", coin, ts, vals)
 
     handle = BacktestDatasetMaterializer(
         store, tmp_path / "caches" / "ohlcvs" / "materialized"
     ).materialize(
         exchange="hyperliquid",
-        coins=["xyz:AAPL"],
+        coins=["xyz:AAPL", "BTC"],
         start_ts=int(start),
         end_ts=int(end),
         btc_usd_prices=np.array([30_000.0, 30_100.0, 30_200.0]),
-        mss={"xyz:AAPL": {}},
+        mss={"xyz:AAPL": {}, "BTC": {}},
         run_id="stock_edge_sparse_fill",
         fill_edge_gaps=True,
-        synthetic_gaps_tradable=True,
+        synthetic_gap_tradable_coins={"xyz:AAPL"},
     )
 
     hlcvs = handle.open_hlcvs()
@@ -626,6 +741,9 @@ def test_materializer_can_mark_synthetic_edge_gaps_tradable_for_stock_source(tmp
     assert handle.mss["xyz:AAPL"]["source_last_valid_index"] == 1
     assert handle.mss["xyz:AAPL"]["synthetic_gap_fill_count"] == 2
     assert handle.mss["xyz:AAPL"]["synthetic_gap_fill_tradable"] is True
+    assert handle.mss["BTC"]["first_valid_index"] == 1
+    assert handle.mss["BTC"]["last_valid_index"] == 1
+    assert "synthetic_gap_fill_tradable" not in handle.mss["BTC"]
 
 
 def test_materializer_records_trailing_unavailable_coverage(tmp_path):

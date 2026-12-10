@@ -9,139 +9,67 @@ from config.scoring import (
 )
 
 
-def test_default_objective_goal_recognizes_new_ratio_metrics():
-    assert default_objective_goal("paper_loss_ratio") == "max"
-    assert default_objective_goal("paper_loss_mean_ratio") == "max"
-    assert default_objective_goal("exposure_ratio") == "max"
-    assert default_objective_goal("exposure_mean_ratio") == "max"
-    assert default_objective_goal("paper_loss_ratio_usd") == "max"
-    assert default_objective_goal("exposure_ratio_btc") == "max"
 
 
-def test_normalize_scoring_entries_accepts_new_ratio_metrics():
+
+
+
+
+
+
+
+
+def test_drawdown_indices_are_shared_and_default_to_minimize():
     specs, changed = normalize_scoring_entries(
-        ["paper_loss_ratio", "paper_loss_ratio_w", "exposure_ratio", "exposure_mean_ratio_w"]
+        ["pain_index_fraction_strategy_equity", "ulcer_index_fraction_strategy_equity"]
     )
 
     assert changed
     assert [(spec.metric, spec.goal) for spec in specs] == [
-        ("paper_loss_ratio_usd", "max"),
-        ("paper_loss_ratio_w_usd", "max"),
-        ("exposure_ratio_usd", "max"),
-        ("exposure_mean_ratio_w_usd", "max"),
-    ]
-
-
-def test_default_objective_goal_recognizes_fill_activity_metrics():
-    assert default_objective_goal("entry_interval_hours_p95") == "min"
-    assert default_objective_goal("entry_interval_hours_p99") == "min"
-    assert default_objective_goal("fills_gap_p95_hours") == "min"
-    assert default_objective_goal("fills_gap_p99_hours") == "min"
-    assert default_objective_goal("fills_gap_longest_days") == "min"
-    assert default_objective_goal("fills_gap_time_weighted_mean_hours") == "min"
-    assert default_objective_goal("fills_per_day") == "max"
-    assert default_objective_goal("fills_per_day_entry") == "max"
-    assert default_objective_goal("fills_active_days_ratio") == "max"
-    assert default_objective_goal("fills_top_symbol_share") == "min"
-    assert default_objective_goal("backtest_completion_ratio") == "max"
-
-
-def test_default_objective_goal_recognizes_gain_quality_metrics():
-    assert default_objective_goal("adg_rolling_hmean_strategy_eq") == "max"
-    assert default_objective_goal("adg_time_integrated_strategy_eq") == "max"
-    assert default_objective_goal("positive_gain_participation_strategy_eq") == "max"
-
-
-def test_default_objective_goal_recognizes_strategy_eq_recovery_metrics():
-    assert default_objective_goal("drawdown_worst_strategy_eq_long") == "min"
-    assert default_objective_goal("drawdown_worst_strategy_eq_short") == "min"
-    assert default_objective_goal("drawdown_worst_ema_strategy_eq") == "min"
-    assert default_objective_goal("drawdown_worst_ema_strategy_eq_long") == "min"
-    assert default_objective_goal("drawdown_worst_ema_strategy_eq_short") == "min"
-    assert default_objective_goal("drawdown_worst_mean_1pct_strategy_eq_long") == "min"
-    assert default_objective_goal("drawdown_worst_mean_1pct_strategy_eq_short") == "min"
-    assert default_objective_goal("strategy_eq_recovery_days_mean") == "min"
-    assert default_objective_goal("strategy_eq_recovery_days_median") == "min"
-    assert default_objective_goal("strategy_eq_recovery_days_p95") == "min"
-    assert default_objective_goal("strategy_eq_recovery_days_p99") == "min"
-    assert default_objective_goal("strategy_eq_recovery_days_mean_worst_5pct") == "min"
-    assert default_objective_goal("strategy_eq_recovery_days_mean_worst_1pct") == "min"
-    assert default_objective_goal("strategy_eq_recovery_days_max") == "min"
-    assert default_objective_goal("strategy_eq_underwater_pct_mean") == "min"
-    assert default_objective_goal("strategy_eq_underwater_pct_median") == "min"
-    assert default_objective_goal("peak_recovery_days_strategy_eq") == "min"
-    assert default_objective_goal("peak_recovery_hours_strategy_eq_long") == "min"
-    assert default_objective_goal("peak_recovery_hours_strategy_eq_short") == "min"
-    assert default_objective_goal("peak_recovery_days_strategy_eq_long") == "min"
-    assert default_objective_goal("peak_recovery_days_strategy_eq_short") == "min"
-
-
-def test_strategy_eq_underwater_metrics_are_shared_despite_stat_like_suffixes():
-    specs, changed = normalize_scoring_entries(
-        ["strategy_eq_underwater_pct_mean", "strategy_eq_underwater_pct_median"]
-    )
-
-    assert changed
-    assert [(spec.metric, spec.goal) for spec in specs] == [
-        ("strategy_eq_underwater_pct_mean", "min"),
-        ("strategy_eq_underwater_pct_median", "min"),
+        ("pain_index_fraction_strategy_equity", "min"),
+        ("ulcer_index_fraction_strategy_equity", "min"),
     ]
     metrics = {
-        "strategy_eq_underwater_pct_mean": 0.12,
-        "strategy_eq_underwater_pct_mean_mean": 0.13,
+        "pain_index_fraction_strategy_equity": 0.12,
+        "pain_index_fraction_strategy_equity_mean": 0.13,
     }
-    assert resolve_metric_value(metrics, "strategy_eq_underwater_pct_mean") == 0.12
-    assert resolve_metric_value(metrics, "strategy_eq_underwater_pct_mean_mean") == 0.13
+    assert resolve_metric_value(metrics, "pain_index_fraction_strategy_equity") == 0.12
+    assert resolve_metric_value(metrics, "pain_index_fraction_strategy_equity_mean") == 0.13
 
 
-def test_hard_stop_panic_close_drawdown_metrics_are_shared():
-    metric = "hard_stop_panic_close_loss_drawdown_pct_mean"
-
-    assert canonicalize_metric_name(metric) == metric
-    assert canonicalize_metric_name(f"usd_{metric}") == metric
-    assert resolve_metric_value({metric: 0.125}, metric) == 0.125
 
 
-def test_peak_recovery_days_strategy_eq_normalizes_to_recovery_max_alias():
-    specs, changed = normalize_scoring_entries(["peak_recovery_days_strategy_eq"])
-
-    assert changed
-    assert [(spec.metric, spec.goal) for spec in specs] == [
-        ("strategy_eq_recovery_days_max", "min")
-    ]
 
 
 @pytest.mark.parametrize("suffix", ["", "_mean", "_min", "_max", "_std", "_median"])
-def test_profit_ratio_alias_resolves_both_artifact_spellings(suffix):
-    alias = f"long_short_profit_ratio{suffix}"
-    canonical = f"pnl_ratio_long_short{suffix}"
-
-    assert canonicalize_metric_name(alias) == canonical
-    assert resolve_metric_value({alias: 0.3}, canonical) == 0.3
-    assert resolve_metric_value({canonical: 0.3}, alias) == 0.3
+def test_profit_ratio_current_name_preserves_outer_statistic(suffix):
+    current = f"short_net_profit_contribution_fraction{suffix}"
+    assert canonicalize_metric_name(current) == current
+    assert resolve_metric_value({current: 0.3}, current) == 0.3
+    assert resolve_metric_value({f"pnl_ratio_long_short{suffix}": 99.0}, current) is None
 
 
-def test_strategy_eq_recovery_max_resolves_legacy_peak_metric_value():
+def test_strategy_equity_recovery_lookup_preserves_current_statistic():
     metrics = {
-        "peak_recovery_days_strategy_eq": 12.5,
-        "peak_recovery_days_strategy_eq_mean": 9.0,
+        "peak_recovery_max_days_strategy_equity": 12.5,
+        "peak_recovery_max_days_strategy_equity_mean": 9.0,
     }
 
-    assert resolve_metric_value(metrics, "strategy_eq_recovery_days_max") == 12.5
-    assert resolve_metric_value(metrics, "strategy_eq_recovery_days_max_mean") == 9.0
+    assert resolve_metric_value(metrics, "peak_recovery_max_days_strategy_equity") == 12.5
+    assert resolve_metric_value(metrics, "peak_recovery_max_days_strategy_equity_mean") == 9.0
 
 
 def test_scoring_basis_preserves_inherit_named_and_explicit_reducer_scenarios():
     specs, _ = normalize_scoring_entries(
         [
-            {"metric": "adg_strategy_eq", "goal": "max"},
+            {"metric": "cagr_fraction_strategy_equity", "goal": "max"},
             {
-                "metric": "strategy_eq_underwater_pct_mean",
+                "metric": "pain_index_fraction_strategy_equity",
                 "goal": "min",
                 "scenario": " stress ",
             },
             {
-                "metric": "strategy_eq_recovery_days_max",
+                "metric": "peak_recovery_max_days_strategy_equity",
                 "goal": "min",
                 "scenario": None,
                 "aggregate": " MAX ",
@@ -151,16 +79,16 @@ def test_scoring_basis_preserves_inherit_named_and_explicit_reducer_scenarios():
 
     assert specs[0].scenario is ScenarioSelection.INHERIT
     assert specs[0].to_config() == {
-        "metric": "adg_strategy_eq",
+        "metric": "cagr_fraction_strategy_equity",
         "goal": "max",
     }
     assert specs[1].to_config() == {
-        "metric": "strategy_eq_underwater_pct_mean",
+        "metric": "pain_index_fraction_strategy_equity",
         "goal": "min",
         "scenario": "stress",
     }
     assert specs[2].to_config() == {
-        "metric": "strategy_eq_recovery_days_max",
+        "metric": "peak_recovery_max_days_strategy_equity",
         "goal": "min",
         "scenario": None,
         "reducer": "max",
@@ -170,23 +98,23 @@ def test_scoring_basis_preserves_inherit_named_and_explicit_reducer_scenarios():
 def test_scoring_basis_resolves_omitted_and_null_scenario_in_both_default_directions():
     reducer_cfg = {
         "default": "mean",
-        "strategy_eq_recovery_days_max": "max",
+        "peak_recovery_max_days_strategy_equity": "max",
     }
     specs, _ = normalize_scoring_entries(
         [
-            {"metric": "adg_strategy_eq", "goal": "max"},
+            {"metric": "cagr_fraction_strategy_equity", "goal": "max"},
             {
-                "metric": "strategy_eq_underwater_pct_mean",
+                "metric": "pain_index_fraction_strategy_equity",
                 "goal": "min",
                 "scenario": None,
             },
             {
-                "metric": "strategy_eq_recovery_days_max",
+                "metric": "peak_recovery_max_days_strategy_equity",
                 "goal": "min",
                 "scenario": None,
             },
             {
-                "metric": "position_held_days_max",
+                "metric": "position_held_max_days",
                 "goal": "min",
                 "scenario": "stress",
             },
@@ -234,7 +162,7 @@ def test_scoring_basis_resolves_omitted_and_null_scenario_in_both_default_direct
     [
         (
             {
-                "metric": "adg_strategy_eq",
+                "metric": "cagr_fraction_strategy_equity",
                 "goal": "max",
                 "aggregate": "mean",
                 "stat": "max",
@@ -243,7 +171,7 @@ def test_scoring_basis_resolves_omitted_and_null_scenario_in_both_default_direct
         ),
         (
             {
-                "metric": "adg_strategy_eq",
+                "metric": "cagr_fraction_strategy_equity",
                 "goal": "max",
                 "scenario": "base",
                 "aggregate": "mean",
@@ -251,11 +179,11 @@ def test_scoring_basis_resolves_omitted_and_null_scenario_in_both_default_direct
             "cannot set both",
         ),
         (
-            {"metric": "adg_strategy_eq", "goal": "max", "scenario": ""},
+            {"metric": "cagr_fraction_strategy_equity", "goal": "max", "scenario": ""},
             "non-empty scenario",
         ),
         (
-            {"metric": "adg_strategy_eq", "goal": "max", "aggregate": "p95"},
+            {"metric": "cagr_fraction_strategy_equity", "goal": "max", "aggregate": "p95"},
             "must be one of",
         ),
     ],
@@ -267,7 +195,7 @@ def test_scoring_basis_rejects_ambiguous_or_unknown_fields(entry, match):
 
 def test_scoring_reducer_override_requires_effective_suite_scenario():
     specs, _ = normalize_scoring_entries(
-        [{"metric": "adg_strategy_eq", "goal": "max", "aggregate": "max"}]
+        [{"metric": "cagr_fraction_strategy_equity", "goal": "max", "aggregate": "max"}]
     )
 
     with pytest.raises(ValueError, match="set scenario to null"):
@@ -278,20 +206,241 @@ def test_scoring_reducer_override_requires_effective_suite_scenario():
         )
 
 
-@pytest.mark.parametrize("metric", ["n_days", "fills_analysis_duration_days"])
-def test_duration_aliases_load_with_default_max_objective(metric):
-    from config import prepare_config
-    from config_utils import get_template_config
-
-    config = get_template_config()
-    config["optimize"]["scoring"] = [metric]
-    prepared = prepare_config(config, verbose=False)
-    assert prepared["optimize"]["scoring"] == [{"metric": "n_days", "goal": "max"}]
-    assert default_objective_goal(metric) == "max"
 
 
-def test_position_held_time_weighted_metric_defaults_to_minimize():
-    specs, _ = normalize_scoring_entries(["position_held_time_weighted_mean_hours"])
+@pytest.mark.parametrize("metric", ["position_held_time_weighted_mean_hours", "fills_gap_time_weighted_mean_hours"])
+def test_time_weighted_duration_metric_defaults_to_minimize(metric):
+    specs, _ = normalize_scoring_entries([metric])
     assert [(spec.metric, spec.goal) for spec in specs] == [
-        ("position_held_time_weighted_mean_hours", "min")
+        (metric, "min")
     ]
+
+
+@pytest.mark.parametrize("old", ["strategy_eq_underwater_pct_mean", "strategy_eq_underwater_pct_median"])
+@pytest.mark.parametrize("object_form", [False, True])
+def test_removed_underwater_metrics_are_rejected_without_aliases(old, object_form):
+    entry = {"metric": old, "goal": "min"} if object_form else old
+    with pytest.raises(ValueError, match="unknown or retired"):
+        normalize_scoring_entries([entry])
+
+
+@pytest.mark.parametrize('old', ['strategy_eq_underwater_pct_mean', 'strategy_eq_underwater_pct_median'])
+@pytest.mark.parametrize('surface', ['limit', 'reducer'])
+def test_removed_underwater_metrics_are_rejected_in_limits_and_reducers(old, surface):
+    from config.limits import normalize_limit_entries
+    from config.reducers import reducer_mapping_from_aliases
+    with pytest.raises(ValueError, match='unknown or retired'):
+        if surface == 'limit':
+            normalize_limit_entries([{'metric': old, 'penalize_if': 'greater_than', 'value': .1}])
+        else:
+            reducer_mapping_from_aliases({'reducer': {old: 'mean'}}, path='backtest')
+
+
+def test_recommended_roles_come_from_native_catalog_without_limiting_explicit_goals():
+    from config.metrics import CORE_METRIC_CATALOG
+    for name, field in CORE_METRIC_CATALOG.items():
+        expected={"maximize":"max","minimize":"min","limit":None}[field["role"]]
+        assert default_objective_goal(name)==expected
+        for goal in ("min","max"):
+            assert normalize_scoring_entries([{"metric":name,"goal":goal}])[0][0].goal==goal
+
+
+CAGR = "cagr_fraction_strategy_equity"
+
+
+def test_same_metric_with_distinct_reducers_is_accepted_and_keyed():
+    from config.scoring import objective_keys, objective_spec_by_key
+
+    specs, _ = normalize_scoring_entries(
+        [
+            {"metric": CAGR, "goal": "max", "reducer": "mean"},
+            {"metric": CAGR, "goal": "max", "reducer": "min"},
+            "ulcer_index_fraction_strategy_equity",
+        ]
+    )
+    assert objective_keys(specs) == [
+        f"{CAGR}.mean",
+        f"{CAGR}.min",
+        "ulcer_index_fraction_strategy_equity",
+    ]
+    assert objective_spec_by_key(specs)[f"{CAGR}.min"].reducer == "min"
+
+
+def test_same_metric_with_distinct_scenarios_and_mixed_reducer():
+    from config.scoring import objective_keys
+
+    specs, _ = normalize_scoring_entries(
+        [
+            {"metric": CAGR, "goal": "max", "scenario": "base"},
+            {"metric": CAGR, "goal": "max", "scenario": "stress"},
+            {"metric": CAGR, "goal": "max", "scenario": None, "reducer": "min"},
+        ]
+    )
+    assert objective_keys(specs) == [f"{CAGR}@base", f"{CAGR}@stress", f"{CAGR}.min"]
+
+
+def test_single_occurrence_keys_stay_bare_with_explicit_basis():
+    from config.scoring import objective_key, objective_keys
+
+    specs, _ = normalize_scoring_entries(
+        [
+            {"metric": CAGR, "goal": "max", "reducer": "min"},
+            {"metric": "omega_ratio_strategy_equity", "goal": "max", "scenario": "base"},
+        ]
+    )
+    assert objective_keys(specs) == [CAGR, "omega_ratio_strategy_equity"]
+    assert objective_key(specs[0], specs) == CAGR
+
+
+@pytest.mark.parametrize(
+    "ambiguous",
+    [
+        {"metric": CAGR, "goal": "max"},
+        {"metric": CAGR, "goal": "max", "scenario": None},
+    ],
+)
+def test_repeated_metric_requires_explicit_basis_on_every_entry(ambiguous):
+    with pytest.raises(ValueError, match="without an explicit basis"):
+        normalize_scoring_entries(
+            [{"metric": CAGR, "goal": "max", "reducer": "min"}, ambiguous]
+        )
+
+
+def test_repeated_metric_conflicting_goal_on_same_basis_is_rejected():
+    with pytest.raises(ValueError, match="conflicts with another objective"):
+        normalize_scoring_entries(
+            [
+                {"metric": CAGR, "goal": "max", "reducer": "min"},
+                {"metric": CAGR, "goal": "min", "reducer": "min"},
+            ]
+        )
+
+
+def test_inherited_and_null_scenario_share_a_reducer_basis():
+    with pytest.raises(ValueError, match="same basis"):
+        normalize_scoring_entries(
+            [
+                {"metric": CAGR, "goal": "max", "reducer": "min"},
+                {"metric": CAGR, "goal": "max", "reducer": "min", "scenario": None},
+            ]
+        )
+
+
+def test_exact_duplicates_are_deduplicated():
+    entry = {"metric": CAGR, "goal": "max", "reducer": "min"}
+    specs, _ = normalize_scoring_entries(
+        [entry, dict(entry), {"metric": CAGR, "goal": "max", "reducer": "mean"}]
+    )
+    assert [spec.reducer for spec in specs] == ["min", "mean"]
+    retained, _ = normalize_scoring_entries([entry, dict(entry)], dedupe=False)
+    assert len(retained) == 2
+
+
+def test_repeated_metric_scenario_labels_reject_commas():
+    with pytest.raises(ValueError, match="must not contain ','"):
+        normalize_scoring_entries(
+            [
+                {"metric": CAGR, "goal": "max", "scenario": "a,b"},
+                {"metric": CAGR, "goal": "max", "reducer": "min"},
+            ]
+        )
+    # A single-occurrence label keeps its existing behavior.
+    normalize_scoring_entries([{"metric": CAGR, "goal": "max", "scenario": "a,b"}])
+
+
+@pytest.mark.parametrize(
+    "key, parsed",
+    [
+        (CAGR, (CAGR, None, None)),
+        (f"{CAGR}.min", (CAGR, "min", None)),
+        (f"{CAGR}@base", (CAGR, None, "base")),
+        (f"{CAGR}@bull.2024=x", (CAGR, None, "bull.2024=x")),
+        (f"{CAGR}.unknown", (f"{CAGR}.unknown", None, None)),
+        ("not_a_metric.min", ("not_a_metric.min", None, None)),
+        (f"{CAGR}@", (f"{CAGR}@", None, None)),
+    ],
+)
+def test_parse_objective_key(key, parsed):
+    from config.scoring import parse_objective_key
+
+    assert parse_objective_key(key) == parsed
+
+
+def test_objective_spec_by_metric_rejects_multi_basis_scoring():
+    from config.scoring import objective_spec_by_metric
+
+    scoring = [
+        {"metric": CAGR, "goal": "max", "reducer": "mean"},
+        {"metric": CAGR, "goal": "max", "reducer": "min"},
+    ]
+    with pytest.raises(ValueError, match="objective_spec_by_key"):
+        objective_spec_by_metric(scoring)
+    assert set(objective_spec_by_metric([scoring[0]])) == {CAGR}
+
+
+def test_keyed_specs_preserve_qualified_keys_for_subsets():
+    from config.scoring import keyed_objective_specs, objective_keys, spec_objective_key
+
+    specs, _ = normalize_scoring_entries(
+        [
+            {"metric": CAGR, "goal": "max", "reducer": "mean"},
+            {"metric": CAGR, "goal": "max", "reducer": "min"},
+        ]
+    )
+    keyed = keyed_objective_specs(specs)
+    assert objective_keys(keyed[1:]) == [f"{CAGR}.min"]
+    assert spec_objective_key(keyed[0]) == f"{CAGR}.mean"
+    assert spec_objective_key(specs[0]) == CAGR
+
+
+def test_objective_keys_honor_carried_keys_in_mixed_lists():
+    from config.scoring import KeyedObjectiveSpec, ObjectiveSpec, objective_keys
+
+    metric = "cagr_fraction_strategy_equity"
+    keyed = KeyedObjectiveSpec(metric=metric, goal="max", reducer="min", key=f"{metric}.min")
+    plain = ObjectiveSpec(metric="drawdown_max_fraction_strategy_equity", goal="min")
+    assert objective_keys([keyed, plain]) == [f"{metric}.min", plain.metric]
+    assert objective_keys([plain, keyed]) == [plain.metric, f"{metric}.min"]
+
+
+def test_canonical_objective_key_normalizes_reducer_spelling():
+    from config.scoring import canonical_objective_key
+
+    metric = "cagr_fraction_strategy_equity"
+    assert canonical_objective_key(f"{metric}.MIN") == f"{metric}.min"
+    assert canonical_objective_key(f" {metric}@Bull ") == f"{metric}@Bull"
+    assert canonical_objective_key(metric) == metric
+    assert canonical_objective_key("unknown.MIN") == "unknown.MIN"
+
+
+def test_keyed_objective_specs_qualify_plain_entry_against_keyed_entries():
+    from config.scoring import KeyedObjectiveSpec, ObjectiveSpec, keyed_objective_specs
+
+    metric = "cagr_fraction_strategy_equity"
+    keyed = KeyedObjectiveSpec(metric=metric, goal="max", reducer="min", key=f"{metric}.min")
+    plain = ObjectiveSpec(metric=metric, goal="max", reducer="max")
+    assert [spec.key for spec in keyed_objective_specs([keyed, plain])] == [
+        f"{metric}.min",
+        f"{metric}.max",
+    ]
+    assert [spec.key for spec in keyed_objective_specs([plain, keyed])] == [
+        f"{metric}.max",
+        f"{metric}.min",
+    ]
+
+
+def test_extract_objective_specs_preserves_carried_keys():
+    from config.scoring import (
+        KeyedObjectiveSpec,
+        extract_objective_specs,
+        objective_keys,
+    )
+
+    metric = "cagr_fraction_strategy_equity"
+    keyed = KeyedObjectiveSpec(metric=metric, goal="max", reducer="min", key=f"{metric}.MIN")
+    specs = extract_objective_specs([keyed])
+    assert isinstance(specs[0], KeyedObjectiveSpec)
+    assert specs[0].key == f"{metric}.min"
+    assert objective_keys(specs) == [f"{metric}.min"]
+    # The authored objective is unchanged; only the selection key is carried.
+    assert specs[0].to_config() == {"metric": metric, "goal": "max", "reducer": "min"}

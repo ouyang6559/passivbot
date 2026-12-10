@@ -126,7 +126,7 @@ def main() -> None:
         args.notify_mode or ("file" if args.notify_config else "off"),
         args.notify_config or "disabled",
     )
-    web.run_app(app, host=args.host, port=args.port)
+    web.run_app(app, host=args.host, port=args.port, access_log=None)
 
 
 if __name__ == "__main__":

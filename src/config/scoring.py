@@ -2,13 +2,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import math
 from typing import Any, Iterable, Sequence
 
 from .access import require_config_dict
 from .limits import resolve_reducer_mode
 from .log_output import log_config_message
-from .metrics import canonicalize_metric_name
-from .reducers import REDUCER_ALIASES, normalize_reducer, reducer_from_aliases
+from .metrics import (
+    canonicalize_metric_name,
+    reject_retired_metric,
+    CORE_METRIC_CATALOG,
+    KNOWN_METRICS,
+    metric_base_name,
+)
+from .reducers import (
+    REDUCER_ALIASES,
+    SUPPORTED_REDUCERS,
+    normalize_reducer,
+    reducer_from_aliases,
+)
 
 OBJECTIVE_GOALS = ("min", "max")
 SCORING_ENTRY_FIELDS = {"metric", "goal", "scenario", *REDUCER_ALIASES}
@@ -19,156 +31,9 @@ class ScenarioSelection(Enum):
 
 
 DEFAULT_OBJECTIVE_GOALS = {
-    "n_days": "max",
-    "positions_held_per_day": "min",
-    "positions_held_per_day_w": "min",
-    "position_held_time_weighted_mean_hours": "min",
-    "position_held_hours_mean": "min",
-    "position_held_hours_max": "min",
-    "position_held_hours_median": "min",
-    "position_unchanged_hours_max": "min",
-    "entry_interval_hours_mean": "min",
-    "entry_interval_hours_median": "min",
-    "entry_interval_hours_p95": "min",
-    "entry_interval_hours_p99": "min",
-    "entry_interval_hours_max": "min",
-    "fills_active_days_count": "max",
-    "fills_active_days_ratio": "max",
-    "fills_active_symbols_count": "max",
-    "fills_count": "max",
-    "fills_count_close": "max",
-    "fills_count_entry": "max",
-    "fills_count_long": "max",
-    "fills_count_short": "max",
-    "fills_gap_longest_days": "min",
-    "fills_gap_mean_hours": "min",
-    "fills_gap_median_hours": "min",
-    "fills_gap_p95_hours": "min",
-    "fills_gap_p99_hours": "min",
-    "fills_gap_time_weighted_mean_hours": "min",
-    "fills_per_day": "max",
-    "fills_per_day_close": "max",
-    "fills_per_day_entry": "max",
-    "fills_per_day_long": "max",
-    "fills_per_day_per_position_slot": "max",
-    "fills_per_day_per_position_slot_long": "max",
-    "fills_per_day_per_position_slot_short": "max",
-    "fills_per_day_short": "max",
-    "fills_top_symbol_share": "min",
-    "backtest_completion_ratio": "max",
-    "high_exposure_hours_mean_long": "min",
-    "high_exposure_hours_max_long": "min",
-    "high_exposure_hours_mean_short": "min",
-    "high_exposure_hours_max_short": "min",
-    "adg_pnl": "max",
-    "adg_pnl_w": "max",
-    "gain_strategy_eq": "max",
-    "adg_strategy_eq": "max",
-    "adg_rolling_hmean_strategy_eq": "max",
-    "adg_time_integrated_strategy_eq": "max",
-    "positive_gain_participation_strategy_eq": "max",
-    "mdg_strategy_eq": "max",
-    "sharpe_ratio_strategy_eq": "max",
-    "sortino_ratio_strategy_eq": "max",
-    "omega_ratio_strategy_eq": "max",
-    "expected_shortfall_1pct_strategy_eq": "min",
-    "calmar_ratio_strategy_eq": "max",
-    "sterling_ratio_strategy_eq": "max",
-    "adg_strategy_eq_w": "max",
-    "mdg_strategy_eq_w": "max",
-    "sharpe_ratio_strategy_eq_w": "max",
-    "sortino_ratio_strategy_eq_w": "max",
-    "omega_ratio_strategy_eq_w": "max",
-    "calmar_ratio_strategy_eq_w": "max",
-    "sterling_ratio_strategy_eq_w": "max",
-    "drawdown_worst_strategy_eq": "min",
-    "drawdown_worst_strategy_eq_long": "min",
-    "drawdown_worst_strategy_eq_short": "min",
-    "drawdown_worst_ema_strategy_eq": "min",
-    "drawdown_worst_ema_strategy_eq_long": "min",
-    "drawdown_worst_ema_strategy_eq_short": "min",
-    "drawdown_worst_mean_1pct_ema_strategy_eq": "min",
-    "drawdown_worst_mean_1pct_ema_strategy_eq_long": "min",
-    "drawdown_worst_mean_1pct_ema_strategy_eq_short": "min",
-    "drawdown_worst_mean_1pct_strategy_eq": "min",
-    "drawdown_worst_mean_1pct_strategy_eq_long": "min",
-    "drawdown_worst_mean_1pct_strategy_eq_short": "min",
-    "strategy_eq_underwater_pct_mean": "min",
-    "strategy_eq_underwater_pct_median": "min",
-    "strategy_eq_recovery_days_mean": "min",
-    "strategy_eq_recovery_days_median": "min",
-    "strategy_eq_recovery_days_p95": "min",
-    "strategy_eq_recovery_days_p99": "min",
-    "strategy_eq_recovery_days_mean_worst_5pct": "min",
-    "strategy_eq_recovery_days_mean_worst_1pct": "min",
-    "strategy_eq_recovery_days_max": "min",
-    "peak_recovery_hours_strategy_eq": "min",
-    "peak_recovery_hours_strategy_eq_long": "min",
-    "peak_recovery_hours_strategy_eq_short": "min",
-    "peak_recovery_days_strategy_eq_long": "min",
-    "peak_recovery_days_strategy_eq_short": "min",
-    "mdg_pnl": "max",
-    "mdg_pnl_w": "max",
-    "sharpe_ratio_pnl": "max",
-    "sharpe_ratio_pnl_w": "max",
-    "sortino_ratio_pnl": "max",
-    "sortino_ratio_pnl_w": "max",
-    "adg": "max",
-    "adg_per_exposure_long": "max",
-    "adg_per_exposure_short": "max",
-    "adg_w": "max",
-    "adg_w_per_exposure_long": "max",
-    "adg_w_per_exposure_short": "max",
-    "calmar_ratio": "max",
-    "calmar_ratio_w": "max",
-    "drawdown_worst": "min",
-    "drawdown_worst_mean_1pct": "min",
-    "equity_balance_diff_neg_max": "min",
-    "equity_balance_diff_neg_mean": "min",
-    "equity_balance_diff_pos_max": "min",
-    "equity_balance_diff_pos_mean": "min",
-    "paper_loss_ratio": "max",
-    "paper_loss_mean_ratio": "max",
-    "exposure_ratio": "max",
-    "exposure_mean_ratio": "max",
-    "equity_choppiness": "min",
-    "equity_choppiness_w": "min",
-    "equity_jerkiness": "min",
-    "equity_jerkiness_w": "min",
-    "peak_recovery_hours_equity": "min",
-    "expected_shortfall_1pct": "min",
-    "exponential_fit_error": "min",
-    "exponential_fit_error_w": "min",
-    "gain": "max",
-    "gain_per_exposure_long": "max",
-    "gain_per_exposure_short": "max",
-    "loss_profit_ratio": "min",
-    "loss_profit_ratio_w": "min",
-    "mdg": "max",
-    "mdg_per_exposure_long": "max",
-    "mdg_per_exposure_short": "max",
-    "mdg_w": "max",
-    "mdg_w_per_exposure_long": "max",
-    "mdg_w_per_exposure_short": "max",
-    "omega_ratio": "max",
-    "omega_ratio_w": "max",
-    "sharpe_ratio": "max",
-    "sharpe_ratio_w": "max",
-    "sortino_ratio": "max",
-    "sortino_ratio_w": "max",
-    "sterling_ratio": "max",
-    "sterling_ratio_w": "max",
-    "paper_loss_ratio_w": "max",
-    "paper_loss_mean_ratio_w": "max",
-    "exposure_ratio_w": "max",
-    "exposure_mean_ratio_w": "max",
-    "total_wallet_exposure_max": "min",
-    "total_wallet_exposure_mean": "min",
-    "total_wallet_exposure_median": "min",
-    "volume_pct_per_day_avg": "max",
-    "volume_pct_per_day_avg_w": "max",
-    "entry_initial_balance_pct_long": "max",
-    "entry_initial_balance_pct_short": "max",
+    name: {"maximize": "max", "minimize": "min"}[item["role"]]
+    for name, item in CORE_METRIC_CATALOG.items()
+    if item["role"] != "limit"
 }
 
 
@@ -193,6 +58,17 @@ class ObjectiveSpec:
 
 
 @dataclass(frozen=True)
+class KeyedObjectiveSpec(ObjectiveSpec):
+    """An objective spec carrying its canonical key within its original scoring list.
+
+    Selection tools address objectives by key; a subset of a multi-basis scoring list keeps
+    the qualified keys it had in the full list.
+    """
+
+    key: str = ""
+
+
+@dataclass(frozen=True)
 class ObjectiveBasis:
     scenario: str | None
     reducer: str | None
@@ -210,7 +86,9 @@ def _normalize_scenario(value: Any, *, path: str) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise ValueError(f"{path} must be a scenario label string or null, got {value!r}")
+        raise ValueError(
+            f"{path} must be a scenario label string or null, got {value!r}"
+        )
     scenario = value.strip()
     if not scenario:
         raise ValueError(f"{path} must be a non-empty scenario label or null")
@@ -218,16 +96,7 @@ def _normalize_scenario(value: Any, *, path: str) -> str | None:
 
 
 def default_objective_goal(metric: str) -> str | None:
-    canonical = canonicalize_metric_name(metric)
-    goal = DEFAULT_OBJECTIVE_GOALS.get(canonical) or DEFAULT_OBJECTIVE_GOALS.get(str(metric).strip())
-    if goal is not None:
-        return goal
-    if canonical.endswith(("_usd", "_btc")):
-        base_metric = canonical.rsplit("_", 1)[0]
-        goal = DEFAULT_OBJECTIVE_GOALS.get(base_metric)
-        if goal is not None:
-            return goal
-    return None
+    return DEFAULT_OBJECTIVE_GOALS.get(metric_base_name(metric))
 
 
 def _normalize_spec(
@@ -237,6 +106,9 @@ def _normalize_spec(
     unknown_goal: str,
 ) -> tuple[ObjectiveSpec, bool]:
     if isinstance(item, ObjectiveSpec):
+        reject_retired_metric(
+            item.metric, path=f"config.optimize.scoring[{index}].metric"
+        )
         scenario = item.scenario
         if scenario is not ScenarioSelection.INHERIT:
             scenario = _normalize_scenario(
@@ -245,7 +117,9 @@ def _normalize_spec(
             )
         spec = ObjectiveSpec(
             metric=canonicalize_metric_name(item.metric),
-            goal=_normalize_goal(item.goal, path=f"config.optimize.scoring[{index}].goal"),
+            goal=_normalize_goal(
+                item.goal, path=f"config.optimize.scoring[{index}].goal"
+            ),
             scenario=scenario,
             reducer=normalize_reducer(
                 item.reducer,
@@ -257,12 +131,25 @@ def _normalize_spec(
                 f"config.optimize.scoring[{index}] cannot set both a named scenario "
                 "and reducer"
             )
+        carried_key = getattr(item, "key", "")
+        if carried_key:
+            # A keyed spec keeps the key it had in its original scoring list.
+            spec = KeyedObjectiveSpec(
+                metric=spec.metric,
+                goal=spec.goal,
+                scenario=spec.scenario,
+                reducer=spec.reducer,
+                key=canonical_objective_key(carried_key),
+            )
         return spec, False
 
     if isinstance(item, str):
+        reject_retired_metric(item, path=f"config.optimize.scoring[{index}]")
         metric = canonicalize_metric_name(item.strip())
         if not metric:
-            raise ValueError(f"config.optimize.scoring[{index}] must be a non-empty metric name")
+            raise ValueError(
+                f"config.optimize.scoring[{index}] must be a non-empty metric name"
+            )
         goal = default_objective_goal(metric)
         if goal is None:
             if unknown_goal == "error":
@@ -280,9 +167,14 @@ def _normalize_spec(
                 f"config.optimize.scoring[{index}] has unknown field(s): "
                 f"{', '.join(unknown_fields)}"
             )
+        reject_retired_metric(
+            item.get("metric", ""), path=f"config.optimize.scoring[{index}].metric"
+        )
         metric = canonicalize_metric_name(str(item.get("metric", "")).strip())
         if not metric:
-            raise ValueError(f"config.optimize.scoring[{index}].metric must be a non-empty string")
+            raise ValueError(
+                f"config.optimize.scoring[{index}].metric must be a non-empty string"
+            )
         raw_goal = item.get("goal")
         if raw_goal is None:
             goal = default_objective_goal(metric)
@@ -293,7 +185,9 @@ def _normalize_spec(
                     )
                 goal = unknown_goal
         else:
-            goal = _normalize_goal(raw_goal, path=f"config.optimize.scoring[{index}].goal")
+            goal = _normalize_goal(
+                raw_goal, path=f"config.optimize.scoring[{index}].goal"
+            )
         scenario = (
             _normalize_scenario(
                 item.get("scenario"),
@@ -311,17 +205,88 @@ def _normalize_spec(
                 f"config.optimize.scoring[{index}] cannot set both a named scenario "
                 "and reducer"
             )
-        return ObjectiveSpec(
-            metric=metric,
-            goal=goal,
-            scenario=scenario,
-            reducer=reducer,
-        ), False
+        return (
+            ObjectiveSpec(
+                metric=metric,
+                goal=goal,
+                scenario=scenario,
+                reducer=reducer,
+            ),
+            False,
+        )
 
     raise ValueError(
         "config.optimize.scoring entries must be strings or objects like "
         "{metric: ..., goal: min|max, scenario: label|null, reducer: mean|min|max|std|median}"
     )
+
+
+def objective_identity(spec: ObjectiveSpec) -> tuple[str, str | None, str | None]:
+    """Return the authored ``(metric, scenario, reducer)`` identity of an objective.
+
+    An inherited scenario and an explicit null scenario share an identity when they use the
+    same reducer: the inherited form either resolves to that same suite basis or is invalid.
+    """
+    scenario = spec.scenario if isinstance(spec.scenario, str) else None
+    return spec.metric, scenario, spec.reducer
+
+
+def _repeated_metrics(specs: Iterable[ObjectiveSpec]) -> set[str]:
+    distinct: dict[str, set[ObjectiveSpec]] = {}
+    for spec in specs:
+        distinct.setdefault(spec.metric, set()).add(spec)
+    return {metric for metric, items in distinct.items() if len(items) > 1}
+
+
+def _validate_objective_bases(specs: Sequence[ObjectiveSpec]) -> None:
+    """Enforce the explicit-basis rule for metrics scored from more than one basis."""
+
+    seen: dict[tuple[str, str | None, str | None], tuple[int, ObjectiveSpec]] = {}
+    for idx, spec in enumerate(specs):
+        identity = objective_identity(spec)
+        previous = seen.get(identity)
+        if previous is not None and previous[1] != spec:
+            raise ValueError(
+                f"config.optimize.scoring[{idx}] conflicts with another objective for "
+                f"{spec.metric!r} on the same basis (config.optimize.scoring[{previous[0]}])"
+            )
+        seen.setdefault(identity, (idx, spec))
+    repeated = _repeated_metrics(specs)
+    for idx, spec in enumerate(specs):
+        if spec.metric not in repeated:
+            continue
+        if not isinstance(spec.scenario, str) and spec.reducer is None:
+            raise ValueError(
+                f"config.optimize.scoring[{idx}] conflicts with another objective for "
+                f"{spec.metric!r}: it repeats the metric without an explicit basis; when a "
+                "metric is scored more than once, every entry for it must set either a named "
+                "scenario or a reducer"
+            )
+        if isinstance(spec.scenario, str) and "," in spec.scenario:
+            raise ValueError(
+                f"config.optimize.scoring[{idx}].scenario {spec.scenario!r} for repeated "
+                f"metric {spec.metric!r} must not contain ','"
+            )
+
+
+def require_suite_for_scenario_objectives(
+    specs: Sequence[ObjectiveSpec],
+    *,
+    remedy: str = "enable the optimizer suite or remove the scenario selector",
+) -> None:
+    """Reject objectives that select a named scenario outside suite evaluation.
+
+    Without a suite there is one scenario-less result, so a named-scenario objective would
+    silently score the exchange reduction under a scenario label.
+    """
+
+    for idx, spec in enumerate(specs):
+        if isinstance(spec.scenario, str):
+            raise ValueError(
+                f"scenario-specific scoring objective on {spec.metric!r} requires suite "
+                f"mode (config.optimize.scoring[{idx}] selects scenario "
+                f"{spec.scenario!r}); {remedy}."
+            )
 
 
 def normalize_scoring_entries(
@@ -330,6 +295,12 @@ def normalize_scoring_entries(
     dedupe: bool = True,
     unknown_goal: str = "error",
 ) -> tuple[list[ObjectiveSpec], bool]:
+    """Normalize scoring entries.
+
+    The same metric may appear more than once when each entry selects a distinct explicit
+    basis (a named scenario or a reducer). Exact duplicates are removed when ``dedupe`` is
+    true; entries sharing a basis with a different goal are rejected.
+    """
     if scoring is None:
         return [], False
     if not isinstance(scoring, (list, tuple)):
@@ -338,18 +309,23 @@ def normalize_scoring_entries(
         )
     normalized: list[ObjectiveSpec] = []
     changed = False
-    seen_metrics: set[str] = set()
+    seen_specs: set[ObjectiveSpec] = set()
     for idx, item in enumerate(scoring):
-        spec, converted_legacy = _normalize_spec(item, index=idx, unknown_goal=unknown_goal)
+        spec, converted_legacy = _normalize_spec(
+            item, index=idx, unknown_goal=unknown_goal
+        )
         changed = changed or converted_legacy or not isinstance(item, ObjectiveSpec)
-        if dedupe and spec.metric in seen_metrics:
+        if dedupe and spec in seen_specs:
             continue
         normalized.append(spec)
-        seen_metrics.add(spec.metric)
+        seen_specs.add(spec)
+    _validate_objective_bases(normalized)
     return normalized, changed
 
 
-def normalize_scoring_config(config: dict, *, verbose: bool = True, tracker=None) -> None:
+def normalize_scoring_config(
+    config: dict, *, verbose: bool = True, tracker=None
+) -> None:
     optimize_cfg = require_config_dict(config, "optimize")
     before = optimize_cfg.get("scoring", [])
     normalized, changed = normalize_scoring_entries(before, unknown_goal="error")
@@ -380,10 +356,15 @@ def objective_metric_names(config_or_scoring: Any) -> list[str]:
 
 
 def objective_goal_map(config_or_scoring: Any) -> dict[str, str]:
-    return {spec.metric: spec.goal for spec in extract_objective_specs(config_or_scoring)}
+    """Map canonical objective keys to goals."""
+
+    specs = extract_objective_specs(config_or_scoring)
+    return {key: spec.goal for key, spec in zip(objective_keys(specs), specs)}
 
 
 def objective_index_map(config_or_scoring: Any) -> dict[str, list[int]]:
+    """Map each base metric to every objective index that scores it."""
+
     mapping: dict[str, list[int]] = {}
     for idx, spec in enumerate(extract_objective_specs(config_or_scoring)):
         mapping.setdefault(spec.metric, []).append(idx)
@@ -391,7 +372,136 @@ def objective_index_map(config_or_scoring: Any) -> dict[str, list[int]]:
 
 
 def objective_spec_by_metric(config_or_scoring: Any) -> dict[str, ObjectiveSpec]:
-    return {spec.metric: spec for spec in extract_objective_specs(config_or_scoring)}
+    """Map metrics to specs; only valid when no metric is scored from more than one basis.
+
+    Callers that may see multi-basis scoring use :func:`objective_spec_by_key`.
+    """
+
+    specs = extract_objective_specs(config_or_scoring)
+    repeated = _repeated_metrics(specs)
+    if repeated:
+        raise ValueError(
+            "objective_spec_by_metric is ambiguous for metrics scored from more than one "
+            f"basis ({', '.join(sorted(repeated))}); use objective_spec_by_key"
+        )
+    return {spec.metric: spec for spec in specs}
+
+
+def objective_key(spec: ObjectiveSpec, specs: Sequence[ObjectiveSpec]) -> str:
+    """Return the canonical disambiguated key of ``spec`` within ``specs``.
+
+    A metric scored once keeps its bare name. A metric scored from several bases is keyed as
+    ``metric.reducer`` or ``metric@scenario``.
+    """
+
+    if getattr(spec, "key", ""):
+        return spec.key
+    if spec.metric not in _repeated_metrics(specs):
+        return spec.metric
+    if isinstance(spec.scenario, str):
+        return f"{spec.metric}@{spec.scenario}"
+    if spec.reducer is not None:
+        return f"{spec.metric}.{spec.reducer}"
+    raise ValueError(
+        f"objective {spec.metric!r} is scored more than once and must set either a named "
+        "scenario or a reducer"
+    )
+
+
+def objective_keys(specs: Sequence[ObjectiveSpec]) -> list[str]:
+    """Return canonical objective keys, in scoring order."""
+
+    specs = list(specs)
+    repeated = _repeated_metrics(specs)
+    keys: list[str] = []
+    for spec in specs:
+        carried = getattr(spec, "key", "")
+        if carried:
+            keys.append(carried)
+        elif spec.metric not in repeated:
+            keys.append(spec.metric)
+        else:
+            keys.append(objective_key(spec, specs))
+    return keys
+
+
+def objective_spec_by_key(config_or_scoring: Any) -> dict[str, ObjectiveSpec]:
+    """Map canonical objective keys to their specs."""
+
+    if isinstance(config_or_scoring, (list, tuple)) and all(
+        isinstance(item, ObjectiveSpec) for item in config_or_scoring
+    ):
+        specs = list(config_or_scoring)
+    else:
+        specs = extract_objective_specs(config_or_scoring)
+    return dict(zip(objective_keys(specs), specs))
+
+
+def spec_objective_key(spec: ObjectiveSpec) -> str:
+    """Return the carried key of a keyed spec, else the bare metric."""
+
+    return getattr(spec, "key", "") or spec.metric
+
+
+def keyed_objective_specs(specs: Sequence[ObjectiveSpec]) -> list[KeyedObjectiveSpec]:
+    """Attach canonical keys to specs; specs that already carry a key keep it."""
+
+    specs = list(specs)
+    # Unkeyed specs are qualified against the full list, keyed entries included, so a
+    # metric scored once by a keyed spec and once by a plain spec keys both entries.
+    keyed: list[KeyedObjectiveSpec] = []
+    for spec, key in zip(specs, objective_keys(specs)):
+        if isinstance(spec, KeyedObjectiveSpec) and spec.key == key:
+            keyed.append(spec)
+        else:
+            keyed.append(
+                KeyedObjectiveSpec(
+                    metric=spec.metric,
+                    goal=spec.goal,
+                    scenario=spec.scenario,
+                    reducer=spec.reducer,
+                    key=key,
+                )
+            )
+    return keyed
+
+
+def parse_objective_key(key: str) -> tuple[str, str | None, str | None]:
+    """Split an objective key into ``(base_metric, reducer, scenario)``.
+
+    Accepts a bare metric, ``metric.reducer`` and ``metric@scenario``. Unrecognized keys are
+    returned unchanged as a bare name so callers can report them.
+    """
+
+    name = str(key).strip()
+    if "@" in name:
+        base, scenario = name.split("@", 1)
+        base = base.strip()
+        scenario = scenario.strip()
+        if base in KNOWN_METRICS and scenario:
+            return base, None, scenario
+    if "." in name:
+        base, reducer = name.rsplit(".", 1)
+        base = base.strip()
+        reducer = reducer.strip().lower()
+        if base in KNOWN_METRICS and reducer in SUPPORTED_REDUCERS:
+            return base, reducer, None
+    return name, None, None
+
+
+def canonical_objective_key(key: str) -> str:
+    """Return the canonical spelling of an objective key (lowercase reducer suffix).
+
+    ``metric.MIN`` and ``metric.min`` name the same objective; unrecognized keys are
+    returned stripped and otherwise unchanged.
+    """
+
+    base, reducer, scenario = parse_objective_key(key)
+    if scenario is not None:
+        return f"{base}@{scenario}"
+    if reducer is not None:
+        return f"{base}.{reducer}"
+    return base
 
 
 def resolve_objective_basis(
@@ -400,7 +510,11 @@ def resolve_objective_basis(
     default_scenario: str | None,
     reducer_cfg: dict[str, Any] | None,
 ) -> ObjectiveBasis:
-    scenario = default_scenario if spec.scenario is ScenarioSelection.INHERIT else spec.scenario
+    scenario = (
+        default_scenario
+        if spec.scenario is ScenarioSelection.INHERIT
+        else spec.scenario
+    )
     if scenario is not None:
         if spec.reducer is not None:
             raise ValueError(
@@ -413,22 +527,53 @@ def resolve_objective_basis(
     return ObjectiveBasis(scenario=None, reducer=reducer)
 
 
+def resolve_run_objective_bases(
+    specs: Sequence[ObjectiveSpec],
+    *,
+    suite_enabled: bool,
+    objective_scenario: Any = None,
+    reducer_cfg: dict[str, Any] | None = None,
+) -> list[ObjectiveBasis]:
+    """Resolve each scoring objective's basis from one optimization run's configuration.
+
+    Outside suite mode objectives reduce per exchange with their explicit reducer (or mean).
+    In suite mode an inherited scenario comes from ``optimize.objective_scenario`` and an
+    inherited reducer from the suite reducer configuration.
+    """
+
+    if not suite_enabled:
+        return [
+            ObjectiveBasis(scenario=None, reducer=spec.reducer or "mean") for spec in specs
+        ]
+    default_scenario = (
+        str(objective_scenario).strip() or None if objective_scenario is not None else None
+    )
+    return [
+        resolve_objective_basis(
+            spec,
+            default_scenario=default_scenario,
+            reducer_cfg=dict(reducer_cfg) if reducer_cfg else None,
+        )
+        for spec in specs
+    ]
+
+
 def to_engine_value(spec: ObjectiveSpec, raw_value: float) -> float:
-    return float(raw_value) * spec.engine_sign
+    value = float(raw_value)
+    if math.isnan(value):
+        raise ValueError("undefined objective cannot be adapted")
+    return (2.0 / math.pi) * math.atan(value * spec.engine_sign)
 
 
 def from_engine_value(spec: ObjectiveSpec, engine_value: float) -> float:
-    return float(engine_value) * spec.engine_sign
-
-
-def engine_space_fitness_weights(config_or_scoring: Any) -> tuple[float, ...]:
-    """
-    Shared optimizer fitness weights for engine-space objectives.
-
-    Engine-space values are already normalized so that lower is better for every
-    objective, regardless of the original raw metric goal.
-    """
-    return tuple(-1.0 for _ in extract_objective_specs(config_or_scoring))
+    value = float(engine_value)
+    if not math.isfinite(value) or abs(value) > 1:
+        raise ValueError("invalid adapted objective")
+    return (
+        math.copysign(math.inf, value)
+        if abs(value) == 1
+        else math.tan(value * math.pi / 2)
+    ) * spec.engine_sign
 
 
 def dominates_objectives(

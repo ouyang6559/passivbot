@@ -6,18 +6,11 @@
         "binance": "https://accounts.binance.com/register?ref=TII4B07C",
         "gateio": "https://www.gate.io/signup/AQCRUVTE",
         "hyperliquid": "https://app.hyperliquid.xyz/join/PASSIVBOT",
-        "defx": "https://app.defx.com/join/4DKR14",
         "kucoin": "https://www.kucoin.com/r/broker/CX8QZQJX",
         "weex": "https://www.weex.com/en/register?vipCode=ppc8"
     },
     "binance_01" : {
         "exchange": "binance",
-        "key": "key",
-        "secret": "secret"
-    },
-    "binance_usdc_01" : {
-        "exchange": "binance",
-        "quote": "USDC",
         "key": "key",
         "secret": "secret"
     },
@@ -73,13 +66,7 @@
         "secret": "secret",
         "passphrase": "passphrase"
     },
-    "_comment_paradex": "Paradex uses L2 StarkNet auth (like Hyperliquid).",
-    "paradex_01": {
-        "exchange": "paradex",
-        "wallet_address": "0x_your_starknet_address",
-        "private_key": "0x_your_starknet_private_key"
-    },
-    "_comment_ccxtbot": "CCXTBot uses CCXT native field names. Add 'quote' to run on non-USDT quote currency, e.g. 'USDC' for USDC-margined markets (only symbols ending in /USDC:USDC are eligible).",
+    "_comment_ccxtbot": "CCXTBot uses CCXT native field names. Add 'quote' for non-USDT exchanges.",
     "generic_ccxtbot_01": {
         "exchange": "kraken",
         "quote": "USDT",

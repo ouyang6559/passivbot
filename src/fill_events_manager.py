@@ -15,24 +15,34 @@ from passivbot_exceptions import FillEventDataError
 import argparse
 import asyncio
 import errno
+import hashlib
 import inspect
 import json
 import logging
+import marshal
 import math
 import os
 import re
 import shutil
+import sys
+import tempfile
 import time
+import zlib
 from collections import defaultdict, deque
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from importlib import import_module
+from operator import attrgetter
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypedDict
+from threading import Lock
+from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypedDict
 
 import passivbot_rust as pbr
 from ccxt.base.errors import OrderNotFound, RateLimitExceeded
+from bitget_fill_history import BITGET_UTA_RETENTION_MS, bitget_fill_pages
 from bitget_normalization import (
     deduce_side_pside,
     deduce_uta_side_pside as _deduce_uta_side_pside,
@@ -41,6 +51,7 @@ from bitget_normalization import (
 )
 from config import load_input_config, prepare_config
 from live.diagnostic_safety import bounded_exception_type, exception_text_contains
+from live.state_refresh import AuthoritativeSurfaceUnavailable
 
 try:
     from utils import (  # type: ignore
@@ -48,6 +59,8 @@ try:
         MarketIdentifierResolutionError,
         MarketIdentifierExchangeMismatch,
         UnknownMarketIdentifier,
+        cancel_tasks_on_error,
+        to_standard_exchange_name,
         ts_to_date,
     )
 except ImportError:  # pragma: no cover - fallback for package-relative execution
@@ -56,6 +69,8 @@ except ImportError:  # pragma: no cover - fallback for package-relative executio
         MarketIdentifierResolutionError,
         MarketIdentifierExchangeMismatch,
         UnknownMarketIdentifier,
+        cancel_tasks_on_error,
+        to_standard_exchange_name,
         ts_to_date,
     )
 
@@ -81,8 +96,8 @@ PNL_SOURCE_SYNTHETIC_DEGRADED = "synthetic_fill_reconstruction_degraded"
 PNL_CONTRACT_GROSS_SIGNED_FEE_PAID_V1 = "gross_pnl_signed_fee_paid_v1"
 PNL_CONTRACT_GROSS_QUOTE_FEE_BEST_EFFORT_V2 = "gross_pnl_quote_fee_best_effort_v2"
 PNL_CONTRACT_CURRENT = PNL_CONTRACT_GROSS_QUOTE_FEE_BEST_EFFORT_V2
-DEFAULT_FEE_PCT_FALLBACK = 0.0002
-DEFAULT_FEE_PCT_SANITY_ABS_MAX = 0.001
+DEFAULT_FALLBACK_FEE_FRACTION = 0.0002
+DEFAULT_MAX_ABS_FEE_FRACTION = 0.001
 DEFAULT_FEE_CONVERSION_MAX_AGE_MS = 24 * 60 * 60 * 1000
 
 FEE_SOURCE_REPORTED_QUOTE = "reported_quote"
@@ -162,8 +177,13 @@ def _format_ms(ts: Optional[int]) -> str:
     return datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+@lru_cache(maxsize=4096)
+def _day_key_for_index(day_index: int) -> str:
+    return datetime.fromtimestamp(day_index * 86_400, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
 def _day_key(timestamp_ms: int) -> str:
-    return datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+    return _day_key_for_index(int(timestamp_ms) // 86_400_000)
 
 
 def _merge_fee_lists(fees_a: object, fees_b: object) -> Optional[List[Dict[str, object]]]:
@@ -334,11 +354,11 @@ def _payload_quote_notional(payload: Dict[str, object]) -> float:
     return qty_abs * price * c_mult
 
 
-def _fallback_fee_paid(payload: Dict[str, object], fee_pct_fallback: float) -> float:
+def _fallback_fee_paid(payload: Dict[str, object], fallback_fee_fraction: float) -> float:
     notional = _payload_quote_notional(payload)
     if notional <= 0.0:
         return 0.0
-    return -abs(notional * float(fee_pct_fallback))
+    return -abs(notional * float(fallback_fee_fraction))
 
 
 def _fee_rate_from_entries(fees: object) -> Optional[float]:
@@ -367,8 +387,8 @@ def _rate_estimated_fee_paid(payload: Dict[str, object], rate: float) -> float:
 def _normalize_fee_paid_from_payload(
     payload: Dict[str, object],
     *,
-    fee_pct_fallback: float = DEFAULT_FEE_PCT_FALLBACK,
-    fee_pct_sanity_abs_max: float = DEFAULT_FEE_PCT_SANITY_ABS_MAX,
+    fallback_fee_fraction: float = DEFAULT_FALLBACK_FEE_FRACTION,
+    max_abs_fee_fraction: float = DEFAULT_MAX_ABS_FEE_FRACTION,
     quote_currency: Optional[str] = None,
     conversion_rates: Optional[Dict[str, float]] = None,
 ) -> Tuple[float, Dict[str, object]]:
@@ -407,8 +427,8 @@ def _normalize_fee_paid_from_payload(
             candidate.pop(key, None)
         resolved_paid, resolved_meta = _normalize_fee_paid_from_payload(
             candidate,
-            fee_pct_fallback=fee_pct_fallback,
-            fee_pct_sanity_abs_max=fee_pct_sanity_abs_max,
+            fallback_fee_fraction=fallback_fee_fraction,
+            max_abs_fee_fraction=max_abs_fee_fraction,
             quote_currency=quote,
             conversion_rates=conversion_rates,
         )
@@ -469,12 +489,12 @@ def _normalize_fee_paid_from_payload(
 
     if fee_source == FEE_SOURCE_NONE:
         rate = _fee_rate_from_entries(entries)
-        if rate is not None and abs(rate) <= max(float(fee_pct_sanity_abs_max), 0.0):
+        if rate is not None and abs(rate) <= max(float(max_abs_fee_fraction), 0.0):
             fee_paid = _rate_estimated_fee_paid(payload, rate)
             fee_source = FEE_SOURCE_ESTIMATED_RATE
             fee_quality = FEE_QUALITY_ESTIMATED
         else:
-            fee_paid = _fallback_fee_paid(payload, fee_pct_fallback)
+            fee_paid = _fallback_fee_paid(payload, fallback_fee_fraction)
             fee_source = FEE_SOURCE_FALLBACK_PCT
             fee_quality = FEE_QUALITY_FALLBACK
             if unresolved_non_quote:
@@ -490,13 +510,13 @@ def _normalize_fee_paid_from_payload(
 
     fee_ratio = fee_paid / notional if notional > 0.0 else 0.0
     sanity_replaced = False
-    sanity_max = max(float(fee_pct_sanity_abs_max), 0.0)
+    sanity_max = max(float(max_abs_fee_fraction), 0.0)
     if notional > 0.0 and sanity_max > 0.0 and abs(fee_ratio) > sanity_max:
         original_fee_paid = fee_paid
         original_fee_ratio = fee_ratio
         original_fee_source = fee_source
         original_fee_quality = fee_quality
-        fee_paid = _fallback_fee_paid(payload, fee_pct_fallback)
+        fee_paid = _fallback_fee_paid(payload, fallback_fee_fraction)
         fee_ratio = fee_paid / notional if notional > 0.0 else 0.0
         sanity_replaced = True
         fee_source = FEE_SOURCE_FALLBACK_PCT
@@ -594,7 +614,11 @@ def _is_synthetic_pnl_source(source: object) -> bool:
 def _raw_quote_value(payload: Dict[str, object]) -> float:
     total = 0.0
     for raw in _normalize_raw_field(payload.get("raw")):
-        data = raw.get("data") if isinstance(raw, dict) else raw
+        if raw.get("source") == "fetch_my_trades" and raw.get("piece") in ("open", "close"):
+            # The raw Hyperliquid execution is shared by both legs. Use the
+            # canonical component's quantity and price for its own notional.
+            continue
+        data = raw.get("data")
         if not isinstance(data, dict):
             continue
         info = data.get("info")
@@ -749,6 +773,27 @@ def ensure_qty_signage(events: List[Dict[str, object]]) -> None:
             ev["qty"] = -abs(qty)
 
 
+def _fill_position_side(payload: Dict[str, object]) -> str:
+    position_side = str(payload.get("position_side") or payload.get("pside") or "").lower()
+    if position_side in {"long", "short"}:
+        return position_side
+    # Binance income can outlive the matching trade endpoint's retention.
+    # A standalone accounting row has no position effect or attributable side.
+    if (
+        position_side == "unknown"
+        and _fill_float(payload.get("qty")) == 0.0
+        and _fill_float(payload.get("amount") or 0.0) == 0.0
+        and _fill_float(payload.get("price")) == 0.0
+    ):
+        raw = _normalize_raw_field(payload.get("raw"))
+        if raw and all(
+            row.get("source") in ("binance_income_realized_pnl", "binance_income_commission")
+            for row in raw
+        ):
+            return position_side
+    raise FillEventDataError("fill position_side must be long or short")
+
+
 def _compute_add_reduce(pos_side: str, qty_signed: float) -> Tuple[float, float]:
     """Compute add/reduce amounts based on position side and signed qty.
 
@@ -798,7 +843,7 @@ def compute_psize_pprice(
     for ev in events:
         key = (
             str(ev.get("symbol") or ""),
-            str(ev.get("position_side") or ev.get("pside") or "long").lower(),
+            _fill_position_side(ev),
         )
         grouped[key].append(ev)
 
@@ -861,6 +906,211 @@ def apply_exchange_raw_position_overrides(
     apply_lighter_raw_position_overrides(events)
 
 
+def _hyperliquid_additive_bounds(
+    event: Dict[str, object], component_order: Sequence[int],
+) -> Optional[Tuple[Decimal, Decimal]]:
+    """Return the exact native size bounds of a complete additive execution chain."""
+    raw = _normalize_raw_field(event.get("raw"))
+    if len(component_order) != len(raw):
+        return None
+    is_long = _fill_position_side(event) == "long"
+    first = last = None
+    for index in component_order:
+        item = raw[index]
+        trade = item["data"]  # Every raw row produced a parsed component.
+        try:
+            sizes = _hyperliquid_signed_fill_sizes(trade)
+            if sizes is None:
+                return None
+            before, delta = sizes
+            after = before + delta
+            if item.get("piece") == "open":
+                if before * after >= 0:
+                    return None
+                before = Decimal(0)
+            if before * after < 0 or (after > 0) != is_long or abs(after) <= abs(before):
+                return None
+            if (delta > 0) != is_long or (last is not None and before != last):
+                return None
+            price = _hyperliquid_native_size(trade["info"].get("px", trade.get("price")))
+            if price <= 0 or (
+                trade.get("price") is not None and _hyperliquid_native_size(trade["price"]) != price
+            ):
+                return None
+        except FillEventDataError:
+            return None
+        if first is None:
+            first = before
+        last = after
+    expected_qty = _hyperliquid_signed_effective_qty(event)
+    if expected_qty is None or not math.isclose(
+        float(last - first), expected_qty, rel_tol=1e-12, abs_tol=0.0
+    ):
+        return None
+    return first, last
+
+
+def _hyperliquid_reported_pnl(trade: Dict[str, object]) -> object:
+    pnl = (trade.get("info") or {}).get("closedPnl")
+    return trade.get("pnl") if pnl in (None, "") else pnl
+
+
+@dataclass(frozen=True, slots=True)
+class _HyperliquidClosedPnlEntry:
+    """Entry price implied by one reducing execution's native ``closedPnl``."""
+
+    price: Decimal
+    qty: Decimal
+    tolerance: Decimal
+    can_anchor: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _HyperliquidReductionProof:
+    """Exact native size bounds of a complete reducing execution chain."""
+
+    before: Decimal
+    after: Decimal
+    # One item per component in chain order; None when the component has no
+    # explicit realized PnL evidence.
+    entries: Tuple[Optional[_HyperliquidClosedPnlEntry], ...]
+
+
+# Hyperliquid accounts realized PnL in fixed-point quote units. Bound closedPnl
+# rounding by that precision, never by how a string spells trailing zeros, and
+# allow the same relative slack as position-state matching.
+_HYPERLIQUID_CLOSED_PNL_QUANTUM = Decimal("1e-6")
+_HYPERLIQUID_ENTRY_RELATIVE_TOLERANCE = Decimal("1e-9")
+
+
+def _hyperliquid_closed_pnl_entry(
+    trade: Dict[str, object], price: Decimal, qty: Decimal, is_long: bool,
+) -> Optional[_HyperliquidClosedPnlEntry]:
+    """Return the entry interval supported by reported PnL, or None if absent.
+
+    Hyperliquid's ``closedPnl`` is gross of fees and is computed from the
+    exchange's exact entry price, so ``entry = px -/+ closedPnl / sz``. The
+    reported value is rounded to the exchange's fixed quote precision.
+    Missing or zero values do not prove a basis (a normalized default is
+    indistinguishable from a real zero). Malformed values raise.
+    """
+    info = trade.get("info") or {}
+    native = info.get("closedPnl") not in (None, "")
+    raw_pnl = _hyperliquid_reported_pnl(trade)
+    if raw_pnl in (None, ""):
+        return None
+    pnl = _hyperliquid_native_size(raw_pnl)
+    if trade.get("pnl") not in (None, "") and _hyperliquid_native_size(trade["pnl"]) != pnl:
+        raise FillEventDataError("Hyperliquid realized PnL disagrees with closedPnl")
+    if pnl == 0:
+        return _HyperliquidClosedPnlEntry(price, qty, Decimal(0), False)
+    entry = price - pnl / qty if is_long else price + pnl / qty
+    if entry <= 0:
+        raise FillEventDataError("Hyperliquid realized PnL implies a non-positive entry")
+    tolerance = (
+        _HYPERLIQUID_CLOSED_PNL_QUANTUM / qty
+        + abs(entry) * _HYPERLIQUID_ENTRY_RELATIVE_TOLERANCE
+    )
+    return _HyperliquidClosedPnlEntry(entry, qty, tolerance, native)
+
+
+def _hyperliquid_reduction_proof(
+    event: Dict[str, object], component_order: Sequence[int],
+) -> Optional[_HyperliquidReductionProof]:
+    """Return exact native bounds of a complete reducing execution chain.
+
+    Every raw row must be a verified reduction of the event's position side
+    (or the close leg of a flip), consecutive in native ``startPosition``, and
+    the chain must reconcile to the event's signed quantity.
+    """
+    raw = _normalize_raw_field(event.get("raw"))
+    if len(component_order) != len(raw):
+        return None
+    is_long = _fill_position_side(event) == "long"
+    first = last = None
+    entries: List[Optional[_HyperliquidClosedPnlEntry]] = []
+    for index in component_order:
+        item = raw[index]
+        trade = item["data"]  # Every raw row produced a parsed component.
+        try:
+            sizes = _hyperliquid_signed_fill_sizes(trade)
+            if sizes is None:
+                return None
+            before, delta = sizes
+            after = before + delta
+            piece = item.get("piece")
+            if piece == "close":
+                if before * after >= 0:
+                    return None
+                after = Decimal(0)
+            elif piece is not None or before * after < 0:
+                return None
+            if before == 0 or (before > 0) != is_long or (delta > 0) == is_long:
+                return None
+            if last is not None and before != last:
+                return None
+            price = _hyperliquid_native_size(trade["info"].get("px", trade.get("price")))
+            if price <= 0 or (
+                trade.get("price") is not None and _hyperliquid_native_size(trade["price"]) != price
+            ):
+                return None
+            entries.append(
+                _hyperliquid_closed_pnl_entry(trade, price, abs(before - after), is_long)
+            )
+        except FillEventDataError:
+            return None
+        if first is None:
+            first = before
+        last = after
+    expected_qty = _hyperliquid_signed_effective_qty(event)
+    if expected_qty is None or not math.isclose(
+        float(last - first), expected_qty, rel_tol=1e-12, abs_tol=0.0
+    ):
+        return None
+    return _HyperliquidReductionProof(first, last, tuple(entries))
+
+
+def _hyperliquid_reduction_basis(
+    proof: _HyperliquidReductionProof, carried: Optional[float], *, same_timestamp_only: bool = False,
+) -> Optional[float]:
+    """Return the proven entry basis remaining after a partial close.
+
+    A reduction does not change the average entry price, so every component's
+    closedPnl-implied entry interval must contain it. A basis carried from a
+    proven chain is the exact weighted entry and is kept when it lies in the
+    intersection of those intervals. Otherwise the exchange's own closedPnl is
+    authoritative, but only when every component reports it and the intervals
+    intersect; the quantity-weighted implied entry is clamped into it.
+    """
+    evidence = [entry for entry in proof.entries if entry is not None]
+    low = max((entry.price - entry.tolerance for entry in evidence), default=None)
+    high = min((entry.price + entry.tolerance for entry in evidence), default=None)
+    if carried is not None and math.isfinite(carried) and carried > 0.0:
+        carried_decimal = Decimal(repr(carried))
+        if not evidence or low <= carried_decimal <= high:
+            return carried
+    if (
+        not evidence or len(evidence) != len(proof.entries) or low > high
+        or (not same_timestamp_only and not all(entry.can_anchor for entry in evidence))
+    ):
+        return None
+    total_qty = sum(entry.qty for entry in evidence)
+    weighted = sum(entry.price * entry.qty for entry in evidence) / total_qty
+    basis = min(max(weighted, low), high)
+    result = float(basis)
+    return result if math.isfinite(result) and result > 0 else None
+
+
+@dataclass(frozen=True, slots=True)
+class _HyperliquidReplayState:
+    size: float
+    basis: Optional[float]
+    timestamp: int
+    # Signed native size after this event when its basis is proven within the
+    # covered suffix; None when the basis is not proven.
+    proven_native_size: Optional[Decimal]
+
+
 def apply_hyperliquid_raw_psize_overrides(
     events: List[Dict[str, object]], *, flat_replay_start_ms: int = 0
 ) -> None:
@@ -873,9 +1123,18 @@ def apply_hyperliquid_raw_psize_overrides(
     when present, use that exchange-provided state for the after-fill size.
     A caller-proven covered suffix also allows strictly additive chains to
     carry their basis forward from a raw flat opening across timestamps.
+    A verified partial close in that suffix keeps a proven basis (or proves
+    one from its native closedPnl) and its exact remaining native size, so
+    later additive chains can continue from it.
     """
-    recovered_state: Dict[Tuple[str, str], Tuple[float, Optional[float], int, bool]] = {}
-    for ev in events:
+    recovered_state: Dict[Tuple[str, str], _HyperliquidReplayState] = {}
+    unproven_order = set()
+    if flat_replay_start_ms:
+        for indexes, order in _hyperliquid_cohort_orders(events):
+            if order != list(range(len(indexes))):
+                unproven_order.update(indexes)
+    for index, ev in enumerate(events):
+        key = (str(ev.get("symbol") or ""), _fill_position_side(ev))
         components = _hyperliquid_raw_position_components(ev)
         candidates = [
             (after_size, qty, entry_price, reducing)
@@ -890,10 +1149,6 @@ def apply_hyperliquid_raw_psize_overrides(
         ]
 
         if not candidates:
-            key = (
-                str(ev.get("symbol") or ""),
-                str(ev.get("position_side") or ev.get("pside") or "long").lower(),
-            )
             recovered_state.pop(key, None)
             continue
 
@@ -934,10 +1189,6 @@ def apply_hyperliquid_raw_psize_overrides(
                         / weighted_qty
                     )
 
-        key = (
-            str(ev.get("symbol") or ""),
-            str(ev.get("position_side") or ev.get("pside") or "long").lower(),
-        )
         component_order = _unique_position_chain_order(
             [(component[0], component[1]) for component in components]
         )
@@ -949,37 +1200,41 @@ def apply_hyperliquid_raw_psize_overrides(
         first_before = ordered_components[0][0]
         previous = recovered_state.get(key)
         event_timestamp = int(ev.get("timestamp") or 0)
-        raw_components = _normalize_raw_field(ev.get("raw")) if flat_replay_start_ms else []
-        covered_adds = (
-            0 < flat_replay_start_ms <= event_timestamp
-            and len(components) == len(raw_components)
-            and all(
-                row["data"]["info"]["startPosition"] not in (None, "")
-                and not isinstance(row["data"]["info"]["startPosition"], bool)
-                for row in raw_components
-            )
-            and all(
-                not reducing and all(math.isfinite(x) for x in (before, after, qty, price))
-                and price > 0.0
-                for before, after, qty, price, _entry, reducing in components
-            )
-            and _is_same_position_size(
-                sum(component[2] for component in components),
-                abs(float(ev.get("qty") or ev.get("amount") or 0.0))
-                * float(ev.get("c_mult", 1.0) or 1.0),
-            )
+        bounds = None
+        reduction = None
+        covered = index not in unproven_order and 0 < flat_replay_start_ms <= event_timestamp
+        if covered:
+            if reducing_candidates:
+                reduction = _hyperliquid_reduction_proof(ev, component_order)
+            else:
+                bounds = _hyperliquid_additive_bounds(ev, component_order)
+        proof_start = (
+            bounds[0] if bounds is not None
+            else reduction.before if reduction is not None
+            else None
         )
-        from_flat = covered_adds and first_before <= 1e-12
+        from_flat = bounds is not None and bounds[0] == 0
         basis: Optional[float] = None
+        carries_proven = False
         if (
             previous is not None
             and event_timestamp > 0
-            and _is_same_position_size(previous[0], first_before)
+            and index not in unproven_order
+            and _is_same_position_size(previous.size, first_before)
         ):
-            carries_flat = covered_adds and previous[3] and previous[2] <= event_timestamp
-            if previous[2] == event_timestamp or carries_flat:
-                basis = previous[1]
-            from_flat = from_flat or carries_flat
+            carries_proven = (
+                proof_start is not None
+                and previous.proven_native_size == proof_start
+                and previous.timestamp <= event_timestamp
+            )
+            if previous.timestamp == event_timestamp or carries_proven:
+                basis = previous.basis
+            from_flat = from_flat or (carries_proven and bounds is not None)
+        proven_reduction_basis = None
+        if reduction is not None and reduction.after != 0:
+            proven_reduction_basis = _hyperliquid_reduction_basis(
+                reduction, previous.basis if carries_proven else None
+            )
         position_size = first_before
         for (
             before_size,
@@ -1000,7 +1255,7 @@ def apply_hyperliquid_raw_psize_overrides(
                     position_size = 0.0
                     basis = 0.0
             else:
-                if before_size <= 1e-12:
+                if before_size == 0 or (not from_flat and before_size <= 1e-12):
                     basis = price if price > 0.0 else None
                 elif basis is not None and basis > 0.0 and after_size > 0.0:
                     basis = ((before_size * basis) + (qty * price)) / after_size
@@ -1008,12 +1263,36 @@ def apply_hyperliquid_raw_psize_overrides(
                     basis = None
                 position_size = after_size
 
+        # A verified chain's exact native after-size supersedes float replay,
+        # whose cancellation can lose a small remainder of a large reduction.
+        if bounds is not None:
+            position_size = float(abs(bounds[1]))
+        elif reduction is not None:
+            position_size = float(abs(reduction.after))
+        proven_native_size = None
+        if from_flat:
+            proven_native_size = bounds[1]
+        elif proven_reduction_basis is not None:
+            basis = proven_reduction_basis
+            proven_native_size = reduction.after
+        if basis is None or basis <= 0.0:
+            proven_native_size = None
+
         ev["psize"] = round(position_size, 12)
-        if position_size <= 1e-12:
+        if position_size <= 1e-12 and proven_native_size is None:
             ev["pprice"] = 0.0
         elif basis is not None and basis > 0.0:
             ev["pprice"] = basis
-        recovered_state[key] = (position_size, basis, event_timestamp, from_flat)
+        # A reported CCXT PnL can support the rest of this execution cohort.
+        # Only native, consistent evidence may seed a later timestamp.
+        if covered and reducing_candidates and proven_native_size is None:
+            basis = (
+                _hyperliquid_reduction_basis(reduction, None, same_timestamp_only=True)
+                if reduction is not None and reduction.after and not carries_proven else None
+            )
+        recovered_state[key] = _HyperliquidReplayState(
+            position_size, basis, event_timestamp, proven_native_size
+        )
 
 
 def _is_same_position_size(lhs: float, rhs: float) -> bool:
@@ -1056,6 +1335,55 @@ def _unique_position_chain_order(
     return ordered
 
 
+def _hyperliquid_native_size(value: object) -> Decimal:
+    try:
+        size = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise FillEventDataError("invalid Hyperliquid position or execution size") from exc
+    if not size.is_finite() or not math.isfinite(float(size)):
+        raise FillEventDataError("invalid Hyperliquid position or execution size")
+    return size
+
+
+def _hyperliquid_trade_side(trade: Dict[str, object]) -> str:
+    info = trade.get("info") or {}
+    sides = {"b": "buy", "buy": "buy", "a": "sell", "sell": "sell"}
+    raw_side = info.get("side")
+    normalized = trade.get("side")
+    native = sides.get(str(raw_side).lower())
+    side = sides.get(str(normalized).lower())
+    if (raw_side is not None and native is None) or (
+        normalized is not None and side is None
+    ) or (native and side and native != side):
+        raise FillEventDataError("invalid Hyperliquid execution side")
+    if native or side:
+        return native or side
+    raise FillEventDataError("missing Hyperliquid execution side")
+
+
+def _hyperliquid_signed_fill_sizes(
+    trade: Dict[str, object],
+) -> tuple[Decimal, Decimal] | None:
+    info = trade.get("info") or {}
+    if "startPosition" not in info:
+        return None
+    before = _hyperliquid_native_size(info["startPosition"])
+    size = _hyperliquid_native_size(info.get("sz", trade.get("amount")))
+    if size <= 0:
+        raise FillEventDataError("Hyperliquid execution size must be positive")
+    if trade.get("amount") is not None and not math.isclose(
+        float(size), _fill_float(trade["amount"]), rel_tol=1e-12, abs_tol=0.0
+    ):
+        raise FillEventDataError("Hyperliquid raw execution size disagrees with CCXT")
+    return before, size if _hyperliquid_trade_side(trade) == "buy" else -size
+
+
+def _hyperliquid_is_spot_fill(trade: Dict[str, object]) -> bool:
+    coin = str((trade.get("info") or {}).get("coin") or "")
+    symbol = str(trade.get("symbol") or "")
+    return coin.startswith("@") or "/" in coin or ("/" in symbol and ":" not in symbol)
+
+
 def _hyperliquid_raw_position_components(
     ev: Dict[str, object],
 ) -> List[Tuple[float, float, float, float, float, bool]]:
@@ -1072,24 +1400,45 @@ def _hyperliquid_raw_position_components(
         if not isinstance(info, dict) or "startPosition" not in info:
             continue
         try:
-            start_position = abs(float(info.get("startPosition") or 0.0))
-            qty = abs(float(data.get("amount") or info.get("sz") or 0.0))
+            signed_start = float(info.get("startPosition") or 0.0)
+            start_position = abs(signed_start)
+            # Native sz takes precedence over CCXT's rounded amount, as in
+            # _hyperliquid_signed_fill_sizes.
+            raw_qty = info.get("sz")
+            if raw_qty in (None, ""):
+                raw_qty = data.get("amount")
+            qty = abs(float(raw_qty or 0.0))
             price = float(data.get("price") or info.get("px") or 0.0)
-            explicit_pnl = False
-            if "pnl" in data and data["pnl"] not in (None, ""):
-                pnl_value = data["pnl"]
-                explicit_pnl = True
-            elif "closedPnl" in info and info["closedPnl"] not in (None, ""):
-                pnl_value = info["closedPnl"]
-                explicit_pnl = True
-            else:
-                pnl_value = 0.0
-            pnl = float(pnl_value)
+            pnl_value = _hyperliquid_reported_pnl(data)
+            explicit_pnl = pnl_value not in (None, "")
+            pnl = float(pnl_value) if explicit_pnl else 0.0
+            if isinstance(pnl_value, bool) or not math.isfinite(pnl):
+                continue
         except (TypeError, ValueError):
             continue
         if qty <= 0.0:
             continue
-        side = str(data.get("side") or info.get("side") or ev.get("side") or "").lower()
+        piece = item.get("piece")
+        if piece is not None:
+            try:
+                sizes = _hyperliquid_signed_fill_sizes(data)
+                if sizes is None:
+                    continue
+                before, delta = sizes
+                after = before + delta
+            except FillEventDataError:
+                continue
+            if piece == "close":
+                close_qty = float(abs(before))
+                components.append((close_qty, 0.0, close_qty, price, 0.0, True))
+            elif piece == "open":
+                open_qty = float(abs(after))
+                components.append((0.0, open_qty, open_qty, price, price, False))
+            continue
+        try:
+            side = _hyperliquid_trade_side(data)
+        except FillEventDataError:
+            continue
         position_side = str(ev.get("position_side") or ev.get("pside") or "").lower()
         if not position_side:
             direction = str(info.get("dir") or "").lower()
@@ -1098,13 +1447,26 @@ def _hyperliquid_raw_position_components(
             elif "long" in direction:
                 position_side = "long"
         if position_side == "short":
+            if signed_start > 0:
+                continue
             reducing = side == "buy"
         elif position_side == "long":
+            if signed_start < 0:
+                continue
             reducing = side == "sell"
         else:
             continue
-        after_size = (
-            max(0.0, start_position - qty) if reducing else start_position + qty
+        try:
+            # Exact native arithmetic: float cancellation in a large reduction
+            # must not break the chain link to the next component's start.
+            native_start = abs(_hyperliquid_native_size(info.get("startPosition") or 0))
+            native_qty = abs(_hyperliquid_native_size(raw_qty or 0))
+        except FillEventDataError:
+            continue
+        after_size = float(
+            max(Decimal(0), native_start - native_qty)
+            if reducing
+            else native_start + native_qty
         )
         entry_price = 0.0
         if reducing and price > 0.0 and explicit_pnl:
@@ -1115,6 +1477,8 @@ def _hyperliquid_raw_position_components(
             )
         elif start_position <= 1e-12:
             entry_price = price
+        if not math.isfinite(entry_price):
+            entry_price = 0.0
         components.append(
             (start_position, after_size, qty, price, entry_price, reducing)
         )
@@ -1300,6 +1664,91 @@ def _hyperliquid_coalesced_reconciliation_failure(
     return None
 
 
+def _restore_hyperliquid_singleton(
+    event: Dict[str, object], trade: Dict[str, object],
+) -> List[Dict[str, object]]:
+    """Repair only cached side/fee changes or flips proven by a retained raw execution."""
+    info = trade.get("info") or {}
+    if _hyperliquid_is_spot_fill(trade):
+        return []
+    trade_id = str(trade.get("id") or info.get("tid") or "")
+    event_id = str(event["id"])
+    try:
+        pieces = HyperliquidFetcher._normalize_trade_components(trade)
+        if event_id != trade_id:
+            matching = next((piece for piece in pieces if piece["id"] == event_id), None)
+            if (
+                matching is None or len(pieces) != 2
+                or event.get("source_ids") != [event_id]
+                or not _same_nested_fill_evidence(event["raw"], matching["raw"])
+                or event["position_side"] != matching["position_side"]
+                or event["symbol"] != matching["symbol"]
+                or event["side"] != matching["side"]
+                or event["timestamp"] != matching["timestamp"]
+                or event["price"] != matching["price"]
+                or event["pnl"] != matching["pnl"]
+                or event["c_mult"] != matching["c_mult"]
+                or abs(event["qty"]) != matching["qty"]
+            ):
+                raise FillEventDataError("cached Hyperliquid split leg disagrees with its source")
+            if _same_nested_fill_evidence(event["fees"], matching["fees"]):
+                return [event]
+
+            # Two normalized legs prove native sizes are available. Reproduce
+            # the old proportional allocation exactly from those sizes.
+            [execution] = HyperliquidFetcher._normalize_trade_components(trade, split_flips=False)
+            before, delta = _hyperliquid_signed_fill_sizes(trade)
+            piece_size = abs(before if matching["raw"][0]["piece"] == "close" else before + delta)
+            ratio = float(piece_size / abs(delta))
+            legacy_fees = []
+            for fee in _fee_entries(execution["fees"]):
+                entry = dict(fee)
+                if _fee_entry_has_reported_amount(entry):
+                    entry = {
+                        "currency": _fee_entry_currency(entry),
+                        "fee_paid": _fee_entry_signed_fee_paid(entry) * ratio,
+                        "rate": entry.get("rate"),
+                    }
+                legacy_fees.append(entry)
+            if _same_nested_fill_evidence(event["fees"], legacy_fees):
+                return [{**event, "fees": matching["fees"]}]
+            raise FillEventDataError("cached Hyperliquid split leg disagrees with its source")
+
+        if (
+            event["symbol"] != pieces[0]["symbol"]
+            or event["side"] != pieces[0]["side"]
+            or event["timestamp"] != pieces[0]["timestamp"]
+            or event["price"] != pieces[0]["price"]
+            or event["pnl"] != sum(piece["pnl"] for piece in pieces)
+            or _payload_contract_multiplier(event) != pieces[0]["c_mult"]
+            or not math.isclose(
+                abs(event["qty"]), sum(piece["qty"] for piece in pieces),
+                rel_tol=1e-12, abs_tol=0.0,
+            )
+        ):
+            raise FillEventDataError("cached Hyperliquid fill disagrees with its execution")
+
+        native_builder_fee = info.get("builderFee") is not None and info.get("fee") is not None
+        fee_changed = native_builder_fee and not _same_nested_fill_evidence(
+            event.get("fees"), pieces[0]["fees"]
+        )
+        if len(pieces) == 1 and not fee_changed:
+            return [{**event, "position_side": pieces[0]["position_side"]}]
+
+        # Derived fee and position metadata must be recomputed from the leg
+        # amounts. Preserve ownership labels and existing attribution only.
+        for piece in pieces:
+            for key in ("client_order_id", "pb_order_type", "provenance"):
+                if key in event:
+                    piece[key] = deepcopy(event[key])
+        return pieces
+    except FillEventDataError as exc:
+        raise FillEventCacheContractError(
+            "cached Hyperliquid fill cannot be reconciled to its execution; "
+            "quarantine and rebuild the cache"
+        ) from exc
+
+
 def _expand_hyperliquid_coalesced_events(
     events: List[Dict[str, object]],
 ) -> List[Dict[str, object]]:
@@ -1333,13 +1782,24 @@ def _expand_hyperliquid_coalesced_events(
             seen_ids.add(trade_id)
             unique_trades.append((trade_id, trade))
         if len(unique_trades) <= 1 and not is_legacy_aggregate:
-            expanded.append(event)
+            if unique_trades:
+                expanded.extend(_restore_hyperliquid_singleton(event, unique_trades[0][1]))
+            elif raw_trades or any(
+                str(item.get("source") or "") == "fetch_my_trades"
+                for item in _normalize_raw_field(event.get("raw"))
+            ):
+                raise FillEventCacheContractError(
+                    "cached Hyperliquid fill lacks an identifiable raw execution; "
+                    "quarantine and rebuild the cache"
+                )
+            else:
+                expanded.append(event)
             continue
 
         children: List[Dict[str, object]] = []
         for trade_id, trade in unique_trades:
             try:
-                child = HyperliquidFetcher._normalize_trade(trade)
+                [child] = HyperliquidFetcher._normalize_trade_components(trade, split_flips=False)
             except (AttributeError, TypeError, ValueError, OverflowError) as exc:
                 raise FillEventCacheContractError(
                     "malformed Hyperliquid cache aggregate component cannot be "
@@ -1367,8 +1827,51 @@ def _expand_hyperliquid_coalesced_events(
                 f"from exchange fills; id={str(event.get('id') or '')!r} "
                 f"components={len(children)} reason={failure}"
             )
-        expanded.extend(children)
+        for child, (_, trade) in zip(children, unique_trades):
+            expanded.extend(_restore_hyperliquid_singleton(child, trade))
+    # A legacy unsplit row and already-split rows, or one surviving leg from
+    # a malformed cache, cannot safely certify the full execution.
+    split_parents: Dict[str, Dict[str, object]] = defaultdict(dict)
+    split_ids: set[str] = set()
+    for event in expanded:
+        for item in _normalize_raw_field(event.get("raw")):
+            if item.get("source") != "fetch_my_trades" or not item.get("piece"):
+                continue
+            event_id = str(event["id"])
+            if event_id in split_ids:
+                raise FillEventCacheContractError(
+                    "duplicate cached Hyperliquid flip leg; quarantine and rebuild the cache"
+                )
+            split_ids.add(event_id)
+            split_parents[event_id.rsplit(":", 1)[0]][str(item["piece"])] = item["data"]
+    for legs in split_parents.values():
+        if legs.keys() != {"close", "open"} or not _same_nested_fill_evidence(
+            legs["close"], legs["open"]
+        ):
+            raise FillEventCacheContractError(
+                "incomplete or contradictory cached Hyperliquid position flip; "
+                "quarantine and rebuild the cache"
+            )
     return expanded
+
+
+def _hyperliquid_cohort_orders(
+    events: List[Dict[str, object]],
+) -> Iterable[Tuple[List[int], Optional[List[int]]]]:
+    grouped: Dict[Tuple[str, str, int], List[int]] = defaultdict(list)
+    for index, ev in enumerate(events):
+        key = (
+            str(ev.get("symbol") or ""),
+            _fill_position_side(ev),
+            int(ev.get("timestamp") or 0),
+        )
+        grouped[key].append(index)
+
+    for indexes in grouped.values():
+        if len(indexes) < 2:
+            continue
+        chains = [_hyperliquid_fill_position_chain(events[index]) for index in indexes]
+        yield indexes, None if None in chains else _unique_position_chain_order(chains)
 
 
 def order_same_timestamp_fills(events: List[Dict[str, object]]) -> None:
@@ -1379,22 +1882,7 @@ def order_same_timestamp_fills(events: List[Dict[str, object]]) -> None:
     the position size preceding each fill, the cohort forms a chain whose order
     is unambiguous; ambiguous cohorts are left untouched.
     """
-    grouped: Dict[Tuple[str, str, int], List[int]] = defaultdict(list)
-    for index, ev in enumerate(events):
-        key = (
-            str(ev.get("symbol") or ""),
-            str(ev.get("position_side") or ev.get("pside") or "long").lower(),
-            int(ev.get("timestamp") or 0),
-        )
-        grouped[key].append(index)
-
-    for indexes in grouped.values():
-        if len(indexes) < 2:
-            continue
-        chains = [_hyperliquid_fill_position_chain(events[index]) for index in indexes]
-        if any(chain is None for chain in chains):
-            continue
-        chain_order = _unique_position_chain_order(chains)
+    for indexes, chain_order in _hyperliquid_cohort_orders(events):
         if chain_order is None:
             continue
         reordered = [events[indexes[chain_index]] for chain_index in chain_order]
@@ -1442,7 +1930,7 @@ def compute_realized_pnls_from_trades(
             continue
         symbol = str(trade.get("symbol") or "")
         side = str(trade.get("side") or "").lower()
-        pos_side = str(trade.get("position_side") or trade.get("pside") or "long").lower()
+        pos_side = _fill_position_side(trade)
         qty = abs(float(trade.get("qty") or trade.get("amount") or 0.0)) * (
             _payload_contract_multiplier(trade)
         )
@@ -1457,7 +1945,7 @@ def compute_realized_pnls_from_trades(
         # Determine whether this trade adds or reduces for this side
         if pos_side == "short":
             adds = side == "sell"
-        else:  # long or unknown
+        else:  # long
             adds = side == "buy"
 
         realized = 0.0
@@ -1495,8 +1983,8 @@ def compute_realized_pnls_from_trades(
 
 def _coalesce_events(events: List[Dict[str, object]]) -> List[Dict[str, object]]:
     """Group events sharing timestamp/symbol/pb_type/side/position."""
-    aggregated: Dict[Tuple, Dict[str, object]] = {}
-    order: List[Tuple] = []
+    groups = []
+    previous_key = None
 
     def _event_source_ids(ev: Dict[str, object]) -> List[str]:
         ids = ev.get("source_ids")
@@ -1512,28 +2000,29 @@ def _coalesce_events(events: List[Dict[str, object]]) -> List[Dict[str, object]]
             ev.get("side"),
             ev.get("position_side"),
         )
-        if key not in aggregated:
-            aggregated[key] = dict(ev)
-            aggregated[key]["id"] = str(ev.get("id", ""))
+        if key != previous_key:
+            previous_key = key
+            agg = dict(ev)
+            agg["id"] = str(ev.get("id", ""))
             src_ids = _event_source_ids(ev)
             if src_ids:
-                aggregated[key]["source_ids"] = src_ids
-            aggregated[key]["qty"] = float(ev.get("qty", 0.0))
-            aggregated[key]["pnl"] = float(ev.get("pnl", 0.0))
-            aggregated[key]["fee_paid"] = signed_fee_paid_from_payload(ev)
-            aggregated[key]["pnl_status"] = _payload_pnl_status(ev)
-            aggregated[key]["pnl_source"] = _payload_pnl_source(ev)
-            aggregated[key]["pnl_synthetic_reason"] = str(ev.get("pnl_synthetic_reason") or "")
-            aggregated[key]["fees"] = _merge_fee_lists(
+                agg["source_ids"] = src_ids
+            agg["qty"] = float(ev.get("qty", 0.0))
+            agg["pnl"] = float(ev.get("pnl", 0.0))
+            agg["fee_paid"] = signed_fee_paid_from_payload(ev)
+            agg["pnl_status"] = _payload_pnl_status(ev)
+            agg["pnl_source"] = _payload_pnl_source(ev)
+            agg["pnl_synthetic_reason"] = str(ev.get("pnl_synthetic_reason") or "")
+            agg["fees"] = _merge_fee_lists(
                 _fee_entries(ev.get("fees")) or [{"cost": None}], None
             )
-            aggregated[key]["raw"] = _normalize_raw_field(ev.get("raw"))
-            aggregated[key]["_price_numerator"] = float(ev.get("price", 0.0)) * float(
+            agg["raw"] = _normalize_raw_field(ev.get("raw"))
+            agg["_price_numerator"] = float(ev.get("price", 0.0)) * float(
                 ev.get("qty", 0.0)
             )
-            order.append(key)
+            groups.append(agg)
         else:
-            agg = aggregated[key]
+            agg = groups[-1]
             agg["id"] = f"{agg['id']}+{ev.get('id', '')}".strip("+")
             src_ids = _event_source_ids(ev)
             if src_ids:
@@ -1562,8 +2051,7 @@ def _coalesce_events(events: List[Dict[str, object]]) -> List[Dict[str, object]]
             if not agg.get("pb_order_type"):
                 agg["pb_order_type"] = ev.get("pb_order_type")
     coalesced: List[Dict[str, object]] = []
-    for key in order:
-        agg = aggregated[key]
+    for agg in groups:
         qty = float(agg.get("qty", 0.0))
         price_numerator = float(agg.get("_price_numerator", 0.0))
         if qty > 0:
@@ -1700,7 +2188,146 @@ class PnlObservation:
     raw: Dict[str, object] = field(default_factory=dict)
 
 
-@dataclass(frozen=True)
+_FILL_PROVENANCE_KEYS = frozenset(
+    ("schema_version", "attribution", "first_ingested_at_ms", "runtime")
+)
+_RUNTIME_VERSION_KEYS = frozenset(
+    (
+        "passivbot_version",
+        "python_git_commit",
+        "rust_crate_version",
+        "rust_source_sha256",
+    )
+)
+
+
+def _is_provenance_scalar(value: object) -> bool:
+    value_type = type(value)
+    return (
+        value_type is str
+        or value_type is bool
+        or value_type is int
+        or value_type is float
+        or value is None
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _FillRuntimeSnapshot:
+    items: tuple[tuple[str, object], ...]
+    digest: bytes = field(default=b"", repr=False, compare=False)
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+@lru_cache(maxsize=256)
+def _intern_runtime_snapshot(encoded: bytes) -> _FillRuntimeSnapshot:
+    return _FillRuntimeSnapshot(
+        tuple(
+            (
+                key,
+                (
+                    sys.intern(value)
+                    if key in _RUNTIME_VERSION_KEYS and type(value) is str
+                    else value
+                ),
+            )
+            for key, value in marshal.loads(encoded).items()
+        ),
+        hashlib.sha256(encoded).digest(),
+    )
+
+
+def _runtime_snapshot(runtime: object) -> _FillRuntimeSnapshot | None:
+    # Runtime identities are small, flat mappings. Leave other evidence on the
+    # ordinary copy path, including dict subclasses and non-finite floats.
+    if type(runtime) is not dict or len(runtime) > 32:
+        return None
+    for key, value in runtime.items():
+        if type(key) is not str or len(key) > 128:
+            return None
+        value_type = type(value)
+        if (
+            not _is_provenance_scalar(value)
+            or (value_type is str and len(value) > 512)
+            or (value_type is int and value.bit_length() > 64)
+            or (value_type is float and not math.isfinite(value))
+        ):
+            return None
+    # Keep insertion order, exact scalar types, and the sign of floating zero.
+    return _intern_runtime_snapshot(marshal.dumps(runtime, 2))
+
+
+def _copy_fill_provenance(provenance: object) -> object:
+    if type(provenance) is dict:
+        if not provenance:
+            return {}
+        runtime = provenance.get("runtime")
+        if (type(runtime) is dict or type(runtime) is _FillRuntimeSnapshot) and all(
+            type(key) is str and (key == "runtime" or _is_provenance_scalar(value))
+            for key, value in provenance.items()
+        ):
+            snapshot = (
+                runtime
+                if type(runtime) is _FillRuntimeSnapshot
+                else _runtime_snapshot(runtime)
+            )
+            if snapshot is not None:
+                owned = {
+                    sys.intern(key) if key in _FILL_PROVENANCE_KEYS else key: value
+                    for key, value in provenance.items()
+                }
+                attribution = owned.get("attribution")
+                if type(attribution) is str and len(attribution) <= 128:
+                    owned["attribution"] = sys.intern(attribution)
+                owned["runtime"] = snapshot
+                return owned
+    return deepcopy(provenance)
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class _CompactFillRaw:
+    """Process-local compressed marshal v2, built only from Python values."""
+
+    _compressed: bytes
+    _digest: bytes
+
+    def __init__(self, raw: list):
+        encoded = marshal.dumps(raw, 2)
+        object.__setattr__(self, "_compressed", zlib.compress(encoded, 1))
+        object.__setattr__(self, "_digest", hashlib.sha256(encoded).digest())
+
+    def expand(self) -> list:
+        return marshal.loads(zlib.decompress(self._compressed))
+
+    def __reduce_ex__(self, protocol):
+        raise TypeError("compact fill evidence cannot be pickled")
+
+    def __setstate__(self, state):
+        raise TypeError("compact fill evidence cannot be unpickled")
+
+
+_EMPTY_FILL_RAW = _CompactFillRaw([])
+
+
+def _compact_fill_raw(raw: list, fees: object) -> list | _CompactFillRaw:
+    if not raw:
+        return _EMPTY_FILL_RAW
+    try:
+        seen: set[int] = set()
+        # A normalized trade may also supply the event's fee containers.
+        if _encodable_fill_evidence(raw, seen=seen) and _encodable_fill_evidence(
+            fees, seen=seen
+        ):
+            return _CompactFillRaw(raw)
+    except (TypeError, ValueError, OverflowError, RecursionError, zlib.error):
+        # Compaction is optional. Retain the original evidence on codec failure.
+        return raw
+    return raw
+
+
+@dataclass(frozen=True, slots=True)
 class FillEvent:
     """Canonical representation of a single fill event."""
 
@@ -1738,7 +2365,28 @@ class FillEvent:
     def key(self) -> str:
         return self.id
 
+    def __eq__(self, other):
+        if other.__class__ is self.__class__:
+            return _fill_event_values(self) == _fill_event_values(other)
+        return NotImplemented
+
+    def __getstate__(self):
+        # Pickle and deepcopy see plain raw values without materializing the source slot.
+        return _fill_event_fields(self), _stored_fill_provenance(self)
+
+    def __setstate__(self, state):
+        values, provenance = state
+        if type(values[_FILL_RAW_INDEX]) is _CompactFillRaw:
+            raise TypeError("fill event state must contain expanded raw evidence")
+        for name, value in zip(_fill_event_field_names, values):
+            object.__setattr__(self, name, value)
+        _fill_provenance_slot.__set__(self, provenance)
+
     def to_dict(self) -> Dict[str, object]:
+        return self._to_dict()
+
+    def _to_dict(self, *, for_replay: bool = False) -> Dict[str, object]:
+        raw = _expand_fill_raw(_stored_fill_raw(self))
         payload = {
             "id": self.id,
             "source_ids": list(self.source_ids) if self.source_ids is not None else [],
@@ -1767,10 +2415,18 @@ class FillEvent:
             "psize": self.psize,
             "pprice": self.pprice,
             "c_mult": self.c_mult,
-            "raw": self.raw if self.raw is not None else [],
+            "raw": raw if raw is not None else [],
         }
-        if self.provenance:
-            payload["provenance"] = deepcopy(self.provenance)
+        provenance = _stored_fill_provenance(self)
+        if provenance:
+            if for_replay:
+                # The in-memory replay only changes accounting fields.
+                payload["provenance"] = _copy_fill_provenance(provenance)
+            else:
+                expanded = _expand_fill_provenance(provenance)
+                payload["provenance"] = (
+                    deepcopy(provenance) if expanded is provenance else expanded
+                )
         return payload
 
     @classmethod
@@ -1784,16 +2440,19 @@ class FillEvent:
             "price",
             "pnl",
             "pb_order_type",
-            "position_side",
             "client_order_id",
         ]
         missing = [key for key in required if key not in data]
         if missing:
             raise ValueError(f"Fill event missing required keys: {missing}")
+        position_side = _fill_position_side(data)
         fee_paid, fee_meta = _normalize_fee_paid_from_payload(
             data,
-            fee_pct_sanity_abs_max=float("inf"),
+            max_abs_fee_fraction=float("inf"),
         )
+        pnl_status = sys.intern(str(data.get("pnl_status") or "complete").lower())
+        provenance = data.get("provenance")
+        fees = data.get("fees")
         return cls(
             id=str(data["id"]),
             source_ids=(
@@ -1802,51 +2461,333 @@ class FillEvent:
                 else [str(x) for x in data.get("source_ids") if x]
             ),
             timestamp=_fill_int(data["timestamp"]),
-            datetime=str(data.get("datetime") or _fill_datetime(_fill_int(data["timestamp"]))),
-            symbol=str(data["symbol"]),
-            side=str(data["side"]).lower(),
+            datetime=str(
+                data.get("datetime") or _fill_datetime(_fill_int(data["timestamp"]))
+            ),
+            symbol=sys.intern(str(data["symbol"])),
+            side=sys.intern(str(data["side"]).lower()),
             qty=_fill_float(data["qty"]),
             price=_fill_float(data["price"]),
             pnl=_fill_float(data["pnl"]),
             fee_paid=fee_paid,
-            pnl_status=str(data.get("pnl_status") or "complete").lower(),
-            pnl_source=(
+            pnl_status=pnl_status,
+            pnl_source=sys.intern(
                 str(data.get("pnl_source") or "").lower()
                 or (
                     PNL_SOURCE_PENDING
-                    if str(data.get("pnl_status") or "complete").lower() == "pending"
+                    if pnl_status == "pending"
                     else PNL_SOURCE_AUTHORITATIVE
                 )
             ),
-            pnl_synthetic_reason=str(data.get("pnl_synthetic_reason") or ""),
-            pnl_contract=(
+            pnl_synthetic_reason=sys.intern(
+                str(data.get("pnl_synthetic_reason") or "")
+            ),
+            pnl_contract=sys.intern(
                 str(data.get("pnl_contract") or "")
                 or ("legacy" if data.get("__legacy_contract") else PNL_CONTRACT_CURRENT)
             ),
-            fee_source=str(fee_meta.get("fee_source") or FEE_SOURCE_NONE),
-            fee_quality=str(fee_meta.get("fee_quality") or FEE_QUALITY_FALLBACK),
-            fee_currency=str(fee_meta.get("fee_currency") or ""),
-            fee_conversion_source=str(fee_meta.get("fee_conversion_source") or "none"),
+            fee_source=sys.intern(str(fee_meta.get("fee_source") or FEE_SOURCE_NONE)),
+            fee_quality=sys.intern(
+                str(fee_meta.get("fee_quality") or FEE_QUALITY_FALLBACK)
+            ),
+            fee_currency=sys.intern(str(fee_meta.get("fee_currency") or "")),
+            fee_conversion_source=sys.intern(
+                str(fee_meta.get("fee_conversion_source") or "none")
+            ),
             fee_notional=_fill_float(fee_meta.get("fee_notional") or 0.0),
             fee_ratio=_fill_float(fee_meta.get("fee_ratio") or 0.0),
-            fees=data.get("fees"),
-            pb_order_type=str(data["pb_order_type"]),
-            position_side=str(data["position_side"]).lower(),
+            fees=fees,
+            pb_order_type=sys.intern(str(data["pb_order_type"])),
+            position_side=sys.intern(position_side),
             client_order_id=str(data["client_order_id"]),
             psize=_fill_float(data.get("psize", 0.0)),
             pprice=_fill_float(data.get("pprice", 0.0)),
             c_mult=_payload_contract_multiplier(data),
-            raw=_normalize_raw_field(data.get("raw")),
-            provenance=(
-                deepcopy(data.get("provenance"))
-                if isinstance(data.get("provenance"), dict)
-                else {}
-            ),
+            raw=_compact_fill_raw(_normalize_raw_field(data.get("raw")), fees),
+            provenance=provenance if isinstance(provenance, dict) else {},
         )
 
     @property
     def pnl_pending(self) -> bool:
         return str(self.pnl_status).lower() == "pending"
+
+
+# Keep provenance as a dataclass field and a plain, mutable dict on public
+# access. Only the private slot can contain a shared immutable snapshot.
+_fill_provenance_slot = FillEvent.provenance
+_stored_fill_provenance = _fill_provenance_slot.__get__
+
+
+def _expand_fill_provenance(provenance: object) -> object:
+    if type(provenance) is dict:
+        runtime = provenance.get("runtime")
+        if type(runtime) is _FillRuntimeSnapshot:
+            return {**provenance, "runtime": dict(runtime.items)}
+    return provenance
+
+
+def _get_fill_provenance(event: FillEvent) -> object:
+    stored = _stored_fill_provenance(event)
+    public = _expand_fill_provenance(stored)
+    if public is not stored:
+        _fill_provenance_slot.__set__(event, public)
+    return public
+
+
+def _set_fill_provenance(event: FillEvent, provenance: object) -> None:
+    _fill_provenance_slot.__set__(event, _copy_fill_provenance(provenance))
+
+
+FillEvent.provenance = property(_get_fill_provenance, _set_fill_provenance)
+
+
+_fill_raw_slot = FillEvent.raw
+_stored_fill_raw = _fill_raw_slot.__get__
+_fill_raw_expansion_lock = Lock()
+
+
+def _expand_fill_raw(raw):
+    return raw.expand() if type(raw) is _CompactFillRaw else raw
+
+
+def _read_fill_raw(event):
+    """Read evidence without materializing it on a published event."""
+    if type(event) is FillEvent:
+        return _expand_fill_raw(_stored_fill_raw(event))
+    return getattr(event, "raw", None)
+
+
+def _get_fill_raw(event: FillEvent):
+    stored = _stored_fill_raw(event)
+    if type(stored) is not _CompactFillRaw:
+        return stored
+    with _fill_raw_expansion_lock:
+        stored = _stored_fill_raw(event)
+        if type(stored) is _CompactFillRaw:
+            stored = stored.expand()
+            _fill_raw_slot.__set__(event, stored)
+        return stored
+
+
+# Direct construction and dataclasses.replace keep their supplied list. Only
+# ingestion of normalized evidence opts into compaction.
+FillEvent.raw = property(_get_fill_raw, _fill_raw_slot.__set__)
+
+
+_fill_event_field_names = tuple(
+    member.name for member in fields(FillEvent) if member.name != "provenance"
+)
+_FILL_RAW_INDEX = _fill_event_field_names.index("raw")
+_fill_event_other_fields = attrgetter(
+    *(name for name in _fill_event_field_names if name != "raw")
+)
+
+
+def _fill_event_fields(event: FillEvent, *, expand_raw: bool = True) -> tuple:
+    values = _fill_event_other_fields(event)
+    raw = _stored_fill_raw(event)
+    if expand_raw:
+        raw = _expand_fill_raw(raw)
+    return (*values[:_FILL_RAW_INDEX], raw, *values[_FILL_RAW_INDEX:])
+
+
+def _fill_event_values(event: FillEvent, *, expand_raw: bool = True) -> tuple:
+    return (
+        *_fill_event_fields(event, expand_raw=expand_raw),
+        _expand_fill_provenance(_stored_fill_provenance(event)),
+    )
+
+
+def _same_nested_fill_evidence(left: object, right: object) -> bool:
+    """Compare retained evidence without coercing scalar types."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            type(key) is str and _same_nested_fill_evidence(value, right[key])
+            for key, value in left.items()
+        )
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(
+            _same_nested_fill_evidence(a, b) for a, b in zip(left, right)
+        )
+    if isinstance(left, float) and left == right == 0.0:
+        return math.copysign(1.0, left) == math.copysign(1.0, right)
+    return type(left) in (str, bool, int, float, type(None)) and left == right
+
+
+def _same_fill_payload(left: FillEvent, right: FillEvent) -> bool:
+    return (
+        _same_nested_fill_evidence(_read_fill_raw(left), _read_fill_raw(right))
+        and _same_nested_fill_evidence(left.fees, right.fees)
+        and _same_nested_fill_evidence(
+            _expand_fill_provenance(_stored_fill_provenance(left)),
+            _expand_fill_provenance(_stored_fill_provenance(right)),
+        )
+    )
+
+
+def _same_fill_tape(left: list[FillEvent], right: list[FillEvent]) -> bool:
+    # Check scalar types and signed zero, and reject NaN even if both rows
+    # reference the same float object.
+    return left == right and all(
+        _same_nested_fill_evidence(_fill_event_values(a), _fill_event_values(b))
+        for a, b in zip(left, right)
+    )
+
+
+def _encodable_fill_evidence(
+    value: object, seen: set[int] | None = None, depth: int = 0
+) -> bool:
+    value_type = type(value)
+    if seen is not None:
+        # Marshal v2 encodes trees. A repeated mutable container must retain
+        # its aliasing behavior, including cycles. Bound compaction depth.
+        if depth > 64:
+            return False
+        if value_type is dict or value_type is list:
+            if id(value) in seen:
+                return False
+            seen.add(id(value))
+    if value_type is dict:
+        return all(
+            type(key) is str and _encodable_fill_evidence(item, seen, depth + 1)
+            for key, item in value.items()
+        )
+    if value_type is list or value_type is tuple:
+        return all(_encodable_fill_evidence(item, seen, depth + 1) for item in value)
+    if value_type is float:
+        return not math.isnan(value)
+    return value_type is str or value_type is bool or value_type is int or value is None
+
+
+_STDLIB_MARSHAL_DUMPS = marshal.dumps
+
+
+def _encodable_fill_scalar(value: object) -> bool:
+    value_type = type(value)
+    if value_type is str or value_type is int or value_type is bool or value is None:
+        return True
+    if value_type is float:
+        return value == value
+    return False
+
+
+def _fill_tape_digest(tape: list[FillEvent], *, validate: bool = True) -> bytes | None:
+    digest = hashlib.sha256()
+    sha256 = hashlib.sha256
+    mdumps = marshal.dumps
+    other_fields = _fill_event_other_fields
+    stored_raw = _stored_fill_raw
+    stored_provenance = _stored_fill_provenance
+    compact_raw_type = _CompactFillRaw
+    runtime_snapshot_type = _FillRuntimeSnapshot
+    fill_event_type = FillEvent
+    raw_index = _FILL_RAW_INDEX
+    try:
+        digest.update(len(tape).to_bytes(8, "big"))
+        for event in tape:
+            if type(event) is not fill_event_type:
+                return None
+            other = other_fields(event)
+            if validate:
+                for item in other:
+                    item_type = type(item)
+                    if (
+                        item_type is str
+                        or item_type is int
+                        or item_type is bool
+                        or item is None
+                    ):
+                        continue
+                    if item_type is float:
+                        if item != item:
+                            return None
+                        continue
+                    if item_type is list and len(item) == 1 and type(item[0]) is str:
+                        continue
+                    if not _encodable_fill_evidence(item):
+                        return None
+            raw = stored_raw(event)
+            if type(raw) is compact_raw_type:
+                raw_digest = raw._digest
+            elif type(raw) is list and not raw:
+                raw_digest = _EMPTY_FILL_RAW._digest
+            else:
+                if validate and not _encodable_fill_evidence(raw):
+                    return None
+                raw_digest = sha256(_STDLIB_MARSHAL_DUMPS(raw, 2)).digest()
+            provenance = stored_provenance(event)
+            if type(provenance) is dict:
+                if not provenance:
+                    prov_val: object = (0, provenance)
+                elif "runtime" in provenance:
+                    rt = provenance["runtime"]
+                    rt_type = type(rt)
+                    if rt_type is runtime_snapshot_type:
+                        rt_digest: bytes | None = rt.digest
+                    elif rt_type is dict:
+                        if validate and not _encodable_fill_evidence(rt):
+                            return None
+                        rt_digest = sha256(_STDLIB_MARSHAL_DUMPS(rt, 2)).digest()
+                    else:
+                        rt_digest = None
+                    if rt_digest is not None:
+                        prov_items = []
+                        for key, value in provenance.items():
+                            if type(key) is not str:
+                                return None
+                            if key == "runtime":
+                                prov_items.append((key, rt_digest))
+                            elif (
+                                not validate
+                                or _encodable_fill_scalar(value)
+                                or _encodable_fill_evidence(value)
+                            ):
+                                prov_items.append((key, value))
+                            else:
+                                return None
+                        prov_val = (1, tuple(prov_items))
+                    else:
+                        if validate and not _encodable_fill_evidence(provenance):
+                            return None
+                        prov_val = (0, provenance)
+                else:
+                    if validate and not _encodable_fill_evidence(provenance):
+                        return None
+                    prov_val = (0, provenance)
+            else:
+                if validate and not _encodable_fill_evidence(provenance):
+                    return None
+                prov_val = (0, provenance)
+            # Format 2 preserves scalar types and signed zero without encoding
+            # object sharing. Each frame contains exactly one event.
+            encoded = mdumps(
+                (*other[:raw_index], raw_digest, *other[raw_index:], prov_val),
+                2,
+            )
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return None
+    return digest.digest()
+
+
+@dataclass(frozen=True)
+class _FillReplayProof:
+    fee_policy: tuple[float, float]
+    flat_replay_start_ms: int
+    digest: bytes | None
+    fallback_tape: list[FillEvent] | None
+
+    def matches(
+        self, tape: list[FillEvent], fee_policy: tuple[float, float], flat_replay_start_ms: int
+    ) -> bool:
+        if fee_policy != self.fee_policy or flat_replay_start_ms != self.flat_replay_start_ms:
+            return False
+        if self.digest is not None:
+            return _fill_tape_digest(tape, validate=True) == self.digest
+        return self.fallback_tape is not None and _same_fill_tape(tape, self.fallback_tape)
 
 
 def fill_event_pnl_status(event: object) -> str:
@@ -1932,15 +2873,29 @@ class CacheMetadata(TypedDict, total=False):
     oldest_event_ts: int  # Oldest event timestamp in cache
     newest_event_ts: int  # Newest event timestamp in cache
     covered_start_ms: int  # Earliest open-ended lookback start confirmed against exchange
+    covered_through_ms: int  # Last exchange observation contiguous with the UTA covered start
     known_gaps: List[KnownGap]  # List of known gaps
     history_scope: str  # unknown, window, all
+    coverage_contract: str  # exchange-specific traversal that certified the window
     pnl_contract: str  # gross_pnl_quote_fee_best_effort_v2
+
+
+BITGET_FILL_COVERAGE_CONTRACT = "bitget_fill_cursor_v1"
+BITGET_UTA_COVERAGE_CONTRACT = "bitget_uta_fill_cursor_v1"
 
 
 class FillEventCache:
     """JSON cache storing fills split by UTC day."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        coverage_contract: str | None = None,
+        history_exchange: str | None = None,
+    ) -> None:
+        self._coverage_contract = coverage_contract
+        self._history_exchange = history_exchange
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
         self._metadata: Optional[CacheMetadata] = None
@@ -2122,34 +3077,66 @@ class FillEventCache:
         self.save_metadata(metadata)
 
     def save_days(self, day_events: Dict[str, Sequence[FillEvent]]) -> None:
-        for day, events in day_events.items():
-            path = self.root / f"{day}.json"
-            payload = [event.to_dict() for event in sorted(events, key=lambda ev: ev.timestamp)]
-            if path.exists():
-                try:
-                    with path.open("r", encoding="utf-8") as fh:
-                        current = json.load(fh)
-                except Exception:
-                    current = None
-                if current == payload:
-                    logger.debug("FillEventCache.save_days: %s unchanged", path.name)
-                    continue
-            tmp_path = path.with_suffix(".tmp")
-            try:
-                with tmp_path.open("w", encoding="utf-8") as fh:
-                    json.dump(payload, fh)
-                os.replace(tmp_path, path)
-            except Exception as exc:
-                if _is_disk_full_error(exc):
-                    raise FillEventCacheDiskFullError(
-                        f"fill event cache write failed: disk full while writing {path}"
-                    ) from exc
-                raise
-            logger.debug(
-                "[fills] cache wrote %d events to %s",
-                len(payload),
-                path.name,
-            )
+        self._publish_day_writes(self._stage_day_writes(day_events))
+
+    def _stage_day_writes(
+        self, day_events: Dict[str, Sequence[FillEvent]]
+    ) -> list[tuple[Path, Path, int]]:
+        """Write private staging files. Only the refresh owner may publish them."""
+        staged = []
+        try:
+            for day, events in day_events.items():
+                path = self.root / f"{day}.json"
+                payload = [event.to_dict() for event in sorted(events, key=lambda ev: ev.timestamp)]
+                encoded = json.dumps(payload)
+                if path.exists():
+                    try:
+                        existing_text = path.read_text(encoding="utf-8")
+                    except Exception:
+                        existing_text = None
+                    if existing_text == encoded:
+                        logger.debug("FillEventCache.save_days: %s unchanged", path.name)
+                        continue
+                    try:
+                        current = json.loads(existing_text) if existing_text is not None else None
+                    except Exception:
+                        current = None
+                    if current == payload and _same_nested_fill_evidence(current, payload):
+                        logger.debug("FillEventCache.save_days: %s unchanged", path.name)
+                        continue
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=self.root,
+                    prefix=f".{path.stem}.", suffix=".tmp", delete=False,
+                ) as fh:
+                    staged.append((Path(fh.name), path, len(payload)))
+                    fh.write(encoded)
+        except BaseException as exc:
+            self._discard_day_writes(staged)
+            if _is_disk_full_error(exc):
+                raise FillEventCacheDiskFullError(
+                    f"fill event cache write failed: disk full while writing {path}"
+                ) from exc
+            raise
+        return staged
+
+    @staticmethod
+    def _discard_day_writes(staged: list[tuple[Path, Path, int]]) -> None:
+        for temporary, _path, _count in staged:
+            temporary.unlink(missing_ok=True)
+
+    def _publish_day_writes(self, staged: list[tuple[Path, Path, int]]) -> None:
+        try:
+            for temporary, path, count in staged:
+                os.replace(temporary, path)
+                logger.debug("[fills] cache wrote %d events to %s", count, path.name)
+        except Exception as exc:
+            if _is_disk_full_error(exc):
+                raise FillEventCacheDiskFullError(
+                    f"fill event cache write failed: disk full while writing {path}"
+                ) from exc
+            raise
+        finally:
+            self._discard_day_writes(staged)
 
     @property
     def metadata_path(self) -> Path:
@@ -2170,6 +3157,9 @@ class FillEventCache:
             "pnl_contract": PNL_CONTRACT_CURRENT,
         }
 
+        if self._coverage_contract is not None:
+            default["coverage_contract"] = self._coverage_contract
+
         if not self.metadata_path.exists():
             self._metadata = default
             return self._metadata
@@ -2179,6 +3169,12 @@ class FillEventCache:
                 data = json.load(fh)
             if not isinstance(data, dict):
                 data = default
+            if self._coverage_contract is not None and data.get("coverage_contract") != self._coverage_contract:
+                # Historical pagination did not prove every fill at page boundaries.
+                # Keep factual rows and retryable gaps. The normal lookback owner
+                # must rebuild the certificate before it may admit dependent actions.
+                data.update(covered_start_ms=0, covered_through_ms=0, history_scope="unknown", last_refresh_ms=0,
+                            coverage_contract=self._coverage_contract)
             # Ensure all keys exist
             for key in default:
                 data.setdefault(key, default[key])
@@ -2195,18 +3191,18 @@ class FillEventCache:
 
     def save_metadata(self, metadata: Optional[CacheMetadata] = None) -> None:
         """Save cache metadata to disk atomically."""
-        if metadata is None:
-            metadata = self._metadata
-        if metadata is None:
+        if metadata is not None:
+            self._metadata = metadata
+
+        if self._metadata is None:
             return
 
-        metadata["pnl_contract"] = PNL_CONTRACT_CURRENT
+        self._metadata["pnl_contract"] = PNL_CONTRACT_CURRENT
         tmp_path = self.metadata_path.with_suffix(".tmp")
         try:
             with tmp_path.open("w", encoding="utf-8") as fh:
-                json.dump(metadata, fh, indent=2)
+                json.dump(self._metadata, fh, indent=2)
             os.replace(tmp_path, self.metadata_path)
-            self._metadata = metadata
             logger.debug("FillEventCache.save_metadata: wrote to %s", self.metadata_path)
         except Exception as exc:
             if _is_disk_full_error(exc):
@@ -2271,9 +3267,14 @@ class FillEventCache:
 
     def mark_covered_start(self, start_ts: int) -> None:
         """Persist earliest open-ended lookback start confirmed against exchange."""
-        metadata = self.load_metadata().copy()
+        metadata = self.load_metadata()
         start_ts = int(start_ts)
         current = _cache_metadata_timestamp(metadata, "covered_start_ms")
+        if self._coverage_contract == BITGET_UTA_COVERAGE_CONTRACT:
+            through = _cache_metadata_timestamp(metadata, "covered_through_ms")
+            if not 0 < current <= start_ts <= through:
+                raise AuthoritativeSurfaceUnavailable("fills", "Bitget UTA lookback is unproven")
+            return
         if current == 0 or start_ts < current:
             metadata["covered_start_ms"] = start_ts
         metadata["last_refresh_ms"] = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
@@ -2281,9 +3282,17 @@ class FillEventCache:
         self.save_metadata(metadata)
 
     def get_history_scope(self) -> str:
-        """Return the cached history coverage contract."""
+        """Return the cached history coverage contract.
+
+        Bounded venues cannot prove ``all``. A stored ``all`` stays in
+        ``metadata.json`` and is reported as ``unknown`` here.
+        """
         scope = str(self.load_metadata().get("history_scope", "unknown") or "unknown").lower()
-        return scope if scope in {"unknown", "window", "all"} else "unknown"
+        if scope not in {"unknown", "window", "all"}:
+            return "unknown"
+        if scope == "all" and _bounded_fill_history_exchange(self._history_exchange):
+            return "unknown"
+        return scope
 
     def set_history_scope(self, scope: str) -> None:
         """Persist the cache history coverage contract."""
@@ -2458,17 +3467,6 @@ class BaseFetcher:
 
     pnl_observations: List[PnlObservation] = []
 
-    async def fetch_position_update_cohort(
-        self, symbol: str, timestamp: int
-    ) -> Optional[List[Dict[str, object]]]:
-        """Return a complete fresh trade cohort, or None when unsupported.
-
-        This is a connector capability, not a generic inference from a position
-        timestamp. Implementations must query the whole inclusive millisecond
-        and reject saturated or otherwise incomplete responses.
-        """
-        return None
-
     async def fetch(
         self,
         since_ms: Optional[int],
@@ -2477,6 +3475,20 @@ class BaseFetcher:
         on_batch: Optional[Callable[[List[Dict[str, object]]], None]] = None,
     ) -> List[Dict[str, object]]:
         raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class FillRefreshWork:
+    """Operation counts for a completed refresh, without exchange payloads."""
+
+    received_rows: int
+    duplicate_rows: int
+    changed_overlap_rows: int
+    ignored_overlap_rows: int
+    pnl_observations: int
+    duplicate_days_checked: int
+    day_replacements: int
+    replay_reused: bool
 
 
 @dataclass
@@ -2660,151 +3672,55 @@ class BitgetFetcher(BaseFetcher):
             raise ValueError("BitgetFetcher requires a symbol_resolver callable")
         self._symbol_resolver = symbol_resolver
 
+    @property
+    def is_uta(self) -> bool:
+        return bool(getattr(self.api, "options", {}).get("uta"))
+
+    def observation_ms(self) -> int:
+        return int(self._now_func())
+
     async def fetch(
         self,
         since_ms: Optional[int],
         until_ms: Optional[int],
         detail_cache: Dict[str, Tuple[str, str]],
         on_batch: Optional[Callable[[List[Dict[str, object]]], None]] = None,
+        *,
+        observed_at_ms: Optional[int] = None,
     ) -> List[Dict[str, object]]:
-        # UTA / Elite (copy-trading) accounts speak the v3 API; the classic
-        # v2 fill-history endpoint returns error 40731 for them.
-        if getattr(self.api, "options", {}).get("uta"):
-            return await self._fetch_uta(since_ms, until_ms, detail_cache, on_batch)
-        buffer_step_ms = 24 * 60 * 60 * 1000
-        end_time = int(until_ms) if until_ms is not None else self._now_func() + buffer_step_ms
-        params: Dict[str, object] = {
-            "productType": self.product_type,
-            "limit": self.history_limit,
-            "endTime": end_time,
-        }
-        events: Dict[str, Dict[str, object]] = {}
-
-        detail_hits = 0
-        detail_fetches = 0
-        max_fetches = 400
-        fetch_count = 0
-
-        logger.debug(
-            "BitgetFetcher.fetch: start (since=%s, until=%s, limit=%d)",
-            _format_ms(since_ms),
-            _format_ms(until_ms),
-            self.history_limit,
-        )
-
-        while True:
-            if fetch_count >= max_fetches:
-                logger.warning(
-                    "BitgetFetcher.fetch: reached maximum pagination depth (%d)",
-                    max_fetches,
-                )
-                break
-            fetch_count += 1
-            payload = await self.api.private_mix_get_v2_mix_order_fill_history(dict(params))
-            fill_list = payload.get("data", {}).get("fillList") or []
-            if fetch_count > 1:
-                logger.debug(
-                    "BitgetFetcher.fetch: fetch #%d endTime=%s size=%d",
-                    fetch_count,
-                    _format_ms(params.get("endTime")),
-                    len(fill_list),
-                )
-            if not fill_list:
-                if since_ms is None:
-                    logger.debug("BitgetFetcher.fetch: empty batch without start bound; stopping")
-                    break
-                end_param = int(params.get("endTime", self._now_func()))
-                if end_param <= since_ms:
-                    logger.debug(
-                        "BitgetFetcher.fetch: empty batch and cursor reached start; stopping"
-                    )
-                    break
-                new_end_time = max(since_ms, end_param - buffer_step_ms)
-                if new_end_time == end_param:
-                    new_end_time = max(since_ms, end_param - 1)
-                params["endTime"] = new_end_time
-                logger.debug(
-                    "BitgetFetcher.fetch: empty batch, continuing with endTime=%s",
-                    _format_ms(params["endTime"]),
-                )
-                continue
-            logger.debug(
-                "BitgetFetcher.fetch: received batch size=%d endTime=%s",
-                len(fill_list),
-                params.get("endTime"),
-            )
-            batch_ids: List[str] = []
-            pending_tasks: List[asyncio.Task[int]] = []
-            for raw in fill_list:
-                event = self._normalize_fill(raw)
+        uta = self.is_uta
+        observed_at_ms = self.observation_ms() if observed_at_ms is None else observed_at_ms
+        normalize = self._normalize_fill_uta if uta else self._normalize_fill
+        events = {}
+        async for rows in bitget_fill_pages(
+            self.api, uta=uta, product_type=self.product_type, since_ms=since_ms,
+            until_ms=int(until_ms) if until_ms is not None else observed_at_ms,
+            observed_at_ms=observed_at_ms,
+            limit=self.history_limit, max_fetches=400,
+        ):
+            batch = [normalize(row) for row in rows]
+            pending = []
+            for event in batch:
                 event_id = event["id"]
-                if not event_id:
-                    continue
-                batch_ids.append(event_id)
-                if event_id in detail_cache:
-                    client_oid, pb_type = detail_cache[event_id]
-                    event["client_order_id"] = client_oid
-                    event["pb_order_type"] = pb_type
-                    detail_hits += 1
-                if not event.get("client_order_id"):
-                    pending_tasks.append(
-                        asyncio.create_task(self._enrich_with_details(event, detail_cache))
-                    )
-                    if len(pending_tasks) >= self.detail_concurrency:
-                        detail_fetches += await self._flush_detail_tasks(pending_tasks)
+                if uta:
+                    if event.get("client_order_id"):
+                        detail_cache[event_id] = (event["client_order_id"], event.get("pb_order_type", ""))
+                elif event_id in detail_cache:
+                    event["client_order_id"], event["pb_order_type"] = detail_cache[event_id]
+                if not uta and not event.get("client_order_id"):
+                    pending.append(asyncio.create_task(self._enrich_with_details(event, detail_cache)))
+                    if len(pending) >= self.detail_concurrency:
+                        await self._flush_detail_tasks(pending)
                 events[event_id] = event
-            detail_fetches += await self._flush_detail_tasks(pending_tasks)
+            await self._flush_detail_tasks(pending)
             if on_batch:
-                # Client IDs describe attribution, not whether an exchange fill
-                # belongs in position/PnL history. Keep external executions too.
-                batch_events = [dict(events[event_id]) for event_id in batch_ids]
-                if batch_events:
-                    on_batch(batch_events)
-            oldest = min(int(raw["cTime"]) for raw in fill_list)
-            if len(fill_list) < self.history_limit:
-                if since_ms is None:
-                    logger.debug(
-                        "BitgetFetcher.fetch: short batch size=%d without start bound; stopping",
-                        len(fill_list),
-                    )
-                    break
-                end_param = int(params.get("endTime", oldest))
-                if end_param - since_ms < buffer_step_ms:
-                    logger.debug(
-                        "BitgetFetcher.fetch: short batch size=%d close to requested start; stopping",
-                        len(fill_list),
-                    )
-                    break
-                new_end_time = max(since_ms, min(end_param, oldest) - 1)
-                if new_end_time <= since_ms:
-                    logger.debug(
-                        "BitgetFetcher.fetch: rewound endTime to start boundary; stopping",
-                    )
-                    break
-                params["endTime"] = new_end_time
-                logger.debug(
-                    "BitgetFetcher.fetch: short batch size=%d, continuing with endTime=%s",
-                    len(fill_list),
-                    _format_ms(params["endTime"]),
-                )
-                continue
-            first_ts = min(ev["timestamp"] for ev in events.values()) if events else None
-            if since_ms is not None and first_ts is not None and first_ts <= since_ms:
-                break
-            params["endTime"] = max(since_ms or oldest, oldest - 1)
-
-        ordered = sorted(events.values(), key=lambda ev: ev["timestamp"])
-        if since_ms is not None:
-            ordered = [ev for ev in ordered if ev["timestamp"] >= since_ms]
-        if until_ms is not None:
-            ordered = [ev for ev in ordered if ev["timestamp"] <= until_ms]
-        logger.debug(
-            "BitgetFetcher.fetch: done (events=%d, detail_cache_hits=%d, detail_fetches=%d)",
-            len(ordered),
-            detail_hits,
-            detail_fetches,
+                on_batch([dict(event) for event in batch])
+        return sorted(
+            (event for event in events.values()
+             if (since_ms is None or event["timestamp"] >= since_ms)
+             and (until_ms is None or event["timestamp"] <= until_ms)),
+            key=lambda event: event["timestamp"],
         )
-        return ordered
 
     async def _enrich_with_details(
         self,
@@ -2899,92 +3815,6 @@ class BitgetFetcher(BaseFetcher):
     def _deduce_uta_side_pside(raw: Dict[str, object]) -> Tuple[str, str]:
         return deduce_uta_side_pside(raw)
 
-    async def _fetch_uta(
-        self,
-        since_ms: Optional[int],
-        until_ms: Optional[int],
-        detail_cache: Dict[str, Tuple[str, str]],
-        on_batch: Optional[Callable[[List[Dict[str, object]]], None]] = None,
-    ) -> List[Dict[str, object]]:
-        """UTA/Elite variant: source fills from the v3 trade/fills endpoint.
-        v3 fills already carry clientOid, so no per-order detail enrichment."""
-        end_time = int(until_ms) if until_ms is not None else self._now_func() + 24 * 60 * 60 * 1000
-        max_window_ms = 30 * 24 * 60 * 60 * 1000 - 1
-        params: Dict[str, object] = {
-            "category": self.product_type,
-            "limit": self.history_limit,
-        }
-        events: Dict[str, Dict[str, object]] = {}
-        max_fetches = 400
-        fetch_count = 0
-        cursor: Optional[str] = None
-        while True:
-            if fetch_count >= max_fetches:
-                logger.warning("BitgetFetcher._fetch_uta: reached max pagination depth (%d)", max_fetches)
-                break
-            fetch_count += 1
-            request_params = dict(params)
-            request_params["endTime"] = end_time
-            window_start = None
-            if since_ms is not None:
-                window_start = max(int(since_ms), int(end_time) - max_window_ms)
-                request_params["startTime"] = window_start
-            if cursor:
-                request_params["cursor"] = cursor
-            payload = await self.api.private_uta_get_v3_trade_fills(request_params)
-            data = payload.get("data") or {}
-            rows = data.get("list") or []
-            if not rows:
-                if since_ms is not None and window_start is not None and window_start > since_ms:
-                    next_end = window_start - 1
-                    if next_end <= since_ms:
-                        break
-                    end_time = next_end
-                    cursor = None
-                    continue
-                break
-            batch_ids: List[str] = []
-            for raw in rows:
-                event = self._normalize_fill_uta(raw)
-                event_id = event["id"]
-                if not event_id:
-                    continue
-                batch_ids.append(event_id)
-                if event.get("client_order_id"):
-                    detail_cache[event_id] = (event["client_order_id"], event.get("pb_order_type", ""))
-                events[event_id] = event
-            if on_batch:
-                # Match the complete returned history even without a clientOid.
-                batch_events = [dict(events[i]) for i in batch_ids]
-                if batch_events:
-                    on_batch(batch_events)
-            oldest = min(int(event["timestamp"]) for event in events.values() if event["id"] in batch_ids)
-            next_cursor = data.get("cursor")
-            if len(rows) >= self.history_limit and next_cursor:
-                cursor = str(next_cursor)
-                continue
-            cursor = None
-            if len(rows) < self.history_limit:
-                if since_ms is not None and window_start is not None and window_start > since_ms:
-                    next_end = window_start - 1
-                    if next_end <= since_ms:
-                        break
-                    end_time = next_end
-                    continue
-                break
-            if since_ms is not None and oldest <= since_ms:
-                break
-            new_end = oldest - 1
-            if since_ms is not None and new_end <= since_ms:
-                break
-            end_time = new_end
-        ordered = sorted(events.values(), key=lambda ev: ev["timestamp"])
-        if since_ms is not None:
-            ordered = [ev for ev in ordered if ev["timestamp"] >= since_ms]
-        if until_ms is not None:
-            ordered = [ev for ev in ordered if ev["timestamp"] <= until_ms]
-        return ordered
-
     def _normalize_fill_uta(self, raw: Dict[str, object]) -> Dict[str, object]:
         event = normalize_uta_fill_payload(raw, self._resolve_symbol)
         event["raw"] = [{"source": "uta_fills", "data": dict(raw)}]
@@ -3041,6 +3871,35 @@ class BitgetFetcher(BaseFetcher):
         return str(market_symbol)
 
 
+# Binance income and user trades omit start/end as "the last 7 days", capped at `limit`.
+# A full omitted page does not say whether that cap kept the oldest or newest rows.
+_BINANCE_DEFAULT_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000
+_BINANCE_OPEN_ENDED_MARGIN_MS = 60 * 60 * 1000
+
+
+def _binance_income_timestamp(row: Dict[str, object]) -> object:
+    raw_ts = row.get("time")
+    if raw_ts in (None, ""):
+        raw_ts = row.get("timestamp")
+    return raw_ts
+
+
+def _binance_trade_timestamp(trade: Dict[str, object]) -> object:
+    raw_ts = trade.get("timestamp")
+    if raw_ts in (None, ""):
+        info = trade.get("info")
+        raw_ts = info.get("time") if isinstance(info, dict) else None
+    return raw_ts
+
+
+def _binance_trade_id(trade: Dict[str, object]) -> str:
+    return str(
+        trade.get("id")
+        or (trade.get("info") or {}).get("id")
+        or f"{trade.get('order')}-{trade.get('timestamp')}"
+    )
+
+
 class BinanceFetcher(BaseFetcher):
     """Fetch realised PnL events for Binance by combining income and trade history."""
 
@@ -3052,6 +3911,7 @@ class BinanceFetcher(BaseFetcher):
         now_func: Optional[Callable[[], int]] = None,
         positions_provider: Optional[Callable[[], Iterable[str]]] = None,
         open_orders_provider: Optional[Callable[[], Iterable[str]]] = None,
+        staged_symbols_provider: Optional[Callable[[], Awaitable[set[str]]]] = None,
         stop_requested: Optional[Callable[[], bool]] = None,
         fallback_symbols: Optional[Iterable[str]] = None,
         allow_fallback_symbols: bool = False,
@@ -3066,6 +3926,7 @@ class BinanceFetcher(BaseFetcher):
         self._symbol_resolver = symbol_resolver
         self._positions_provider = positions_provider or (lambda: ())
         self._open_orders_provider = open_orders_provider or (lambda: ())
+        self._staged_symbols_provider = staged_symbols_provider
         self._stop_requested = stop_requested or (lambda: False)
         self._fallback_symbols = list(fallback_symbols or [])
         self._allow_fallback_symbols = bool(allow_fallback_symbols)
@@ -3103,38 +3964,6 @@ class BinanceFetcher(BaseFetcher):
         self._unsupported_symbols.add(symbol)
         logger.debug("[fills] BinanceFetcher skipping unsupported symbol %s", symbol)
 
-    async def fetch_position_update_cohort(
-        self, symbol: str, timestamp: int
-    ) -> Optional[List[Dict[str, object]]]:
-        # Query trades directly: merged income rows and the historical cache do
-        # not prove which executions occurred at the position update boundary.
-        if self._stop_requested():
-            raise asyncio.CancelledError(
-                "shutdown requested before trailing fill query"
-            )
-        limit = min(1000, max(1, self.trade_limit))
-        trades = await self.api.fetch_my_trades(
-            symbol,
-            limit=limit,
-            params={"startTime": int(timestamp), "endTime": int(timestamp)},
-        )
-        if len(trades) >= limit:
-            return None  # The final millisecond may have additional executions.
-        events = []
-        for trade in trades:
-            info = trade.get("info") or {}
-            if trade.get("id") in (None, "") and info.get("id") in (None, ""):
-                return None
-            event = self._normalize_trade(trade)
-            if (
-                event["timestamp"] != timestamp
-                or event["symbol"] != symbol
-                or event["position_side"] not in ("long", "short")
-            ):
-                return None
-            events.append(event)
-        return events
-
     async def fetch(
         self,
         since_ms: Optional[int],
@@ -3155,54 +3984,66 @@ class BinanceFetcher(BaseFetcher):
         symbol_pool = set(self._collect_symbols(self._positions_provider))
         symbol_pool.update(self._collect_symbols(self._open_orders_provider))
         symbol_pool.update(ev["symbol"] for ev in income_events if ev.get("symbol"))
-        if not symbol_pool and self._allow_fallback_symbols:
-            symbol_pool.update(self._collect_symbols(lambda: self._fallback_symbols))
         if detail_cache is None:
             detail_cache = {}
 
         supported_symbols = await self._get_market_symbols()
-        if supported_symbols:
-            unsupported = [sym for sym in symbol_pool if sym not in supported_symbols]
-            for sym in unsupported:
-                self._note_unsupported_symbol(sym)
-            symbol_pool = {sym for sym in symbol_pool if sym in supported_symbols}
+        fetched_symbols = set()
 
-        trade_events: Dict[str, Dict[str, object]] = {}
-        trade_tasks: Dict[str, asyncio.Task[List[Dict[str, object]]]] = {}
-        for symbol in sorted(symbol_pool):
-            if not symbol:
-                continue
-            trade_tasks[symbol] = asyncio.create_task(
-                self._fetch_symbol_trades(symbol, since_ms, until_ms)
-            )
-        for symbol, task in trade_tasks.items():
-            if self._stop_requested():
-                for pending in trade_tasks.values():
-                    if not pending.done():
-                        pending.cancel()
-                await asyncio.gather(*trade_tasks.values(), return_exceptions=True)
-                raise asyncio.CancelledError("shutdown requested during Binance trade refresh")
+        async def fetch_symbol_trades(symbol):
             try:
-                trades = await task
+                return await self._fetch_symbol_trades(symbol, since_ms, until_ms)
             except Exception as exc:
-                for pending in trade_tasks.values():
-                    if pending is not task and not pending.done():
-                        pending.cancel()
-                await asyncio.gather(*trade_tasks.values(), return_exceptions=True)
                 logger.error(
                     "BinanceFetcher.fetch: error fetching trades for %s error_type=%s",
                     symbol,
                     bounded_exception_type(exc),
                 )
                 raise
-            for trade in trades:
-                event = self._normalize_trade(trade)
-                cached = detail_cache.get(event["id"])
-                if cached:
-                    event.setdefault("client_order_id", cached[0])
-                    if cached[1]:
-                        event.setdefault("pb_order_type", cached[1])
-                trade_events[event["id"]] = event
+
+        async def fetch_trades(symbols):
+            tasks = []
+            for symbol in sorted(symbols):
+                if supported_symbols and symbol not in supported_symbols:
+                    self._note_unsupported_symbol(symbol)
+                    continue
+                fetched_symbols.add(symbol)
+                tasks.append(asyncio.create_task(fetch_symbol_trades(symbol)))
+            async with cancel_tasks_on_error(tasks):
+                batches = await asyncio.gather(*tasks)
+            return [trade for batch in batches for trade in batch]
+
+        async def fetch_additional_trades():
+            staged_symbols = (
+                await self._staged_symbols_provider()
+                if self._staged_symbols_provider is not None
+                else set()
+            )
+            additional = set(self._collect_symbols(lambda: staged_symbols))
+            if not symbol_pool and not additional and self._allow_fallback_symbols:
+                additional = set(self._collect_symbols(lambda: self._fallback_symbols))
+            return await fetch_trades(additional - symbol_pool)
+
+        # Both batches cover the original interval. Publish only after the
+        # staged account scope is complete and all its trade reads succeed.
+        trade_tasks = [
+            asyncio.create_task(fetch_trades(symbol_pool)),
+            asyncio.create_task(fetch_additional_trades()),
+        ]
+        async with cancel_tasks_on_error(trade_tasks):
+            known_trades, additional_trades = await asyncio.gather(*trade_tasks)
+        if self._stop_requested():
+            raise asyncio.CancelledError("shutdown requested during Binance trade refresh")
+
+        trade_events: Dict[str, Dict[str, object]] = {}
+        for trade in known_trades + additional_trades:
+            event = self._normalize_trade(trade)
+            cached = detail_cache.get(event["id"])
+            if cached:
+                event.setdefault("client_order_id", cached[0])
+                if cached[1]:
+                    event.setdefault("pb_order_type", cached[1])
+            trade_events[event["id"]] = event
 
         merged: Dict[str, Dict[str, object]] = {}
 
@@ -3337,41 +4178,38 @@ class BinanceFetcher(BaseFetcher):
                     total_enrichments,
                 )
             completed = 0
-            for task in asyncio.as_completed(enrichment_tasks):
-                if self._stop_requested():
-                    for pending in enrichment_tasks:
-                        if not pending.done():
-                            pending.cancel()
-                    await asyncio.gather(*enrichment_tasks, return_exceptions=True)
-                    raise asyncio.CancelledError(
-                        "shutdown requested during Binance fill enrichment"
-                    )
-                completed += 1
-                try:
-                    event, event_id, res = await task
-                except Exception as exc:
-                    logger.debug(
-                        "BinanceFetcher.fetch: order-detail enrichment failed error_type=%s",
-                        bounded_exception_type(exc),
-                    )
-                    continue
-                if res:
-                    client_oid, pb_type = res
-                    event["client_order_id"] = client_oid
-                    if pb_type:
-                        event["pb_order_type"] = pb_type
-                    if event_id:
-                        detail_cache[event_id] = (client_oid, pb_type or "")
-                if total_enrichments >= 50:
-                    now = time.time()
-                    if completed == total_enrichments or now - last_progress_log >= 30.0:
-                        last_progress_log = now
-                        logger.info(
-                            "BinanceFetcher.fetch: order-detail enrichment progress %d/%d elapsed=%.0fs",
-                            completed,
-                            total_enrichments,
-                            now - started,
+            async with cancel_tasks_on_error(enrichment_tasks):
+                for task in asyncio.as_completed(enrichment_tasks):
+                    if self._stop_requested():
+                        raise asyncio.CancelledError(
+                            "shutdown requested during Binance fill enrichment"
                         )
+                    completed += 1
+                    try:
+                        event, event_id, res = await task
+                    except Exception as exc:
+                        logger.debug(
+                            "BinanceFetcher.fetch: order-detail enrichment failed error_type=%s",
+                            bounded_exception_type(exc),
+                        )
+                        continue
+                    if res:
+                        client_oid, pb_type = res
+                        event["client_order_id"] = client_oid
+                        if pb_type:
+                            event["pb_order_type"] = pb_type
+                        if event_id:
+                            detail_cache[event_id] = (client_oid, pb_type or "")
+                    if total_enrichments >= 50:
+                        now = time.time()
+                        if completed == total_enrichments or now - last_progress_log >= 30.0:
+                            last_progress_log = now
+                            logger.info(
+                                "BinanceFetcher.fetch: order-detail enrichment progress %d/%d elapsed=%.0fs",
+                                completed,
+                                total_enrichments,
+                                now - started,
+                            )
 
         for event_id, ev in merged.items():
             client_oid = ev.get("client_order_id")
@@ -3395,7 +4233,7 @@ class BinanceFetcher(BaseFetcher):
         logger.debug(
             "BinanceFetcher.fetch: done events=%d (symbols=%d)",
             len(ordered),
-            len(symbol_pool),
+            len(fetched_symbols),
         )
         return ordered
 
@@ -3433,6 +4271,112 @@ class BinanceFetcher(BaseFetcher):
         commission = await self._fetch_income_by_type("COMMISSION", since_ms, until_ms)
         return sorted(realized + commission, key=lambda x: x["timestamp"])
 
+    @staticmethod
+    def _income_pagination_identity(
+        raw: Dict[str, object], event: Dict[str, object]
+    ) -> Tuple[object, ...]:
+        tran_id = raw.get("tranId")
+        if tran_id not in (None, ""):
+            return ("tran", str(tran_id))
+        return (
+            "row",
+            str(event.get("id")),
+            int(event.get("timestamp") or 0),
+            str(raw.get("income")),
+            str(raw.get("asset")),
+            str(raw.get("symbol")),
+        )
+
+    @staticmethod
+    def _binance_full_page_cursor(
+        *,
+        surface: str,
+        cursor: int,
+        max_ts: int,
+        boundary_count: int,
+        limit: int,
+    ) -> int:
+        """Overlap the newest millisecond of a full page to retain tied rows."""
+        if max_ts <= cursor or boundary_count >= limit:
+            raise AuthoritativeSurfaceUnavailable(
+                "fills",
+                f"Binance {surface} full page cannot prove the boundary millisecond",
+            )
+        return max_ts
+
+    def _explicit_window_for_full_omitted_page(
+        self,
+        payload: object,
+        *,
+        surface: str,
+        limit: int,
+        timestamp_of: Callable[[Dict[str, object]], object],
+    ) -> Tuple[int, int]:
+        """Return the explicit window that proves a full omitted-range page.
+
+        Continuing from that page's maximum would drop older rows when Binance
+        returned the newest `limit` rows. Re-read `[now - 7d, now + 1h]`
+        instead. A saturated millisecond, a missing timestamp, or a row outside
+        that window still cannot prove the omitted range. The window is not
+        `history_scope=all`.
+        """
+        message = f"Binance {surface} history returned a full page without a time bound"
+        if not isinstance(payload, list):
+            raise AuthoritativeSurfaceUnavailable("fills", message)
+        timestamps: List[int] = []
+        for row in payload:
+            if not isinstance(row, dict):
+                raise AuthoritativeSurfaceUnavailable("fills", message)
+            raw_ts = timestamp_of(row)
+            if isinstance(raw_ts, bool) or raw_ts in (None, ""):
+                raise AuthoritativeSurfaceUnavailable("fills", message)
+            try:
+                timestamps.append(int(raw_ts))
+            except (TypeError, ValueError) as exc:
+                raise AuthoritativeSurfaceUnavailable("fills", message) from exc
+        max_ts = max(timestamps)
+        if sum(ts == max_ts for ts in timestamps) >= limit:
+            raise AuthoritativeSurfaceUnavailable("fills", message)
+        now_ms = int(self._now_func())
+        since_ms = max(0, now_ms - _BINANCE_DEFAULT_LOOKBACK_MS)
+        until_ms = now_ms + _BINANCE_OPEN_ENDED_MARGIN_MS
+        if min(timestamps) < since_ms or max_ts > until_ms:
+            raise AuthoritativeSurfaceUnavailable("fills", message)
+        return since_ms, until_ms
+
+    @staticmethod
+    def _validate_binance_page_timestamps(
+        rows: object,
+        *,
+        surface: str,
+        timestamp_of: Callable[[Dict[str, object]], object],
+    ) -> List[int]:
+        if not isinstance(rows, list):
+            raise AuthoritativeSurfaceUnavailable("fills", f"Binance {surface} page is not a list")
+        timestamps: List[int] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise AuthoritativeSurfaceUnavailable(
+                    "fills", f"Binance {surface} row is not an object"
+                )
+            raw_ts = timestamp_of(row)
+            if isinstance(raw_ts, bool) or raw_ts in (None, ""):
+                raise AuthoritativeSurfaceUnavailable(
+                    "fills", f"Binance {surface} page lacks a valid timestamp"
+                )
+            try:
+                ts_val = int(raw_ts)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise AuthoritativeSurfaceUnavailable(
+                    "fills", f"Binance {surface} page lacks a valid timestamp"
+                ) from exc
+            if ts_val <= 0:
+                raise AuthoritativeSurfaceUnavailable(
+                    "fills", f"Binance {surface} page lacks a valid timestamp"
+                )
+            timestamps.append(ts_val)
+        return timestamps
+
     async def _fetch_income_by_type(
         self,
         income_type: str,
@@ -3443,39 +4387,75 @@ class BinanceFetcher(BaseFetcher):
             self.api.papiGetUmIncome if self.portfolio_margin
             else self.api.fapiprivate_get_income
         )
-        params: Dict[str, object] = {"incomeType": income_type, "limit": self.income_limit}
-        if until_ms is None:
-            if since_ms is None:
-                logger.debug(
-                    "BinanceFetcher._fetch_income account_type=%s income_type=%s",
-                    "portfolio_margin" if self.portfolio_margin else "futures",
-                    income_type,
-                )
-                payload = await income_method(params=params)
+        omitted_payload: Optional[List[Dict[str, object]]] = None
+        if since_ms is None and until_ms is None:
+            params = {"incomeType": income_type, "limit": self.income_limit}
+            logger.debug(
+                "BinanceFetcher._fetch_income account_type=%s income_type=%s",
+                "portfolio_margin" if self.portfolio_margin else "futures",
+                income_type,
+            )
+            payload = await income_method(params=params)
+            self._validate_binance_page_timestamps(
+                payload, surface="income", timestamp_of=_binance_income_timestamp
+            )
+            if len(payload) < self.income_limit:
                 return sorted(
                     [self._normalize_income(x, income_type=income_type) for x in payload],
                     key=lambda x: x["timestamp"],
                 )
-            until_ms = self._now_func() + 1000 * 60 * 60
-        week_buffer_ms = 1000 * 60 * 60 * 24 * 6.95
-        params["startTime"] = int(since_ms)
-        params["endTime"] = int(min(until_ms, since_ms + week_buffer_ms))
-        events = []
+            since_ms, until_ms = self._explicit_window_for_full_omitted_page(
+                payload,
+                surface="income",
+                limit=self.income_limit,
+                timestamp_of=_binance_income_timestamp,
+            )
+            omitted_payload = [row for row in payload if isinstance(row, dict)]
+        elif since_ms is None:
+            until_ms = int(until_ms)
+            since_ms = max(0, until_ms - _BINANCE_DEFAULT_LOOKBACK_MS)
+        elif until_ms is None:
+            until_ms = int(self._now_func()) + _BINANCE_OPEN_ENDED_MARGIN_MS
+        week_buffer_ms = int(1000 * 60 * 60 * 24 * 6.95)
+        cursor = int(since_ms)
+        end_bound = int(until_ms)
+        events: List[Dict[str, object]] = []
+        seen_ids: set[Tuple[object, ...]] = set()
+        for raw in omitted_payload or []:
+            event = self._normalize_income(raw, income_type=income_type)
+            identity = self._income_pagination_identity(raw, event)
+            if identity in seen_ids:
+                continue
+            seen_ids.add(identity)
+            events.append(event)
         previous_key: Optional[Tuple[Tuple[str, object], ...]] = None
         fetch_count = 0
-        while True:
+        while cursor <= end_bound:
             if self._stop_requested():
                 raise asyncio.CancelledError("shutdown requested during Binance income fetch")
+            window_end = min(end_bound, cursor + week_buffer_ms)
+            params = {
+                "incomeType": income_type,
+                "limit": self.income_limit,
+                "startTime": cursor,
+                "endTime": window_end,
+            }
             key = _check_pagination_progress(
                 previous_key,
                 params,
                 "BinanceFetcher._fetch_income",
             )
             if key is None:
-                break
+                raise AuthoritativeSurfaceUnavailable(
+                    "fills",
+                    "Binance income pagination repeated the same parameters",
+                )
             previous_key = key
             fetch_count += 1
             payload = await income_method(params=params)
+            self._validate_binance_page_timestamps(
+                payload, surface="income", timestamp_of=_binance_income_timestamp
+            )
             if fetch_count > 1:
                 payload_size = len(payload) if payload else 0
                 # Only log at INFO when there's actual data; DEBUG otherwise
@@ -3487,23 +4467,31 @@ class BinanceFetcher(BaseFetcher):
                     _format_ms(params.get("endTime")),
                     payload_size,
                 )
-            if payload == []:
-                if params["startTime"] + week_buffer_ms >= until_ms:
-                    break
-                params["startTime"] = int(params["startTime"] + week_buffer_ms)
-                params["endTime"] = int(min(until_ms, params["startTime"] + week_buffer_ms))
-                continue
-            events.extend(
-                sorted(
-                    [self._normalize_income(x, income_type=income_type) for x in payload],
-                    key=lambda x: x["timestamp"],
-                )
+            page = sorted(
+                (
+                    (raw, self._normalize_income(raw, income_type=income_type))
+                    for raw in payload
+                ),
+                key=lambda item: int(item[1]["timestamp"]),
             )
-            params["startTime"] = int(events[-1]["timestamp"]) + 1
-            params["endTime"] = int(min(until_ms, params["startTime"] + week_buffer_ms))
-            if params["startTime"] > until_ms:
-                break
-        return events
+            for raw, event in page:
+                identity = self._income_pagination_identity(raw, event)
+                if identity in seen_ids:
+                    continue
+                seen_ids.add(identity)
+                events.append(event)
+            if len(payload) < self.income_limit:
+                cursor = window_end + 1
+                continue
+            max_ts = int(page[-1][1]["timestamp"])
+            cursor = self._binance_full_page_cursor(
+                surface="income",
+                cursor=cursor,
+                max_ts=max_ts,
+                boundary_count=sum(1 for _, event in page if int(event["timestamp"]) == max_ts),
+                limit=self.income_limit,
+            )
+        return sorted(events, key=lambda event: int(event["timestamp"]))
 
     async def _fetch_symbol_trades(
         self,
@@ -3513,14 +4501,33 @@ class BinanceFetcher(BaseFetcher):
     ) -> List[Dict[str, object]]:
         limit = min(1000, max(1, self.trade_limit))
         try:
+            omitted_batch: Optional[List[Dict[str, object]]] = None
             if since_ms is None and until_ms is None:
-                return await self.api.fetch_my_trades(ccxt_symbol, limit=limit)
+                batch = await self.api.fetch_my_trades(ccxt_symbol, limit=limit)
+                self._validate_binance_page_timestamps(
+                    batch, surface="trade", timestamp_of=_binance_trade_timestamp
+                )
+                if len(batch) < limit:
+                    return batch
+                since_ms, until_ms = self._explicit_window_for_full_omitted_page(
+                    batch,
+                    surface="trade",
+                    limit=limit,
+                    timestamp_of=_binance_trade_timestamp,
+                )
+                omitted_batch = [row for row in batch if isinstance(row, dict)]
 
-            end_bound = until_ms or self._now_func()
-            start_bound = since_ms or max(0, end_bound - 7 * 24 * 60 * 60 * 1000)
+            end_bound = int(until_ms) if until_ms is not None else int(self._now_func())
+            start_bound = (
+                int(since_ms)
+                if since_ms is not None
+                else max(0, end_bound - _BINANCE_DEFAULT_LOOKBACK_MS)
+            )
             week_span = int(7 * 24 * 60 * 60 * 1000 * 0.99)
             params: Dict[str, object] = {}
-            fetched: Dict[str, Dict[str, object]] = {}
+            fetched: Dict[str, Dict[str, object]] = {
+                _binance_trade_id(trade): trade for trade in (omitted_batch or [])
+            }
             previous_key: Optional[Tuple[Tuple[str, object], ...]] = None
             fetch_count = 0
 
@@ -3539,13 +4546,19 @@ class BinanceFetcher(BaseFetcher):
                     f"BinanceFetcher._fetch_symbol_trades({ccxt_symbol})",
                 )
                 if param_key is None:
-                    break
+                    raise AuthoritativeSurfaceUnavailable(
+                        "fills",
+                        "Binance trade pagination repeated the same parameters",
+                    )
                 previous_key = param_key
                 fetch_count += 1
                 batch = await self.api.fetch_my_trades(
                     ccxt_symbol,
                     limit=limit,
                     params=dict(params),
+                )
+                timestamps = self._validate_binance_page_timestamps(
+                    batch, surface="trade", timestamp_of=_binance_trade_timestamp
                 )
                 if fetch_count > 1:
                     batch_size = len(batch) if batch else 0
@@ -3559,33 +4572,27 @@ class BinanceFetcher(BaseFetcher):
                         _format_ms(params["endTime"]),
                         batch_size,
                     )
-                if not batch:
+                for trade in batch:
+                    fetched[_binance_trade_id(trade)] = trade
+                if len(batch) < limit:
                     cursor = window_end + 1
                     continue
-                for trade in batch:
-                    trade_id = str(
-                        trade.get("id")
-                        or (trade.get("info") or {}).get("id")
-                        or f"{trade.get('order')}-{trade.get('timestamp')}"
-                    )
-                    fetched[trade_id] = trade
-                last_ts = int(
-                    batch[-1].get("timestamp")
-                    or (batch[-1].get("info") or {}).get("time")
-                    or params["endTime"]
+                max_ts = max(timestamps)
+                cursor = self._binance_full_page_cursor(
+                    surface="trade",
+                    cursor=cursor,
+                    max_ts=max_ts,
+                    boundary_count=sum(1 for ts in timestamps if ts == max_ts),
+                    limit=limit,
                 )
-                if last_ts >= end_bound or len(batch) < limit:
-                    cursor = last_ts + 1
-                    if cursor > end_bound:
-                        break
-                else:
-                    cursor = last_ts + 1
 
             ordered = sorted(
                 fetched.values(),
                 key=lambda tr: int(tr.get("timestamp") or (tr.get("info") or {}).get("time") or 0),
             )
             return ordered
+        except AuthoritativeSurfaceUnavailable:
+            raise
         except Exception as exc:  # pragma: no cover - depends on live API
             if self._stop_requested():
                 logger.debug(
@@ -3593,7 +4600,7 @@ class BinanceFetcher(BaseFetcher):
                     ccxt_symbol,
                     bounded_exception_type(exc),
                 )
-                return []
+                raise
             if exception_text_contains(
                 exc, ("does not have market symbol", "market symbol")
             ):
@@ -3686,11 +4693,11 @@ class BinanceFetcher(BaseFetcher):
         try:
             items = provider() or []
         except Exception as exc:
-            logger.warning(
-                "BinanceFetcher._collect_symbols: provider failed error_type=%s",
-                bounded_exception_type(exc),
-            )
-            return []
+            raise AuthoritativeSurfaceUnavailable(
+                "fills",
+                "Binance symbol provider failed "
+                f"error_type={bounded_exception_type(exc)}",
+            ) from exc
         symbols: List[str] = []
         for raw in items:
             normalized = self._resolve_symbol(raw)
@@ -3728,13 +4735,63 @@ class BinanceFetcher(BaseFetcher):
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class TrailingResetEvidence:
-    """A singleton execution freshly read from a complete update-time cohort."""
+def _canonical_fill_exchange_name(exchange: object) -> str:
+    """Return the canonical fill-cache venue id, or a stripped lowercase fallback."""
+    raw = str(exchange or "").strip()
+    normalizer = globals().get("to_standard_exchange_name")
+    if not callable(normalizer):
+        return raw.lower()
+    try:
+        normalized = normalizer(raw)
+    except Exception:
+        return raw.lower()
+    return str(normalized or "").strip().lower() or raw.lower()
 
-    fill: FillEvent
-    start_ms: int
-    end_ms: int
+
+def _bounded_fill_history_exchange(exchange: object) -> bool:
+    return _canonical_fill_exchange_name(exchange) in _BOUNDED_FILL_HISTORY_SCOPE_EXCHANGES
+
+
+# An omitted `since_ms` cannot certify full account history for these venues.
+# Binance uses the last seven days. Bitget uses the endpoint default window.
+# Bybit uses `overlap_days` (three days unless overridden). Gate.io uses thirty
+# days. Hyperliquid starts at the recent `userFills` cap and pages forward only.
+# KuCoin uses the last twenty-four hours. OKX queries `/fills` (three days) and
+# skips `fills-history`. WEEX uses the last seven days. `fake` returns the
+# requested ledger range. Bitunix pages by `skip` to the reported trade total
+# with no default start. Lighter pages by cursor and fails closed when a full
+# page has no continuation.
+_BOUNDED_FILL_HISTORY_SCOPE_EXCHANGES = frozenset(
+    {
+        "binance",
+        "bitget",
+        "bybit",
+        "gateio",
+        "hyperliquid",
+        "kucoin",
+        "okx",
+        "weex",
+    }
+)
+
+
+async def _run_fill_worker(function, *args, **kwargs):
+    """Keep the caller's lock held until a cancelled load or replay stops."""
+    worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        # A concurrent worker failure must not mask cancellation.
+        if not worker.cancelled():
+            worker.exception()
+        raise
 
 
 class FillEventsManager:
@@ -3747,25 +4804,37 @@ class FillEventsManager:
         user: str,
         fetcher: BaseFetcher,
         cache_path: Path,
-        fee_pct_fallback: float = DEFAULT_FEE_PCT_FALLBACK,
-        fee_pct_sanity_abs_max: float = DEFAULT_FEE_PCT_SANITY_ABS_MAX,
+        fallback_fee_fraction: float = DEFAULT_FALLBACK_FEE_FRACTION,
+        max_abs_fee_fraction: float = DEFAULT_MAX_ABS_FEE_FRACTION,
         fee_conversion_max_age_ms: int = DEFAULT_FEE_CONVERSION_MAX_AGE_MS,
         runtime_identity: Optional[Dict[str, object]] = None,
     ) -> None:
         self.exchange = exchange
         self.user = user
         self.fetcher = fetcher
-        self.cache = FillEventCache(cache_path)
-        self.fee_pct_fallback = float(fee_pct_fallback)
-        self.fee_pct_sanity_abs_max = float(fee_pct_sanity_abs_max)
+        self.bitget_uta_history = isinstance(fetcher, BitgetFetcher) and fetcher.is_uta
+        coverage_contract = None
+        if exchange.lower() == "bitget":
+            coverage_contract = BITGET_UTA_COVERAGE_CONTRACT if self.bitget_uta_history else BITGET_FILL_COVERAGE_CONTRACT
+        elif exchange.lower() in {"bybit", "okx", "kucoin"}:
+            coverage_contract = f"{exchange.lower()}_execution_pages_v1"
+        self.cache = FillEventCache(
+            cache_path,
+            coverage_contract=coverage_contract,
+            history_exchange=exchange,
+        )
+        self.fallback_fee_fraction = float(fallback_fee_fraction)
+        self.max_abs_fee_fraction = float(max_abs_fee_fraction)
         self.fee_conversion_max_age_ms = int(fee_conversion_max_age_ms)
         self.runtime_identity = deepcopy(runtime_identity) if runtime_identity else {}
         self._fill_provenance = (
-            {
-                "schema_version": 1,
-                "attribution": "first_ingested_by_runtime",
-                "runtime": deepcopy(self.runtime_identity),
-            }
+            _copy_fill_provenance(
+                {
+                    "schema_version": 1,
+                    "attribution": "first_ingested_by_runtime",
+                    "runtime": self.runtime_identity,
+                }
+            )
             if self.runtime_identity
             else {}
         )
@@ -3775,9 +4844,10 @@ class FillEventsManager:
         self._events: List[FillEvent] = []
         # A disposable proof that replay left this exact history unchanged.
         # Own nested data too: frozen FillEvents still contain mutable raw/fee data.
-        self._empty_refresh_proof: Optional[Tuple[Tuple[float, float, int], List[FillEvent]]] = None
+        self._empty_refresh_proof: _FillReplayProof | None = None
         self._loaded = False
         self._lock = asyncio.Lock()
+        self._refresh_lock = asyncio.Lock()
         self._degraded_pnl_repair_attempted_keys: set[str] = set()
         self._degraded_pnl_repair_aux_cursor_ms: dict[str, int] = {}
         self._degraded_pnl_repair_aux_completed_keys: set[str] = set()
@@ -3790,8 +4860,8 @@ class FillEventsManager:
     ) -> Dict[str, object]:
         fee_paid, fee_meta = _normalize_fee_paid_from_payload(
             payload,
-            fee_pct_fallback=self.fee_pct_fallback,
-            fee_pct_sanity_abs_max=self.fee_pct_sanity_abs_max,
+            fallback_fee_fraction=self.fallback_fee_fraction,
+            max_abs_fee_fraction=self.max_abs_fee_fraction,
             conversion_rates=conversion_rates,
         )
         payload["fee_paid"] = fee_paid
@@ -3847,13 +4917,19 @@ class FillEventsManager:
             symbols = [sym for sym in symbols if sym in markets] + [
                 sym
                 for sym in market_symbols
-                if sym.upper().startswith(f"{fee_currency}/{quote_currency}")
+                if sym.partition(":")[0].upper() == f"{fee_currency}/{quote_currency}"
             ]
         seen: set[str] = set()
         for symbol in symbols:
             if not symbol or symbol in seen:
                 continue
             seen.add(symbol)
+            market = markets.get(symbol) if isinstance(markets, dict) else None
+            if isinstance(market, dict) and (
+                market.get("base", fee_currency) != fee_currency
+                or market.get("quote", quote_currency) != quote_currency
+            ):
+                continue
             try:
                 ticker = await fetch_ticker(symbol)
             except Exception as exc:
@@ -3867,7 +4943,7 @@ class FillEventsManager:
                     bounded_exception_type(exc),
                 )
                 continue
-            if not isinstance(ticker, dict):
+            if not isinstance(ticker, dict) or ticker.get("symbol", symbol) != symbol:
                 continue
             ticker_ts = int(ticker.get("timestamp") or 0)
             quote_ts = ticker_ts if ticker_ts > 0 else now_ms
@@ -3979,12 +5055,12 @@ class FillEventsManager:
         if new_degraded:
             logger.warning(
                 "[fills] fee policy used non-exact fee accounting | exchange=%s user=%s "
-                "fallback_pct=%.8f sanity_abs_max=%.8f estimated=%d fallback=%d "
+                "fallback_fee_fraction=%.8f max_abs_fee_fraction=%.8f estimated=%d fallback=%d "
                 "sanity_replaced=%d new_degraded=%d symbols=%s reasons=%s examples=%s",
                 self.exchange,
                 self.user,
-                self.fee_pct_fallback,
-                self.fee_pct_sanity_abs_max,
+                self.fallback_fee_fraction,
+                self.max_abs_fee_fraction,
                 stats[FEE_SOURCE_ESTIMATED_RATE],
                 stats[FEE_SOURCE_FALLBACK_PCT],
                 stats[FEE_QUALITY_SANITY_REPLACED],
@@ -4009,54 +5085,100 @@ class FillEventsManager:
                 stats[FEE_QUALITY_SANITY_REPLACED],
             )
 
+    def _load_fill_tape(
+        self, *, allow_legacy_contract: bool
+    ) -> tuple[list[FillEvent], int]:
+        cached = self.cache.load(allow_legacy_contract=allow_legacy_contract)
+        events = sorted(
+            (ev for ev in cached if _stored_fill_raw(ev) is not None),
+            key=lambda ev: ev.timestamp,
+        )
+        return events, len(cached) - len(events)
+
+    def _replay_fill_payload(
+        self, payload: list[dict[str, object]], *, flat_replay_start_ms: int
+    ) -> None:
+        for raw in payload:
+            self._apply_fee_policy(raw)
+        ensure_qty_signage(payload)
+        order_same_timestamp_fills(payload)
+        compute_psize_pprice(payload)
+        apply_exchange_raw_position_overrides(
+            payload, hyperliquid_flat_replay_start_ms=flat_replay_start_ms
+        )
+
+    def _normalize_loaded_fill_tape(
+        self, events: list[FillEvent], *, flat_replay_start_ms: int
+    ) -> tuple[list[FillEvent], set[str]]:
+        # These events are local to the load. Readers only see the last published tape.
+        payload = [ev.to_dict() for ev in events]
+        exchange = self.exchange.lower()
+        if exchange == "hyperliquid":
+            payload = _expand_hyperliquid_coalesced_events(payload)
+        elif exchange == "bybit":
+            payload = BybitFetcher.expand_cached_executions(payload)
+        elif exchange == "bitget":
+            _restore_cached_bitget_fill_sides(payload)
+        elif exchange == "okx":
+            _restore_cached_okx_net_position_sides(payload)
+        self._replay_fill_payload(payload, flat_replay_start_ms=flat_replay_start_ms)
+        synthesized_days = self._synthesize_missing_pnls(payload)
+        return [FillEvent.from_dict(ev) for ev in payload], synthesized_days
+
     async def ensure_loaded(self, *, allow_legacy_contract: bool = False) -> None:
         if self._loaded:
             return
         async with self._lock:
             if self._loaded:
                 return
-            cached = self.cache.load(allow_legacy_contract=allow_legacy_contract)
-            filtered = []
-            dropped = 0
-            for ev in cached:
-                if getattr(ev, "raw", None) is None:
-                    dropped += 1
-                    continue
-                filtered.append(ev)
-            self._events = sorted(filtered, key=lambda ev: ev.timestamp)
+            events, dropped = await _run_fill_worker(
+                self._load_fill_tape, allow_legacy_contract=allow_legacy_contract
+            )
 
-            # Annotate psize/pprice for caches using the current accounting contract.
             # Doctor mode loads legacy caches read-only first so backup/repair can
             # operate on the original files.
-            if self._events and not allow_legacy_contract:
+            if events and not allow_legacy_contract:
+                normalized_days = {_day_key(ev.timestamp) for ev in events}
                 if self.exchange.lower() == "kucoin":
-                    self._run_kucoin_doctor({}, auto_repair=True)
-                payload = [ev.to_dict() for ev in self._events]
-                if self.exchange.lower() == "hyperliquid":
-                    payload = _expand_hyperliquid_coalesced_events(payload)
-                elif self.exchange.lower() == "bitget":
-                    _restore_cached_bitget_fill_sides(payload)
-                for raw in payload:
-                    self._apply_fee_policy(raw)
-                ensure_qty_signage(payload)
-                order_same_timestamp_fills(payload)
-                compute_psize_pprice(payload)
-                apply_exchange_raw_position_overrides(
-                    payload,
-                    hyperliquid_flat_replay_start_ms=(
+                    for index, ev in enumerate(events):
+                        for item in _read_fill_raw(ev):
+                            if item.get("source") != "fetch_my_trades":
+                                continue
+                            trade = item.get("data") or {}
+                            side, _ = KucoinFetcher._explicit_position_side(trade, ev.side)
+                            if side in {"long", "short"} and side != ev.position_side:
+                                close = (ev.side, side) in {("buy", "short"), ("sell", "long")}
+                                events[index] = replace(
+                                    ev,
+                                    raw=_stored_fill_raw(ev),
+                                    provenance=_stored_fill_provenance(ev),
+                                    position_side=side,
+                                    pnl=0.0,
+                                    pnl_status="pending" if close else "complete",
+                                    pnl_source=PNL_SOURCE_PENDING if close else PNL_SOURCE_AUTHORITATIVE,
+                                )
+                    events = self._run_kucoin_doctor({}, events, auto_repair=True)
+                events, synthesized_days = await _run_fill_worker(
+                    self._normalize_loaded_fill_tape,
+                    events,
+                    flat_replay_start_ms=(
                         self._hyperliquid_flat_replay_start_ms() if not dropped else 0
                     ),
                 )
-                synthesized_days = self._synthesize_missing_pnls(payload)
-                self._events = [FillEvent.from_dict(ev) for ev in payload]
-                normalized_days = {_day_key(ev.timestamp) for ev in self._events}
                 if normalized_days:
-                    self.cache.save_days(self._events_for_days(self._events, normalized_days))
-                if synthesized_days or normalized_days:
+                    await self._save_refresh_days(self._events_for_days(events, normalized_days))
+                if self.exchange.lower() == "hyperliquid" and not events:
+                    # A spot-only legacy day was removed without making a
+                    # remote observation or moving the refresh checkpoint.
+                    metadata = self.cache.load_metadata()
+                    metadata["oldest_event_ts"] = metadata["newest_event_ts"] = 0
+                    self.cache.save_metadata(metadata)
+                elif synthesized_days or normalized_days:
                     self.cache.update_metadata_from_events(
-                        self._events, mark_refreshed=False
+                        events, mark_refreshed=False
                     )
 
+            self._events = events
             logger.debug(
                 "[fills] ensure_loaded: %d cached events (dropped %d without raw)",
                 len(self._events),
@@ -4072,7 +5194,7 @@ class FillEventsManager:
         for ev in payload:
             key = (
                 str(ev.get("symbol") or ""),
-                str(ev.get("position_side") or ev.get("pside") or "long").lower(),
+                _fill_position_side(ev),
             )
             grouped[key].append(ev)
 
@@ -4189,7 +5311,7 @@ class FillEventsManager:
         for ev in payload:
             key = (
                 str(ev.get("symbol") or ""),
-                str(ev.get("position_side") or ev.get("pside") or "long").lower(),
+                _fill_position_side(ev),
             )
             grouped[key].append(ev)
 
@@ -4266,7 +5388,7 @@ class FillEventsManager:
         for close in close_fills:
             signed_qty = _payload_signed_effective_qty(close)
             _add_amt, reduce_amt = _compute_add_reduce(
-                str(lifecycle.get("position_side") or "long").lower(),
+                str(lifecycle["position_side"]),
                 signed_qty,
             )
             weights.append(max(reduce_amt, 0.0))
@@ -4404,7 +5526,7 @@ class FillEventsManager:
     @staticmethod
     def _bybit_event_trade_rows(event: FillEvent) -> List[Dict[str, object]]:
         rows: List[Dict[str, object]] = []
-        for item in _normalize_raw_field(getattr(event, "raw", None)):
+        for item in _normalize_raw_field(_read_fill_raw(event)):
             if not isinstance(item, dict):
                 continue
             if item.get("source") != "fetch_my_trades":
@@ -4417,7 +5539,7 @@ class FillEventsManager:
     @staticmethod
     def _bybit_event_non_trade_raw(event: FillEvent) -> List[Dict[str, object]]:
         rows: List[Dict[str, object]] = []
-        for item in _normalize_raw_field(getattr(event, "raw", None)):
+        for item in _normalize_raw_field(_read_fill_raw(event)):
             if not isinstance(item, dict):
                 continue
             if item.get("source") == "fetch_my_trades":
@@ -4697,8 +5819,8 @@ class FillEventsManager:
             psize=float(best_event.psize),
             pprice=float(best_event.pprice),
             c_mult=float(best_event.c_mult),
-            raw=raw_payload,
-            provenance=deepcopy(best_event.provenance),
+            raw=_compact_fill_raw(raw_payload, fees_out),
+            provenance=_stored_fill_provenance(best_event),
         )
 
     async def run_doctor(self, *, auto_repair: bool = False) -> Dict[str, object]:
@@ -4818,7 +5940,8 @@ class FillEventsManager:
             logger.warning("[fills-doctor] %s", report["message"])
             return report
         if exchange == "kucoin":
-            return self._run_kucoin_doctor(report, auto_repair=auto_repair)
+            self._events = self._run_kucoin_doctor(report, self._events, auto_repair=auto_repair)
+            return report
         if exchange != "bybit":
             return report
 
@@ -4856,7 +5979,7 @@ class FillEventsManager:
                 has_positions_history = any(
                     isinstance(row, dict) and str(row.get("source")) == "positions_history"
                     for ev in group
-                    for row in _normalize_raw_field(ev.raw)
+                    for row in _normalize_raw_field(_read_fill_raw(ev))
                 )
                 if not has_duplicate_rows or not has_positions_history:
                     unrepairable.extend(ev.id for ev in group)
@@ -5075,7 +6198,7 @@ class FillEventsManager:
         for ev in payload:
             key = (
                 str(ev.get("symbol") or ""),
-                str(ev.get("position_side") or ev.get("pside") or "long").lower(),
+                _fill_position_side(ev),
             )
             grouped[key].append(ev)
 
@@ -5142,30 +6265,30 @@ class FillEventsManager:
         return payload, degraded
 
     def _run_kucoin_doctor(
-        self, report: Dict[str, object], *, auto_repair: bool
-    ) -> Dict[str, object]:
+        self, report: Dict[str, object], events: list[FillEvent], *, auto_repair: bool
+    ) -> list[FillEvent]:
         legacy_events = [
             ev
-            for ev in self._events
+            for ev in events
             if ev.to_dict().get("pnl_contract") != PNL_CONTRACT_CURRENT
         ]
         legacy_contract = not self.cache._metadata_has_current_pnl_contract() and bool(
             self.cache._data_files()
         )
-        missing_fee_paid = [ev for ev in self._events if "fee_paid" not in ev.to_dict()]
+        missing_fee_paid = [ev for ev in events if "fee_paid" not in ev.to_dict()]
         trade_pnl_events = [
-            ev for ev in self._events if _kucoin_trade_pnl_needs_repair(ev.to_dict())
+            ev for ev in events if _kucoin_trade_pnl_needs_repair(ev.to_dict())
         ]
         contract_repair = bool(legacy_contract or legacy_events or missing_fee_paid)
         anomaly_count = (
-            len(self._events)
+            len(events)
             if legacy_contract
             else len({ev.id for ev in legacy_events + missing_fee_paid + trade_pnl_events})
         )
         report["legacy_contract"] = bool(legacy_contract or legacy_events)
         report["anomaly_events"] = anomaly_count
         if not anomaly_count:
-            return report
+            return events
         report["anomaly_examples"] = [
             {
                 "id": ev.id,
@@ -5177,13 +6300,13 @@ class FillEventsManager:
                     else "trade_pnl_mislabeled_authoritative"
                 ),
             }
-            for ev in (self._events if contract_repair else trade_pnl_events)[:5]
+            for ev in (events if contract_repair else trade_pnl_events)[:5]
         ]
         if not auto_repair:
-            return report
+            return events
 
         backup_path = self._backup_cache_for_repair()
-        payload = [ev.to_dict() for ev in self._events]
+        payload = [ev.to_dict() for ev in events]
         ensure_qty_signage(payload)
         order_same_timestamp_fills(payload)
         if contract_repair:
@@ -5201,10 +6324,10 @@ class FillEventsManager:
                 for ev in repaired_payload
             )
         compute_psize_pprice(repaired_payload)
-        self._events = [FillEvent.from_dict(ev) for ev in repaired_payload]
-        self.cache.save(self._events)
+        events = [FillEvent.from_dict(ev) for ev in repaired_payload]
+        self.cache.save(events)
         self.cache.update_metadata_from_events(
-            self._events, mark_refreshed=False
+            events, mark_refreshed=False
         )
         report["backup_path"] = backup_path
         report["degraded_events_after"] = degraded_count
@@ -5218,7 +6341,84 @@ class FillEventsManager:
             )
         else:
             logger.info("[fills-doctor] KuCoin repair complete; cache backed up at %s", backup_path)
-        return report
+        return events
+
+    async def _save_refresh_days(self, day_payload) -> int:
+        """Drain staging even on repeated cancellation. Only this task can publish."""
+        write = asyncio.create_task(asyncio.to_thread(self.cache._stage_day_writes, day_payload))
+        try:
+            staged = await asyncio.shield(write)
+        except asyncio.CancelledError:
+            while not write.done():
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            # A failed staging worker already removed its temporary files.
+            if not write.cancelled() and write.exception() is None:
+                self.cache._discard_day_writes(write.result())
+            raise
+        self.cache._publish_day_writes(staged)
+        return len(staged)
+
+    def _replay_refresh_tape(
+        self,
+        updated_map: dict[str, FillEvent],
+        pnl_observations: list[PnlObservation],
+        *,
+        replay_candidate: bool,
+        proof: _FillReplayProof | None,
+        flat_replay_start_ms: int,
+    ) -> tuple[list[FillEvent], set[str], _FillReplayProof | None, bool]:
+        events = sorted(updated_map.values(), key=lambda ev: ev.timestamp)
+        # Read policy only. The batch path owns fee conversion and warning state.
+        fee_policy = (self.fallback_fee_fraction, self.max_abs_fee_fraction)
+        if replay_candidate and proof is not None and proof.matches(
+            events, fee_policy, flat_replay_start_ms
+        ):
+            return events, set(), proof, True
+        if not events:
+            return events, set(), None, False
+
+        before_digest = before_replay = None
+        if replay_candidate:
+            before_digest = _fill_tape_digest(events, validate=True)
+            if before_digest is None:
+                before_replay = deepcopy(events)
+
+        # Replay changes only the new accounting dictionaries; fees remains
+        # shared read-only with concurrent readers of the published tape, while
+        # raw and provenance are read without materializing either on the
+        # published event.
+        payload = [event._to_dict(for_replay=True) for event in events]
+        self._replay_fill_payload(payload, flat_replay_start_ms=flat_replay_start_ms)
+        replay_days = (
+            self._synthesize_missing_pnls(payload)
+            if any(ev.pnl_pending for ev in events)
+            else set()
+        )
+        replay_days.update(self._reconcile_pnl_observations(payload, pnl_observations))
+        events = [FillEvent.from_dict(ev) for ev in payload]
+        if self.exchange.lower() == "hyperliquid":
+            replay_days.update(
+                _day_key(event.timestamp) for event in events
+                if event != updated_map[event.id]
+            )
+
+        replay_proven = False
+        if not replay_days:
+            if before_digest is not None:
+                replay_proven = before_digest == _fill_tape_digest(events, validate=True)
+            elif before_replay is not None:
+                replay_proven = _same_fill_tape(events, before_replay)
+        next_proof = (
+            _FillReplayProof(fee_policy, flat_replay_start_ms, before_digest, before_replay)
+            if replay_proven
+            else None
+        )
+        return events, replay_days, next_proof, False
 
     async def refresh(
         self,
@@ -5226,12 +6426,55 @@ class FillEventsManager:
         start_ms: Optional[int] = None,
         end_ms: Optional[int] = None,
         mark_refreshed: bool = True,
-        degraded_pnl_aux_range: Optional[Tuple[int, int]] = None,
         prove_lookback: bool = False,
-    ) -> None:
-        if prove_lookback and (start_ms is None or end_ms is not None):
-            raise ValueError("lookback coverage requires an open-ended refresh with a start")
+        observed_at_ms: Optional[int] = None,
+        degraded_pnl_aux_range: Optional[Tuple[int, int]] = None,
+    ) -> FillRefreshWork:
+        async with self._refresh_lock:
+            return await self._refresh(
+                start_ms=start_ms,
+                end_ms=end_ms,
+                mark_refreshed=mark_refreshed,
+                prove_lookback=prove_lookback,
+                observed_at_ms=observed_at_ms,
+                degraded_pnl_aux_range=degraded_pnl_aux_range,
+            )
+
+    async def _refresh(
+        self,
+        *,
+        start_ms: Optional[int] = None,
+        end_ms: Optional[int] = None,
+        mark_refreshed: bool = True,
+        prove_lookback: bool = False,
+        observed_at_ms: Optional[int] = None,
+        degraded_pnl_aux_range: Optional[Tuple[int, int]] = None,
+    ) -> FillRefreshWork:
+        if prove_lookback and (
+            start_ms is None or end_ms is not None or degraded_pnl_aux_range is not None
+        ):
+            raise ValueError("lookback proof requires a structural open-ended traversal with a start")
         await self.ensure_loaded()
+        uta_observation = None
+        uta_start = start_ms
+        uta_prefix = None
+        if self.bitget_uta_history:
+            uta_observation = self.fetcher.observation_ms() if observed_at_ms is None else int(observed_at_ms)
+            if end_ms is None:
+                metadata = self.cache.load_metadata()
+                covered = self.cache.get_covered_start_ms()
+                through = _cache_metadata_timestamp(metadata, "covered_through_ms")
+                floor = uta_observation - BITGET_UTA_RETENTION_MS
+                # Bridge downtime even when recent executions or a separate request
+                # have advanced the ordinary overlap checkpoint beyond the proof.
+                if covered > 0 and self.get_coverage_status(start_ms=covered, end_ms=through)["ready"]:
+                    uta_prefix = (covered, through)
+                    if through >= floor - 1 and (start_ms is None or start_ms >= covered):
+                        if start_ms is None or start_ms < floor:
+                            uta_start = max(floor, through)
+                        else:
+                            uta_start = min(start_ms, max(floor, through + 1))
+        proof, self._empty_refresh_proof = self._empty_refresh_proof, None
         logger.debug(
             "[fills] refresh: start=%s end=%s current_cache=%d",
             _format_ms(start_ms),
@@ -5249,6 +6492,9 @@ class FillEventsManager:
                     source_id_index[str(source_id)].add(ev.id)
         added_ids: set[str] = set()
         all_days_persisted: set[str] = set()
+        duplicate_days: set[str] = set()
+        received_rows = duplicate_rows = changed_overlap_rows = ignored_overlap_rows = 0
+        day_replacements = 0
 
         def _drop_indexed_event(event_id: str) -> FillEvent | None:
             existing = updated_map.pop(event_id, None)
@@ -5262,7 +6508,10 @@ class FillEventsManager:
                         source_id_index.pop(str(source_id), None)
             return existing
 
-        def handle_batch(batch: List[Dict[str, object]]) -> None:
+        async def handle_batch(batch: List[Dict[str, object]]) -> None:
+            nonlocal received_rows, duplicate_rows, changed_overlap_rows, ignored_overlap_rows
+            nonlocal day_replacements
+            received_rows += len(batch)
             ensure_qty_signage(batch)
             days_touched: set[str] = set()
             parsed_events: List[Tuple[Dict[str, object], FillEvent]] = []
@@ -5271,6 +6520,9 @@ class FillEventsManager:
                 raw.setdefault("raw", [])
                 try:
                     event = FillEvent.from_dict(raw)
+                except FillEventDataError:
+                    # The history owner handles known input defects as unavailable.
+                    raise
                 except ValueError as exc:
                     malformed_events.append((raw, exc))
                     continue
@@ -5285,13 +6537,26 @@ class FillEventsManager:
                 raise ValueError(
                     f"malformed fill event(s) fetched from {self.exchange}: {preview}{extra}"
                 ) from malformed_events[0][1]
-            for _raw, event in parsed_events:
+            split_parents: Dict[str, FillEvent] = {}
+            if self.exchange.lower() == "bybit":
+                singles = {ev.id for _, ev in parsed_events if ev.source_ids == [ev.id]}
+                candidates = {eid for sid in singles for eid in source_id_index.get(sid, ())}
+                for eid in sorted(candidates):
+                    old = updated_map[eid]
+                    if len(old.source_ids) > 1 and singles.issuperset(old.source_ids):
+                        for source_id in old.source_ids:
+                            split_parents.setdefault(source_id, old)
+                        _drop_indexed_event(eid)
+                        days_touched.add(_day_key(old.timestamp))
+            for raw, event in parsed_events:
                 source_ids = {str(source_id) for source_id in event.source_ids or [] if source_id}
                 replaced_ids: set[str] = set()
                 existing_events: List[FillEvent] = []
                 same_id_event = updated_map.get(event.id)
                 if same_id_event is not None:
                     existing_events.append(same_id_event)
+                if event.id in split_parents:
+                    existing_events.append(split_parents[event.id])
                 if source_ids:
                     overlapping_ids: set[str] = set()
                     for source_id in source_ids:
@@ -5303,6 +6568,7 @@ class FillEventsManager:
                         if existing is not None:
                             existing_source_ids.update(str(x) for x in existing.source_ids or [] if x)
                     if overlapping_ids and not existing_source_ids <= source_ids:
+                        ignored_overlap_rows += 1
                         continue
                     replaced_ids = overlapping_ids
                     existing_events.extend(
@@ -5316,6 +6582,10 @@ class FillEventsManager:
                             days_touched.add(_day_key(replaced.timestamp))
                 prev = updated_map.get(event.id)
                 if prev is not None and event.timestamp < prev.timestamp:
+                    if replaced_ids:
+                        changed_overlap_rows += 1
+                    else:
+                        ignored_overlap_rows += 1
                     continue
                 if (
                     prev is not None
@@ -5327,7 +6597,7 @@ class FillEventsManager:
                         == PNL_SOURCE_AUTHORITATIVE_CYCLE_RECONCILED
                     )
                 ):
-                    merged = event.to_dict()
+                    merged = event._to_dict(for_replay=True)
                     merged["pnl"] = prev.pnl
                     merged["pnl_status"] = prev.pnl_status
                     merged["pnl_source"] = prev.pnl_source
@@ -5335,20 +6605,41 @@ class FillEventsManager:
                     event = FillEvent.from_dict(merged)
                 preserved_provenance = next(
                     (
-                        deepcopy(existing.provenance)
+                        _stored_fill_provenance(existing)
                         for existing in existing_events
-                        if existing.provenance
+                        if _stored_fill_provenance(existing)
                     ),
                     {},
                 )
                 if existing_events:
-                    event = replace(event, provenance=preserved_provenance)
+                    event = replace(
+                        event, raw=_stored_fill_raw(event), provenance=preserved_provenance
+                    )
                 elif self._fill_provenance:
-                    first_ingested = deepcopy(self._fill_provenance)
+                    first_ingested = dict(self._fill_provenance)
                     first_ingested["first_ingested_at_ms"] = int(
                         datetime.now(tz=timezone.utc).timestamp() * 1000
                     )
-                    event = replace(event, provenance=first_ingested)
+                    event = replace(
+                        event, raw=_stored_fill_raw(event), provenance=first_ingested
+                    )
+                if prev is not None and not replaced_ids:
+                    # These optional annotations are derived again by a full
+                    # replay. Explicitly supplied values and all factual fields,
+                    # including raw after-state data, still have to match.
+                    candidate = replace(
+                        event,
+                        raw=_stored_fill_raw(event),
+                        provenance=_stored_fill_provenance(event),
+                        psize=event.psize if "psize" in raw else prev.psize,
+                        pprice=event.pprice if "pprice" in raw else prev.pprice,
+                    )
+                    if candidate == prev and _same_fill_payload(candidate, prev):
+                        duplicate_rows += 1
+                        duplicate_days.add(_day_key(prev.timestamp))
+                        continue
+                if existing_events:
+                    changed_overlap_rows += 1
                 if prev is not None:
                     for source_id in prev.source_ids or []:
                         indexed = source_id_index.get(str(source_id))
@@ -5368,7 +6659,7 @@ class FillEventsManager:
             if not days_touched:
                 return
             day_payload = self._events_for_days(updated_map.values(), days_touched)
-            self.cache.save_days(day_payload)
+            day_replacements += await self._save_refresh_days(day_payload)
             all_days_persisted.update(days_touched)
 
         fetch_started = time.monotonic()
@@ -5385,7 +6676,7 @@ class FillEventsManager:
                 timestamp = int(raw.get("timestamp") or 0)
             except (TypeError, ValueError):
                 return True
-            if start_ms is not None and timestamp < start_ms:
+            if uta_start is not None and timestamp < uta_start:
                 return False
             if end_ms is not None and timestamp > end_ms:
                 return False
@@ -5409,6 +6700,11 @@ class FillEventsManager:
                     int(degraded_pnl_aux_range[1]),
                     detail_cache,
                     on_batch=collect_batch,
+                )
+            elif uta_observation is not None:
+                fetched_events = await self.fetcher.fetch(
+                    uta_start, end_ms, detail_cache, on_batch=collect_batch,
+                    observed_at_ms=uta_observation,
                 )
             else:
                 fetched_events = await self.fetcher.fetch(
@@ -5452,102 +6748,87 @@ class FillEventsManager:
                     request_stats.format_endpoints(),
                 )
 
-        if fetched_batches:
-            for batch in fetched_batches:
+        try:
+            if fetched_batches:
+                for batch in fetched_batches:
+                    await self._apply_fee_policy_to_batch(batch)
+                    await handle_batch(batch)
+            elif fetched_events:
+                batch = [dict(ev) for ev in fetched_events if in_requested_range(ev)]
                 await self._apply_fee_policy_to_batch(batch)
-                handle_batch(batch)
-        elif fetched_events:
-            batch = [dict(ev) for ev in fetched_events if in_requested_range(ev)]
-            await self._apply_fee_policy_to_batch(batch)
-            handle_batch(batch)
+                await handle_batch(batch)
 
-        events = sorted(updated_map.values(), key=lambda ev: ev.timestamp)
-        # Keep durable fills if replay or its checkpoint fails. In that case,
-        # the next load replays them against the coverage actually on disk.
-        self._events = events
-        self._loaded = False
-        proof = self._empty_refresh_proof
-        self._empty_refresh_proof = None
-        pnl_observations = list(getattr(self.fetcher, "pnl_observations", []) or [])
-        fetched_range = (start_ms, end_ms) if start_ms is not None and end_ms is not None else None
+            pnl_observations = list(getattr(self.fetcher, "pnl_observations", []) or [])
 
-        # The completed traversal can prove continuity for this replay. Publish
-        # that proof only after the resulting annotations have been saved.
-        previous_replay_start_ms = self._hyperliquid_flat_replay_start_ms()
-        flat_replay_start_ms = previous_replay_start_ms
-        if prove_lookback or fetched_range is not None:
+            # Reuse only after the complete normalized tape reached a replay fixed
+            # point. A same-ID correction, source replacement or new observation
+            # still requires the full path.
+            replay_candidate = not pnl_observations and (
+                (not fetched_batches and not fetched_events)
+                or (received_rows > 0 and received_rows == duplicate_rows)
+            )
+            bounded_repair = (
+                start_ms is not None and end_ms is not None and degraded_pnl_aux_range is None
+            )
             flat_replay_start_ms = self._hyperliquid_flat_replay_start_ms(
                 covered_by_lookback=start_ms if prove_lookback else None,
-                repaired_range=fetched_range,
+                repaired_range=(start_ms, end_ms) if bounded_repair else None,
             )
-
-        # Empty successful fetches need not replay history once a full replay
-        # has demonstrated a fixed point. New rows (including duplicate fetches),
-        # PnL observations, policy changes and nested-data changes use the full path.
-        empty_refresh = not fetched_batches and not fetched_events and not pnl_observations
-        fee_policy = (
-            self.fee_pct_fallback,
-            self.fee_pct_sanity_abs_max,
-            flat_replay_start_ms,
-        )
-        unchanged = bool(
-            empty_refresh
-            and proof is not None
-            and fee_policy == proof[0]
-            and events == proof[1]
-        )
-        before_replay = deepcopy(events) if empty_refresh and events and not unchanged else None
-
-        # Annotate psize/pprice for all events unless replay is proven redundant.
-        if events and not unchanged:
-            payload = [ev.to_dict() for ev in events]
-            for raw in payload:
-                self._apply_fee_policy(raw)
-            ensure_qty_signage(payload)
-            order_same_timestamp_fills(payload)
-            compute_psize_pprice(payload)
-            apply_exchange_raw_position_overrides(
-                payload, hyperliquid_flat_replay_start_ms=flat_replay_start_ms
+            new_events, replay_days, next_proof, unchanged = await _run_fill_worker(
+                self._replay_refresh_tape,
+                updated_map,
+                pnl_observations,
+                replay_candidate=replay_candidate,
+                proof=proof,
+                flat_replay_start_ms=flat_replay_start_ms,
             )
-            synthesized_days = self._synthesize_missing_pnls(payload)
-            cycle_reconciled_days = self._reconcile_pnl_observations(payload, pnl_observations)
-            events = [FillEvent.from_dict(ev) for ev in payload]
-            all_days_persisted.update(synthesized_days)
-            all_days_persisted.update(cycle_reconciled_days)
-            if flat_replay_start_ms != previous_replay_start_ms:
-                # Earlier coverage can change the basis of a later cached fill
-                # even when this fetch left that day's rows untouched.
-                for event in events:
-                    prior = updated_map.get(event.id)
-                    if prior is not None and (event.psize, event.pprice) != (prior.psize, prior.pprice):
-                        all_days_persisted.add(_day_key(event.timestamp))
+            all_days_persisted.update(replay_days)
 
-            if all_days_persisted:
-                self.cache.save_days(self._events_for_days(events, all_days_persisted))
+            # Check duplicate days once against the final canonical rows. This
+            # repairs missing files or a partial previous publication without
+            # writing unannotated duplicates and then writing their replay again.
+            final_days = all_days_persisted | duplicate_days
+            if final_days:
+                day_payload = self._events_for_days(new_events, final_days)
+                day_replacements += await self._save_refresh_days(day_payload)
 
-        # Update cache metadata with timestamps
-        if events:
-            self.cache.update_metadata_from_events(events, mark_refreshed=mark_refreshed)
-        elif mark_refreshed:
-            # A successful empty fetch proves that metadata-only event bounds
-            # are stale. Keeping them would leave coverage permanently blocked
-            # by a cache_metadata_event_mismatch verdict.
-            self.cache.mark_refreshed(reset_event_bounds=True)
-        if fetched_range is not None:
-            # A successful bounded fetch proves the retried range even when the
-            # exchange returns no new fills or only duplicates.
-            self.cache.clear_gap(*fetched_range)
-        if prove_lookback:
-            self.cache.mark_covered_start(start_ms)
+            if new_events:
+                self.cache.update_metadata_from_events(
+                    new_events, mark_refreshed=mark_refreshed
+                )
+            elif mark_refreshed:
+                # A successful empty fetch proves that metadata-only event bounds
+                # are stale. Keeping them would leave coverage permanently blocked
+                # by a cache_metadata_event_mismatch verdict.
+                self.cache.mark_refreshed(reset_event_bounds=True)
+            if uta_observation is not None and end_ms is None and uta_start is not None:
+                cached = self.cache.load_metadata()
+                if uta_prefix is not None:
+                    covered, through = uta_prefix
+                    if uta_start <= through + 1 and covered <= uta_observation + 1:
+                        uta_start = min(uta_start, covered)
+                        uta_observation = max(uta_observation, through)
+                cached.update(covered_start_ms=uta_start, covered_through_ms=uta_observation)
+                self.cache.save_metadata(cached)
+            if bounded_repair:
+                # A successful bounded fetch proves the retried range even when the
+                # exchange returns no new fills or only duplicates.
+                self.cache.clear_gap(start_ms, end_ms)
 
-        self._events = events
-        self._loaded = True
-        # Retain proof only after all ordinary persistence/checkpoint work succeeds.
-        # Losing this cache (including restart) merely performs another full replay.
-        if unchanged:
-            self._empty_refresh_proof = proof
-        elif before_replay is not None and self._events == before_replay and not all_days_persisted:
-            self._empty_refresh_proof = (fee_policy, before_replay)
+            if prove_lookback:
+                self.cache.mark_covered_start(start_ms)
+        except (Exception, asyncio.CancelledError):
+            # Some day replacements may already be durable. Keep the previous
+            # published tape visible and rebuild from committed state on retry.
+            if self.exchange.lower() == "hyperliquid":
+                self._loaded = False
+            self.cache._metadata = None
+            raise
+
+        self._events = new_events
+        # Publish the proof only after persistence and checkpoint work succeeds.
+        if unchanged or not all_days_persisted:
+            self._empty_refresh_proof = next_proof
 
         # Consolidated refresh summary log
         # Only log at INFO when there are actually new fills; routine refreshes go to DEBUG
@@ -5564,14 +6845,24 @@ class FillEventsManager:
                 days_preview,
             )
         else:
-            logger.debug("[fills] refresh: events=%d (no changes)", len(self._events))
+            logger.debug("[fills] refresh: events=%d (no new fills)", len(self._events))
+        return FillRefreshWork(
+            received_rows=received_rows,
+            duplicate_rows=duplicate_rows,
+            changed_overlap_rows=changed_overlap_rows,
+            ignored_overlap_rows=ignored_overlap_rows,
+            pnl_observations=len(pnl_observations),
+            duplicate_days_checked=len(duplicate_days),
+            day_replacements=day_replacements,
+            replay_reused=unchanged,
+        )
 
     async def refresh_latest(
         self,
         *,
         overlap: int = 20,
         last_refresh_overlap_ms: Optional[int] = None,
-    ) -> None:
+    ) -> FillRefreshWork:
         """Fetch recent fills, overlapping Hyperliquid by timestamp cohort."""
         await self.ensure_loaded()
         if not self._events:
@@ -5594,6 +6885,15 @@ class FillEventsManager:
                     start_ms = timestamp
                     if cohort_count >= overlap:
                         break
+            elif self.bitget_uta_history:
+                # Retained executions outside the certified suffix do not
+                # widen an incidental overlap. With no eligible row the
+                # contiguous through timestamp still bridges downtime.
+                covered = self.cache.get_covered_start_ms()
+                start_ms = next(
+                    (event.timestamp for event in self._events[-overlap:] if event.timestamp >= covered),
+                    None,
+                )
             else:
                 idx = max(0, len(self._events) - overlap)
                 start_ms = self._events[idx].timestamp
@@ -5602,6 +6902,8 @@ class FillEventsManager:
             last_refresh_ms = _cache_metadata_timestamp(metadata, "last_refresh_ms")
             if last_refresh_ms > 0:
                 metadata_start_ms = max(0, last_refresh_ms - int(last_refresh_overlap_ms))
+                if self.bitget_uta_history:
+                    metadata_start_ms = max(metadata_start_ms, self.cache.get_covered_start_ms())
                 if start_ms is None:
                     start_ms = metadata_start_ms
                 elif is_hyperliquid:
@@ -5648,7 +6950,7 @@ class FillEventsManager:
                 old_synthetic_count,
                 synthetic_refresh_margin_ms / 60_000,
             )
-        await self.refresh(start_ms=start_ms, end_ms=None)
+        return await self.refresh(start_ms=start_ms, end_ms=None)
 
     async def refresh_degraded_pnl_events(
         self,
@@ -5825,6 +7127,8 @@ class FillEventsManager:
         *,
         end_ms: Optional[int] = None,
         overlap: int = 20,
+        observed_at_ms: Optional[int] = None,
+        last_refresh_overlap_ms: Optional[int] = None,
     ) -> bool:
         """Prove a requested fill lookback through exchange traversal.
 
@@ -5843,10 +7147,17 @@ class FillEventsManager:
                 start_ms=start_ms,
                 end_ms=int(end_ms),
                 mark_refreshed=False,
+                **(
+                    {"observed_at_ms": observed_at_ms}
+                    if self.bitget_uta_history and observed_at_ms is not None
+                    else {}
+                ),
             )
             return True
 
-        coverage_end_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+        if self.bitget_uta_history:
+            observed_at_ms = self.fetcher.observation_ms() if observed_at_ms is None else observed_at_ms
+        coverage_end_ms = observed_at_ms if observed_at_ms is not None else int(datetime.now(tz=timezone.utc).timestamp() * 1000)
         latest_refreshed = False
 
         blocking_gaps = self._blocking_known_gaps(
@@ -5877,9 +7188,17 @@ class FillEventsManager:
                     # tail. Let the subsequent tail refresh advance the
                     # incremental checkpoint only after it succeeds.
                     mark_refreshed=False,
+                    **(
+                        {"observed_at_ms": observed_at_ms}
+                        if self.bitget_uta_history
+                        else {}
+                    ),
                 )
             if retried_ranges:
-                await self.refresh_latest(overlap=overlap)
+                await self.refresh_latest(
+                    overlap=overlap,
+                    last_refresh_overlap_ms=last_refresh_overlap_ms,
+                )
                 latest_refreshed = True
                 blocking_gaps = self._blocking_known_gaps(
                     start_ms=start_ms,
@@ -5890,7 +7209,10 @@ class FillEventsManager:
                     # Malformed legacy evidence cannot identify a bounded retry
                     # range. Keep recent structural confirmation current while
                     # the coverage verdict remains fail-closed.
-                    await self.refresh_latest(overlap=overlap)
+                    await self.refresh_latest(
+                        overlap=overlap,
+                        last_refresh_overlap_ms=last_refresh_overlap_ms,
+                    )
                     latest_refreshed = True
                 gap = blocking_gaps[0]
                 bounds = self._known_gap_bounds(gap)
@@ -5923,7 +7245,10 @@ class FillEventsManager:
                 _format_ms(oldest_event_ts) if oldest_event_ts else "None",
             )
             if not latest_refreshed:
-                await self.refresh_latest(overlap=overlap)
+                await self.refresh_latest(
+                    overlap=overlap,
+                    last_refresh_overlap_ms=last_refresh_overlap_ms,
+                )
             return True
 
         if coverage_status.get("reason") == "cache_metadata_event_mismatch":
@@ -5936,7 +7261,10 @@ class FillEventsManager:
             "[fills] lookback coverage unproven from %s; traversing the full requested window",
             _format_ms(start_ms),
         )
-        await self.refresh(start_ms=start_ms, prove_lookback=True)
+        if self.bitget_uta_history:
+            await self.refresh(start_ms=start_ms, observed_at_ms=observed_at_ms, prove_lookback=True)
+        else:
+            await self.refresh(start_ms=start_ms, prove_lookback=True)
         return True
 
     @staticmethod
@@ -5946,7 +7274,7 @@ class FillEventsManager:
         try:
             gap_start = int(gap["start_ts"])
             gap_end = int(gap["end_ts"])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             return None
         if gap_end <= gap_start:
             return None
@@ -6014,7 +7342,7 @@ class FillEventsManager:
             gaps = FillEventCache._gaps_after_clear(gaps, *repaired_range)
         for gap in gaps:
             if not self._known_gap_confirmed_legitimate(gap):
-                covered_start = max(covered_start, int(gap["end_ts"]) + 1)
+                covered_start = max(covered_start, int(gap["end_ts"]))
         return covered_start
 
     def get_coverage_status(
@@ -6033,6 +7361,7 @@ class FillEventsManager:
             covered_start_ms = _cache_metadata_timestamp(metadata, "covered_start_ms")
             metadata_oldest = _cache_metadata_timestamp(metadata, "oldest_event_ts")
             metadata_newest = _cache_metadata_timestamp(metadata, "newest_event_ts")
+            through = _cache_metadata_timestamp(metadata, "covered_through_ms") if getattr(self, "bitget_uta_history", False) is True else None
         except FillEventCacheContractError:
             # These bounds are cache evidence, not caller configuration. An
             # unusable bound cannot prove coverage; zeroes below are diagnostic
@@ -6092,6 +7421,11 @@ class FillEventsManager:
             status["reason"] = "full_history_scope_not_proven"
             return status
 
+        if through is not None and covered_start_ms > 0:
+            horizon_end = self.fetcher.observation_ms() if end_ms is None else int(end_ms)
+            if through < covered_start_ms or through + 1 < horizon_end - BITGET_UTA_RETENTION_MS:
+                status["reason"] = "uta_retention_gap"
+                return status
         if covered_start_ms > 0 and covered_start_ms <= int(start_ms):
             status.update({"ready": True, "reason": "window_covered"})
             return status
@@ -6129,7 +7463,8 @@ class FillEventsManager:
 
         Events are returned with pre-computed psize/pprice values based on full
         history (computed during ensure_loaded/refresh). The values reflect
-        position state after each fill in chronological order.
+        position state after each fill in chronological order. Treat returned
+        records and their nested evidence as read-only during load or refresh.
         """
         events = self._events
         if start_ms is not None:
@@ -6139,36 +7474,6 @@ class FillEventsManager:
         if symbol:
             events = [ev for ev in events if ev.symbol == symbol]
         return list(events)
-
-    async def fetch_trailing_reset_evidence(
-        self, symbol: str, pside: str, timestamp: int
-    ) -> Optional[TrailingResetEvidence]:
-        """Acquire structural trailing evidence without rebasing fill/PnL history.
-
-        The caller owns post-snapshot ordering and single-flight acquisition.
-        Cache coverage, a successful unrelated fetch, and a cached singleton
-        are insufficient. Unsupported connectors return no evidence.
-        """
-        cohort = await self.fetcher.fetch_position_update_cohort(symbol, timestamp)
-        if cohort is None:
-            return None
-        cohort = deepcopy(cohort)
-        ensure_qty_signage(cohort)
-        events = [FillEvent.from_dict(row) for row in cohort]
-        if any(
-            event.symbol != symbol
-            or event.timestamp != timestamp
-            or event.position_side not in ("long", "short")
-            for event in events
-        ):
-            return None
-        events = [event for event in events if event.position_side == pside]
-        if len(events) != 1:
-            return None
-        event = events[0]
-        if not event.id or len(event.source_ids) != 1:
-            return None
-        return TrailingResetEvidence(event, int(timestamp), int(timestamp))
 
     @staticmethod
     def pending_pnl_events(events: Iterable[FillEvent]) -> List[FillEvent]:
@@ -6265,6 +7570,9 @@ class FillEventsManager:
         summary["events_count"] = len(self._events)
         summary["exchange"] = self.exchange
         summary["user"] = self.user
+        # Cache summary reads the effective scope. Set it again so a raw
+        # metadata ``all`` cannot leak through this manager view.
+        summary["history_scope"] = self.get_history_scope()
         if self._events:
             summary["first_event"] = _format_ms(self._events[0].timestamp)
             summary["last_event"] = _format_ms(self._events[-1].timestamp)
@@ -6275,10 +7583,23 @@ class FillEventsManager:
         return summary
 
     def get_history_scope(self) -> str:
-        return self.cache.get_history_scope()
+        """Return the effective scope. Persisted ``all`` is ``unknown`` on a bounded venue."""
+        scope = self.cache.get_history_scope()
+        if scope == "all" and _bounded_fill_history_exchange(self.exchange):
+            return "unknown"
+        return scope
 
     def set_history_scope(self, scope: str) -> None:
-        self.cache.set_history_scope(scope)
+        # Match cache persistence, and also strip, so " ALL " cannot skip the guard.
+        normalized = str(scope or "unknown").strip().lower()
+        if normalized == "all" and _bounded_fill_history_exchange(self.exchange):
+            # A request without a lower bound uses the endpoint's own time
+            # window. Its exhaustion cannot prove older requested intervals.
+            raise AuthoritativeSurfaceUnavailable(
+                "fills",
+                f"{self.exchange} fill history requires a bounded lookback to certify coverage",
+            )
+        self.cache.set_history_scope(normalized or scope)
 
     @staticmethod
     def _events_for_days(
@@ -6389,7 +7710,6 @@ class BybitFetcher(BaseFetcher):
             and ev["timestamp"] <= trade_end_ms
         ]
         events.sort(key=lambda ev: ev["timestamp"])
-        events = _coalesce_events(events)
 
         if on_batch and events:
             day_map = defaultdict(list)
@@ -6421,8 +7741,15 @@ class BybitFetcher(BaseFetcher):
         results: List[Dict[str, object]] = []
         max_fetches = 200
         fetch_count = 0
+        seen_cursors = set()
         prev_params = None
         while True:
+            if fetch_count >= max_fetches:
+                raise AuthoritativeSurfaceUnavailable(
+                    "fills",
+                    "BybitFetcher._fetch_my_trades: incomplete history after "
+                    f"pagination cap ({max_fetches})"
+                )
             new_key = _check_pagination_progress(
                 prev_params,
                 params,
@@ -6432,7 +7759,10 @@ class BybitFetcher(BaseFetcher):
                 break
             prev_params = new_key
             fetch_count += 1
-            batch = await self.api.fetch_my_trades(params=params)
+            params["startTime"] = max(start_ms, params["endTime"] - self._max_span_ms)
+            batch = await self.api.fetch_my_trades(params=dict(params))
+            if not isinstance(batch, list):
+                raise AuthoritativeSurfaceUnavailable("fills", "Bybit execution page unavailable")
             if fetch_count > 1:
                 logger.debug(
                     "BybitFetcher._fetch_my_trades: fetch #%d endTime=%s size=%d",
@@ -6440,6 +7770,26 @@ class BybitFetcher(BaseFetcher):
                     _format_ms(params.get("endTime")),
                     len(batch) if batch else 0,
                 )
+            cursors = {
+                tr["info"]["nextPageCursor"] for tr in batch or []
+                if (tr.get("info") or {}).get("nextPageCursor")
+            }
+            if cursors:
+                if len(cursors) != 1 or cursors & seen_cursors:
+                    raise AuthoritativeSurfaceUnavailable("fills", "Bybit cursor did not progress")
+                seen_cursors.update(cursors)
+                params["cursor"] = cursors.pop()
+                results.extend(batch)
+                continue
+            params.pop("cursor", None)
+            if batch and any(
+                (tr.get("info") or {}).get("nextPageCursor") == "" for tr in batch
+            ):
+                results.extend(batch)
+                if params["endTime"] - start_ms < self._max_span_ms:
+                    break
+                params["endTime"] -= self._max_span_ms
+                continue
             if not batch:
                 if params["endTime"] - start_ms < self._max_span_ms:
                     break
@@ -6449,20 +7799,17 @@ class BybitFetcher(BaseFetcher):
                 continue
             batch.sort(key=lambda x: x["timestamp"])
             results.extend(batch)
+            first_ts = batch[0]["timestamp"]
+            if first_ts < start_ms or (first_ts == start_ms and len(batch) < self.trade_limit):
+                break
             if len(batch) < self.trade_limit:
                 if params["endTime"] - start_ms < self._max_span_ms:
                     break
                 params["endTime"] = max(start_ms, params["endTime"] - self._max_span_ms)
                 continue
-            first_ts = batch[0]["timestamp"]
-            if first_ts <= start_ms:
-                break
             if params["endTime"] == first_ts:
-                break
+                raise AuthoritativeSurfaceUnavailable("fills", "Bybit execution millisecond saturated")
             params["endTime"] = int(first_ts)
-            if fetch_count >= max_fetches:
-                logger.warning("BybitFetcher._fetch_my_trades: max fetches reached")
-                break
         ordered = sorted(
             results,
             key=lambda x: int(x.get("info", {}).get("updatedTime") or x.get("timestamp") or 0),
@@ -6702,6 +8049,33 @@ class BybitFetcher(BaseFetcher):
 
         return events
 
+    @classmethod
+    def expand_cached_executions(cls, events):
+        """Recover individual fills when retained executions identify every child."""
+        counts = defaultdict(int)
+        for event in events:
+            for identity in event["source_ids"]:
+                counts[identity] += 1
+        expanded = []
+        decoder = cls(None)
+        for event in events:
+            identities = set(event["source_ids"])
+            if len(identities) < 2 or any(counts[key] > 1 for key in identities):
+                expanded.append(event)
+                continue
+            raw = _normalize_raw_field(event.get("raw"))
+            trades = [r["data"] for r in raw if r.get("source") == "fetch_my_trades"]
+            positions = [r["data"] for r in raw if r.get("source") == "positions_history"]
+            trade_ids = {str(t.get("id") or (t.get("info") or {}).get("execId")) for t in trades}
+            if trade_ids != identities or len(trades) != len(identities):
+                expanded.append(event)
+                continue
+            for child in decoder._combine(trades, positions, {}):
+                child["c_mult"] = event["c_mult"]
+                child["provenance"] = event.get("provenance")
+                expanded.append(child)
+        return expanded
+
     @staticmethod
     def _normalize_trade(trade: Dict[str, object]) -> Dict[str, object]:
         info = trade.get("info", {})
@@ -6720,6 +8094,7 @@ class BybitFetcher(BaseFetcher):
 
         return {
             "id": trade_id,
+            "source_ids": [trade_id],
             "order_id": order_id,
             "timestamp": timestamp,
             "datetime": _fill_datetime(timestamp),
@@ -6800,6 +8175,10 @@ class HyperliquidFetcher(BaseFetcher):
                     params={},
                 )
             except RateLimitExceeded as exc:
+                if float(getattr(exc, "retry_after_seconds", 0.0) or 0.0) > 0.0:
+                    # Honor explicit exchange Retry-After at the owner/backoff boundary
+                    # instead of burning internal retries and dropping the header.
+                    raise
                 rate_limit_retries += 1
                 if rate_limit_retries >= max_rate_limit_retries:
                     msg = (
@@ -6829,41 +8208,33 @@ class HyperliquidFetcher(BaseFetcher):
                 )
             if not trades:
                 break
-            before_count = len(collected)
             for trade in trades:
-                event = self._normalize_trade(trade)
-                ts = event["timestamp"]
-                if since_ms is not None and ts < since_ms:
+                ts = self._trade_timestamp(trade)
+                if (since_ms is not None and ts < since_ms) or (
+                    until_ms is not None and ts > until_ms
+                ) or _hyperliquid_is_spot_fill(trade):
                     continue
-                if until_ms is not None and ts > until_ms:
-                    continue
-                collected[event["id"]] = event
-            added = len(collected) - before_count
+                for event in self._normalize_trade_components(trade):
+                    previous = collected.get(event["id"])
+                    if previous is not None and not _same_nested_fill_evidence(previous, event):
+                        raise FillEventDataError("conflicting Hyperliquid execution identity")
+                    collected[event["id"]] = event
             if len(trades) < self.trade_limit:
                 break
-            last_ts = int(
-                trades[-1].get("timestamp")
-                or trades[-1].get("info", {}).get("time")
-                or trades[-1].get("info", {}).get("updatedTime")
-                or 0
-            )
-            if last_ts <= 0:
+            last_ts = self._trade_timestamp(trades[-1])
+            if until_ms is not None and last_ts > until_ms:
                 break
-            if until_ms is not None and last_ts >= until_ms:
-                break
-            if added <= 0:
-                logger.debug(
-                    "HyperliquidFetcher.fetch: no new trades added on page (last_ts=%s), stopping",
-                    last_ts,
+            if params.get("since") is not None and last_ts <= params["since"]:
+                raise AuthoritativeSurfaceUnavailable(
+                    "fills", "Hyperliquid full fill page made no timestamp progress"
                 )
-                break
             params["since"] = last_ts
             if fetch_count >= max_fetches:
-                logger.warning(
-                    "HyperliquidFetcher.fetch: reached maximum pagination depth (%d)",
-                    max_fetches,
+                raise AuthoritativeSurfaceUnavailable(
+                    "fills",
+                    "HyperliquidFetcher.fetch: incomplete history after "
+                    f"pagination cap ({max_fetches})"
                 )
-                break
 
         # Hyperliquid's startPosition is per execution. Preserve those component
         # boundaries: coalescing same-side fills can merge disjoint links from an
@@ -6888,50 +8259,145 @@ class HyperliquidFetcher(BaseFetcher):
         return events
 
     @staticmethod
-    def _normalize_trade(trade: Dict[str, object]) -> Dict[str, object]:
-        info = trade.get("info", {}) or {}
-        trade_id = str(trade.get("id") or info.get("hash") or info.get("tid") or "")
-        order_id = str(trade.get("order") or info.get("oid") or "")
+    def _trade_timestamp(trade: Dict[str, object]) -> int:
+        info = trade.get("info") or {}
         timestamp = _fill_int(
             trade.get("timestamp")
             or info.get("time")
             or info.get("tradeTime")
             or info.get("updatedTime")
-            or 0
         )
-        symbol_raw = trade.get("symbol") or info.get("symbol") or info.get("coin")
-        side = str(trade.get("side") or info.get("side") or "").lower()
-        qty = abs(_fill_float(trade.get("amount") or info.get("sz") or 0.0))
-        price = _fill_float(trade.get("price") or info.get("px") or 0.0)
-        pnl = _fill_float(trade.get("pnl") or info.get("closedPnl") or 0.0)
+        if timestamp <= 0:
+            raise FillEventDataError("Hyperliquid fill timestamp must be positive")
+        return timestamp
+
+    @staticmethod
+    def _normalize_trade(trade: Dict[str, object]) -> Dict[str, object]:
+        """Normalize a singleton fill for legacy aggregate reconciliation."""
+        events = HyperliquidFetcher._normalize_trade_components(trade)
+        if len(events) != 1:
+            raise FillEventDataError("Hyperliquid position flip requires both legs")
+        return events[0]
+
+    @staticmethod
+    def _normalize_trade_components(
+        trade: Dict[str, object], *, split_flips: bool = True,
+    ) -> List[Dict[str, object]]:
+        info = trade.get("info") or {}
+        trade_id = str(trade.get("id") or info.get("tid") or "")
+        if not trade_id:
+            raise FillEventDataError("Hyperliquid fill lacks an execution ID")
+        if info.get("tid") is not None and str(info["tid"]) != trade_id:
+            raise FillEventDataError("Hyperliquid raw execution ID disagrees with CCXT")
+        order_id = str(trade.get("order") or info.get("oid") or "")
+        timestamp = HyperliquidFetcher._trade_timestamp(trade)
+        symbol = str(trade.get("symbol") or info.get("symbol") or info.get("coin") or "")
+        if not symbol:
+            raise FillEventDataError("Hyperliquid fill lacks a market symbol")
+        side = _hyperliquid_trade_side(trade)
+        price = _fill_float(info.get("px", trade.get("price")))
+        if not math.isfinite(price) or price <= 0.0:
+            raise FillEventDataError("invalid Hyperliquid fill price")
+        if trade.get("price") is not None and not math.isclose(
+            price, _fill_float(trade["price"]), rel_tol=1e-12, abs_tol=0.0
+        ):
+            raise FillEventDataError("Hyperliquid raw fill price disagrees with CCXT")
+        pnl_raw = _hyperliquid_reported_pnl(trade)
+        if isinstance(pnl_raw, bool):
+            raise FillEventDataError("invalid Hyperliquid realized PnL")
+        pnl = _fill_float(pnl_raw) if pnl_raw not in (None, "") else None
+        if pnl is not None and not math.isfinite(pnl):
+            raise FillEventDataError("invalid Hyperliquid realized PnL")
+
         fee = trade.get("fee")
-        if fee is None or (isinstance(fee, (dict, list, tuple)) and not fee):
+        if info.get("builderFee") is not None and info.get("fee") is not None:
+            # The native total already includes the builder fee. CCXT versions
+            # that add it again must not double charge the execution.
+            fee = {"currency": info.get("feeToken"), "cost": info["fee"]}
+        elif fee is None or (isinstance(fee, (dict, list, tuple)) and not fee):
             fee = {"currency": info.get("feeToken"), "cost": info.get("fee")}
-        client_order_id = trade.get("clientOrderId") or info.get("cloid") or info.get("clOrdId") or ""
-        direction = str(info.get("dir", "")).lower()
-        if "short" in direction:
-            position_side = "short"
-        elif "long" in direction:
-            position_side = "long"
-        else:
-            position_side = "long" if side == "buy" else "short"
-        return {
+
+        event = {
             "id": trade_id,
             "order_id": order_id,
             "timestamp": timestamp,
-            "datetime": _fill_datetime(timestamp) if timestamp else "",
-            "symbol": str(symbol_raw or ""),
+            "datetime": _fill_datetime(timestamp),
+            "symbol": symbol,
             "side": side,
-            "qty": qty,
             "price": price,
-            "pnl": pnl,
             "fees": fee,
             "pb_order_type": "",
-            "position_side": position_side,
-            "client_order_id": str(client_order_id or ""),
+            "client_order_id": str(
+                trade.get("clientOrderId") or info.get("cloid") or info.get("clOrdId") or ""
+            ),
             "raw": [{"source": "fetch_my_trades", "data": trade}],
             "c_mult": _fill_float(info.get("contractMultiplier") or info.get("multiplier") or 1.0),
         }
+
+        sizes = _hyperliquid_signed_fill_sizes(trade)
+        if sizes is None:
+            # Older retained rows can carry an explicit direction without a
+            # signed startPosition. Verify the complete action tuple.
+            direction = str(info.get("dir") or "").lower()
+            directions = {
+                "open long": ("buy", "long", False),
+                "open short": ("sell", "short", False),
+                "close long": ("sell", "long", True),
+                "close short": ("buy", "short", True),
+            }
+            evidence = directions.get(direction)
+            if evidence is None or evidence[0] != side:
+                raise FillEventDataError("Hyperliquid fill lacks position-side evidence")
+            _, position_side, reducing = evidence
+            qty = float(_hyperliquid_native_size(info.get("sz", trade.get("amount"))))
+            if qty <= 0.0:
+                raise FillEventDataError("Hyperliquid execution size must be positive")
+            after = None
+        else:
+            before, delta = sizes
+            after = before + delta
+            qty = float(abs(delta))
+            reducing = (before > 0 > delta) or (before < 0 < delta)
+            position_side = (
+                ("long" if before > 0 else "short") if reducing
+                else ("long" if delta > 0 else "short")
+            )
+        if reducing and pnl is None:
+            raise FillEventDataError("Hyperliquid reducing fill lacks realized PnL")
+        if not reducing and pnl not in (None, 0.0):
+            raise FillEventDataError("Hyperliquid opening fill has nonzero realized PnL")
+        if not split_flips or sizes is None or not ((before > 0 > after) or (before < 0 < after)):
+            return [{**event, "qty": qty, "pnl": pnl or 0.0, "position_side": position_side}]
+
+        close_fees, open_fees = [], []
+        close_ratio = float(abs(before / delta))
+        for fee in _fee_entries(event["fees"]):
+            if _fee_entry_has_reported_amount(fee):
+                total = _fee_entry_signed_fee_paid(fee)
+                close_fee = total * close_ratio
+                fields = {"currency": _fee_entry_currency(fee), "rate": fee.get("rate")}
+                close_fees.append({**fields, "fee_paid": close_fee})
+                open_fees.append({**fields, "fee_paid": total - close_fee})
+            else:
+                close_fees.append(dict(fee))
+                open_fees.append(dict(fee))
+        events = []
+        for piece, piece_size, piece_side, piece_pnl, entries in (
+            ("close", abs(before), position_side, pnl, close_fees),
+            ("open", abs(after), "long" if after > 0 else "short", 0.0, open_fees),
+        ):
+            event_id = f"{trade_id}:{piece}"
+            events.append({
+                **event,
+                "id": event_id,
+                "source_ids": [event_id],
+                "qty": float(piece_size),
+                "pnl": piece_pnl,
+                "fees": entries,
+                "position_side": piece_side,
+                "raw": [{"source": "fetch_my_trades", "data": trade, "piece": piece}],
+            })
+        return events
 
 
 class BitunixFetcher(BaseFetcher):
@@ -7280,13 +8746,110 @@ class WeexFetcher(BaseFetcher):
             )
 
 
+def _gateio_explicit_finite_pnl(value: object) -> Optional[float]:
+    """Return a Gate.io finished-order pnl when the payload states a finite amount.
+
+    Explicit zero is authoritative. Missing, blank, boolean, malformed, and
+    non-finite values are not.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            parsed = float(text)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    elif isinstance(value, (int, float)):
+        parsed = float(value)
+    else:
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return parsed
+
+
+def _gateio_trade_info(trade: Dict[str, object]) -> Dict[str, object]:
+    info = trade.get("info")
+    return info if isinstance(info, dict) else {}
+
+
+def _gateio_reducing_order_id(trade: Dict[str, object]) -> Optional[str]:
+    """Return the finished-order id for a reducing trade, else None.
+
+    An empty string means the trade reduces a position but names no order.
+    Gate.io ``close_size`` is negative when closing a long and positive when
+    closing a short. Either nonzero value is reducing. Raw trade rows have no
+    ``is_reduce_only``.
+    """
+    info = _gateio_trade_info(trade)
+    close_size = _fill_float(info.get("close_size", 0))
+    reduce_only = bool(
+        trade.get("reduceOnly")
+        or info.get("is_reduce_only")
+        or info.get("reduce_only")
+        or info.get("reduceOnly")
+    )
+    if not (abs(close_size) > 0 or reduce_only):
+        return None
+    return str(trade.get("order") or info.get("order_id") or "")
+
+
+GATEIO_MAX_WORKING_ORDER_LOOKUPS = 20
+
+
+def _gateio_order_filled_qty(order_info: Dict[str, object]) -> Optional[float]:
+    """Return a Gate.io futures order's filled contracts from raw ``size``/``left``.
+
+    ``left`` is zero or has the sign of ``size``; an opposite sign is contradictory.
+    """
+    size = _gateio_explicit_finite_pnl(order_info.get("size"))
+    left = _gateio_explicit_finite_pnl(order_info.get("left"))
+    if size is None or left is None:
+        return None
+    if left != 0 and (size > 0) != (left > 0):
+        return None
+    filled = abs(size) - abs(left)
+    return filled if filled > 0 else None
+
+
+def _gateio_order_is_working_partial(order: object, order_id: str, symbol: str) -> bool:
+    """Return True when a fetched order is the named open order with a partial fill.
+
+    A resting remainder (nonzero ``left``) is required; an open order with nothing
+    left is contradictory.
+    """
+    if not isinstance(order, dict):
+        return False
+    info = order.get("info")
+    if not isinstance(info, dict):
+        return False
+    if str(order.get("id") or "") != order_id or str(info.get("id") or "") != order_id:
+        return False
+    if str(order.get("symbol") or "") != symbol:
+        return False
+    if str(order.get("status") or "") != "open" or str(info.get("status") or "") != "open":
+        return False
+    left = _gateio_explicit_finite_pnl(info.get("left"))
+    if left is None or left == 0:
+        return False
+    return _gateio_order_filled_qty(info) is not None
+
+
 class GateioFetcher(BaseFetcher):
     """Fetches fill events for Gate.io using trades + order PnL.
 
     Uses the my_trades_timerange endpoint for fill-level data (fees, exact prices)
     since the standard my_trades endpoint has a 7-day hard limit. Uses
-    fetch_closed_orders for PnL. Distributes order-level PnL proportionally
-    across fills when an order has multiple trades.
+    fetch_closed_orders for PnL. Distributes order-level PnL across fills in
+    proportion to the order's total filled quantity, so a fetch window holding only
+    some of an order's fills never receives the whole order's PnL. A reducing fill
+    stays pending unless its finished order states an explicit finite pnl,
+    including zero. A reducing order missing from an incomplete closed-order scan
+    is unavailable unless a per-order lookup proves it is still open with a
+    partial fill; that working partial close stays pending until it finishes.
     """
 
     def __init__(
@@ -7319,15 +8882,25 @@ class GateioFetcher(BaseFetcher):
             logger.debug("GateioFetcher.fetch: no trades found")
             return []
 
-        # Step 2: Collect unique order IDs
+        # Step 2: Collect unique order IDs. Only reducing orders must be present
+        # before this scan can certify PnL; entry orders may be absent.
         order_ids: set[str] = set()
+        reducing_order_ids: set[str] = set()
+        reducing_order_symbols: Dict[str, set[str]] = defaultdict(set)
         for t in trades:
-            oid = str(t.get("order") or t.get("info", {}).get("order_id") or "")
+            info = _gateio_trade_info(t)
+            oid = str(t.get("order") or info.get("order_id") or "")
             if oid:
                 order_ids.add(oid)
+            reducing_id = _gateio_reducing_order_id(t)
+            if reducing_id:
+                reducing_order_ids.add(reducing_id)
+                reducing_order_symbols[reducing_id].add(str(t.get("symbol") or ""))
 
         # Step 3: Fetch closed orders for PnL
-        orders_by_id = await self._fetch_orders_for_pnl(order_ids)
+        orders_by_id = await self._fetch_orders_for_pnl(
+            order_ids, reducing_order_ids, reducing_order_symbols
+        )
 
         # Step 4: Merge trades with order PnL
         events = self._merge_trades_with_orders(trades, orders_by_id, detail_cache)
@@ -7491,12 +9064,27 @@ class GateioFetcher(BaseFetcher):
             "info": raw,  # Keep raw data for _normalize_trade to access
         }
 
-    async def _fetch_orders_for_pnl(self, order_ids: set[str]) -> Dict[str, Dict[str, object]]:
-        """Fetch closed orders to get PnL data."""
+    async def _fetch_orders_for_pnl(
+        self,
+        order_ids: set[str],
+        reducing_order_ids: Optional[set[str]] = None,
+        reducing_order_symbols: Optional[Dict[str, set[str]]] = None,
+    ) -> Dict[str, Dict[str, object]]:
+        """Fetch closed orders to get PnL data.
+
+        ``order_ids`` stops the scan once every requested order is present.
+        ``reducing_order_ids`` must be found before an empty page, a short page,
+        or the pagination cap can return. A partial map is not complete history.
+        The pinned CCXT scan lists only ``status=finished`` orders, so a reducing
+        order still resting with a partial fill is absent. Such an order is
+        accepted only when a per-order lookup proves it is open and partially
+        filled; it stays out of the returned map, so its fills remain pending.
+        """
         orders_by_id: Dict[str, Dict[str, object]] = {}
         max_fetches = 400
         fetch_count = 0
         params: Dict[str, object] = {"status": "finished", "limit": 100, "offset": 0}
+        stop_reason = f"hit the pagination cap ({max_fetches})"
 
         while fetch_count < max_fetches:
             fetch_count += 1
@@ -7511,6 +9099,7 @@ class GateioFetcher(BaseFetcher):
                 continue
 
             if not batch:
+                stop_reason = "ended on an empty page"
                 break
 
             for order in batch:
@@ -7520,14 +9109,77 @@ class GateioFetcher(BaseFetcher):
 
             # Check if we've collected all needed orders
             if order_ids and order_ids.issubset(orders_by_id.keys()):
+                stop_reason = ""
                 break
 
             if len(batch) < 100:
+                stop_reason = "ended on a short page"
                 break
 
             params["offset"] = int(params.get("offset", 0)) + 100
 
+        missing = sorted(
+            oid for oid in (reducing_order_ids or ()) if oid not in orders_by_id
+        )
+        if missing:
+            working = await self._prove_working_reducing_orders(
+                missing, reducing_order_symbols or {}
+            )
+            unproven = [oid for oid in missing if oid not in working]
+            if unproven:
+                sample = ",".join(oid[:64] for oid in unproven[:3])
+                raise AuthoritativeSurfaceUnavailable(
+                    "fills",
+                    "GateioFetcher._fetch_orders_for_pnl: finished-order scan "
+                    f"{stop_reason or 'stopped before every reducing order was found'} "
+                    f"left {len(unproven)} reducing order(s) without PnL or "
+                    f"working-order proof (sample={sample})",
+                )
+            logger.debug(
+                "GateioFetcher._fetch_orders_for_pnl: %d working partial close order(s) "
+                "keep pending PnL",
+                len(working),
+            )
+
         return orders_by_id
+
+    async def _prove_working_reducing_orders(
+        self,
+        missing: List[str],
+        reducing_order_symbols: Dict[str, set[str]],
+    ) -> set[str]:
+        """Return missing reducing order ids proven open with a partial fill.
+
+        Each proof is a per-order lookup of the exact id on its one trade symbol.
+        A failed lookup is unavailable. Not-found, finished, cancelled, unfilled,
+        mismatched, or unlooked-up orders stay unproven.
+        """
+        if len(missing) > GATEIO_MAX_WORKING_ORDER_LOOKUPS:
+            return set()
+        fetch_order = getattr(self.api, "fetch_order", None)
+        if not callable(fetch_order):
+            return set()
+        proven: set[str] = set()
+        for oid in missing:
+            symbols = reducing_order_symbols.get(oid) or set()
+            if len(symbols) != 1:
+                continue
+            symbol = next(iter(symbols))
+            if not symbol:
+                continue
+            try:
+                order = await fetch_order(oid, symbol)
+            except OrderNotFound:
+                continue
+            except Exception as exc:
+                raise AuthoritativeSurfaceUnavailable(
+                    "fills",
+                    "GateioFetcher._prove_working_reducing_orders: working-order "
+                    f"lookup failed error_type={bounded_exception_type(exc)}",
+                ) from exc
+            if _gateio_order_is_working_partial(order, oid, symbol):
+                proven.add(oid)
+        return proven
 
     def _merge_trades_with_orders(
         self,
@@ -7546,15 +9198,33 @@ class GateioFetcher(BaseFetcher):
         for order_id, order_trades in trades_by_order.items():
             order = orders_by_id.get(order_id, {})
             order_info = order.get("info", {}) if order else {}
+            if not isinstance(order_info, dict):
+                order_info = {}
 
-            # Get order-level PnL
-            order_pnl = float(order_info.get("pnl") or 0.0)
+            # Explicit finite pnl, including zero, is the only authoritative value.
+            explicit_pnl = (
+                _gateio_explicit_finite_pnl(order_info.get("pnl"))
+                if "pnl" in order_info
+                else None
+            )
+            order_pnl = explicit_pnl if explicit_pnl is not None else 0.0
 
-            # Calculate total qty for proportional distribution
-            total_qty = sum(abs(float(t.get("amount", 0))) for t in order_trades)
+            # Distribute over the order's whole filled quantity. The fetch window
+            # may hold only some of its fills, e.g. after a working partial close
+            # was published pending and the order finished later.
+            window_qty = sum(abs(float(t.get("amount", 0))) for t in order_trades)
+            order_filled = _gateio_order_filled_qty(order_info)
+            total_qty = max(window_qty, order_filled or 0.0)
 
             for t in order_trades:
-                event = self._normalize_trade(t, order, order_pnl, total_qty, detail_cache)
+                event = self._normalize_trade(
+                    t,
+                    order,
+                    order_pnl,
+                    total_qty,
+                    detail_cache,
+                    pnl_authoritative=explicit_pnl is not None,
+                )
                 events.append(event)
 
         return events
@@ -7566,10 +9236,14 @@ class GateioFetcher(BaseFetcher):
         order_pnl: float,
         total_qty: float,
         detail_cache: Dict[str, Tuple[str, str]],
+        *,
+        pnl_authoritative: bool,
     ) -> Dict[str, object]:
         """Normalize a trade to the canonical fill event format."""
         info = trade.get("info", {}) or {}
         order_info = order.get("info", {}) if order else {}
+        if not isinstance(order_info, dict):
+            order_info = {}
 
         trade_id = str(trade.get("id") or info.get("trade_id") or "")
         order_id = str(trade.get("order") or info.get("order_id") or "")
@@ -7601,13 +9275,23 @@ class GateioFetcher(BaseFetcher):
             if trade_id and client_order_id:
                 detail_cache[trade_id] = (client_order_id, pb_type)
 
-        # Determine position side
+        # Determine position side. Nonzero close_size covers both signs:
+        # Gate.io reports a long close as negative and a short close as positive.
         close_size = _fill_float(info.get("close_size", 0))
-        is_reduce_only = order.get("reduceOnly", False) or order_info.get("is_reduce_only", False)
-        is_close = close_size > 0 or is_reduce_only or abs(order_pnl) > 0
+        is_reducing_close = abs(close_size) > 0
+        is_reduce_only = bool(
+            order.get("reduceOnly", False)
+            or order_info.get("is_reduce_only", False)
+            or info.get("is_reduce_only", False)
+            or info.get("reduce_only", False)
+            or info.get("reduceOnly", False)
+            or trade.get("reduceOnly", False)
+        )
+        is_close = is_reducing_close or is_reduce_only or abs(order_pnl) > 0
         position_side = self._determine_position_side(side, is_close)
+        requires_finished_pnl = is_reducing_close or is_reduce_only
 
-        return {
+        event = {
             "id": trade_id,
             "order_id": order_id,
             "timestamp": timestamp,
@@ -7624,6 +9308,12 @@ class GateioFetcher(BaseFetcher):
             "c_mult": c_mult,
             "raw": [{"source": "my_trades_timerange", "data": dict(trade)}],
         }
+        if requires_finished_pnl:
+            event["pnl_status"] = "complete" if pnl_authoritative else "pending"
+            event["pnl_source"] = (
+                PNL_SOURCE_AUTHORITATIVE if pnl_authoritative else PNL_SOURCE_PENDING
+            )
+        return event
 
     @staticmethod
     def _determine_position_side(side: str, is_close: bool) -> str:
@@ -7741,17 +9431,19 @@ class KucoinFetcher(BaseFetcher):
 
         collected: Dict[str, Dict[str, object]] = {}
         max_fetches = 400
+        page = 1
         start_at = since_ts
         prev_params = None
         fetch_count = 0
 
-        while start_at < until_ts and fetch_count < max_fetches:
+        while start_at <= until_ts and fetch_count < max_fetches:
             fetch_count += 1
             end_at = min(start_at + buffer_ms, until_ts)
             params: Dict[str, object] = {
                 "startAt": int(start_at),
                 "endAt": int(end_at),
-                "limit": limit,
+                "pageSize": limit,
+                "currentPage": page,
             }
             key = _check_pagination_progress(prev_params, dict(params), "KucoinFetcher._fetch_trades")
             if key is None:
@@ -7766,9 +9458,8 @@ class KucoinFetcher(BaseFetcher):
                     _format_ms(params["endAt"]),
                     len(batch) if batch else 0,
                 )
-            if not batch:
-                start_at += buffer_ms
-                continue
+            if not isinstance(batch, list):
+                raise AuthoritativeSurfaceUnavailable("fills", "KuCoin history page unavailable")
 
             batch_sorted = sorted(batch, key=lambda x: _fill_float(x.get("timestamp", 0)))
             for trade in batch_sorted:
@@ -7777,17 +9468,19 @@ class KucoinFetcher(BaseFetcher):
                 if ts < since_ts or ts > until_ts:
                     continue
                 key = (event.get("id") or "", event.get("order_id") or "")
+                if not key[0] or key in collected:
+                    raise AuthoritativeSurfaceUnavailable("fills", "KuCoin trade pages overlap")
                 collected[key] = event
 
-            last_ts = _fill_int(batch_sorted[-1].get("timestamp", start_at))
-            if last_ts <= start_at:
-                start_at = start_at + buffer_ms
-            else:
-                start_at = last_ts + 1
+            if len(batch) >= limit:
+                page += 1
+                continue
+            page = 1
+            start_at = end_at + 1
 
-        if start_at < until_ts:
-            raise RuntimeError(
-                "KucoinFetcher._fetch_trades: incomplete history after "
+        if start_at <= until_ts:
+            raise AuthoritativeSurfaceUnavailable(
+                "fills", "KucoinFetcher._fetch_trades: incomplete history after "
                 f"{fetch_count} fetches"
             )
 
@@ -7803,11 +9496,12 @@ class KucoinFetcher(BaseFetcher):
         until_ts = int(end_ms) if end_ms is not None else now_ms + 3_600_000
         since_ts = int(start_ms) if start_ms is not None else until_ts - 24 * 60 * 60 * 1000
 
+        page = 1
         start_at = since_ts
         prev_params = None
-        while start_at < until_ts and fetch_count < max_fetches:
+        while start_at <= until_ts and fetch_count < max_fetches:
             end_at = min(start_at + buffer_ms, until_ts)
-            params: Dict[str, object] = {"from": int(start_at), "to": int(end_at), "limit": limit}
+            params: Dict[str, object] = {"from": int(start_at), "to": int(end_at), "limit": limit, "pageId": page}
             key = _check_pagination_progress(
                 prev_params, dict(params), "KucoinFetcher._fetch_positions_history"
             )
@@ -7824,22 +9518,23 @@ class KucoinFetcher(BaseFetcher):
                     _format_ms(params.get("to")),
                     len(batch) if batch else 0,
                 )
-            if not batch:
-                start_at += buffer_ms
-                continue
+            if not isinstance(batch, list):
+                raise AuthoritativeSurfaceUnavailable("fills", "KuCoin history page unavailable")
             batch_sorted = sorted(batch, key=lambda x: x.get("lastUpdateTimestamp", 0))
             for pos in batch_sorted:
                 close_id = str(pos.get("info", {}).get("closeId") or pos.get("id") or "")
+                if not close_id or close_id in results:
+                    raise AuthoritativeSurfaceUnavailable("fills", "KuCoin position pages overlap")
                 results[close_id] = pos
-            last_ts = int(batch_sorted[-1].get("lastUpdateTimestamp", end_at))
-            if last_ts <= start_at:
-                start_at += buffer_ms
-            else:
-                start_at = last_ts + 1
+            if len(batch) >= limit:
+                page += 1
+                continue
+            page = 1
+            start_at = end_at + 1
 
-        if start_at < until_ts:
-            raise RuntimeError(
-                "KucoinFetcher._fetch_positions_history: incomplete history after "
+        if start_at <= until_ts:
+            raise AuthoritativeSurfaceUnavailable(
+                "fills", "KucoinFetcher._fetch_positions_history: incomplete history after "
                 f"{fetch_count} fetches"
             )
 
@@ -8079,9 +9774,10 @@ class KucoinFetcher(BaseFetcher):
         qty = abs(_fill_float(trade.get("amount") or info.get("size") or info.get("amount") or 0.0))
         price = _fill_float(trade.get("price") or info.get("price") or 0.0)
         fee = trade.get("fees") or trade.get("fee")
-        reduce_only = bool(trade.get("reduceOnly") or info.get("closeOrder") or False)
-        close_fee_pay = _fill_float(info.get("closeFeePay") or 0.0)
-        position_side = KucoinFetcher._determine_position_side(side, reduce_only, close_fee_pay)
+        position_side, reduce_only = KucoinFetcher._explicit_position_side(trade, side)
+        if position_side not in {"long", "short"}:
+            close_fee_pay = _fill_float(info.get("closeFeePay") or 0.0)
+            position_side = KucoinFetcher._determine_position_side(side, reduce_only, close_fee_pay)
         raw_payload = [{"source": "fetch_my_trades", "data": dict(trade)}]
 
         event = {
@@ -8104,6 +9800,18 @@ class KucoinFetcher(BaseFetcher):
         if event["fee_paid"] == 0.0:
             event["fee_paid"] = signed_fee_paid_from_payload(event)
         return event
+
+    @staticmethod
+    def _explicit_position_side(trade: Dict[str, object], side: str) -> tuple[str, bool]:
+        info = trade.get("info") or {}
+        reduce_only = any(
+            str(value).lower() == "true"
+            for value in (trade.get("reduceOnly"), info.get("closeOrder"))
+        )
+        position_side = str(info.get("positionSide") or "").lower()
+        if reduce_only and (side, position_side) in {("buy", "long"), ("sell", "short")}:
+            raise FillEventDataError("KuCoin reduce-only fill contradicts positionSide")
+        return position_side, reduce_only
 
     @staticmethod
     def _determine_position_side(side: str, reduce_only: bool, close_fee_pay: float) -> str:
@@ -8282,6 +9990,99 @@ class KucoinFetcher(BaseFetcher):
 # ---------------------------------------------------------------------------
 
 
+# OKX transaction-detail subtypes that explicitly identify a position side.
+_OKX_FILL_SUBTYPE_POSITION_SIDES = {
+    "3": ("buy", "long"),
+    "4": ("sell", "short"),
+    "5": ("sell", "long"),
+    "6": ("buy", "short"),
+    "100": ("sell", "long"),
+    "101": ("buy", "short"),
+    "104": ("sell", "long"),
+    "105": ("buy", "short"),
+    "125": ("sell", "long"),
+    "126": ("buy", "short"),
+    "206": ("buy", "long"),
+    "207": ("sell", "short"),
+    "208": ("sell", "long"),
+    "209": ("buy", "short"),
+    "272": ("buy", "long"),
+    "273": ("sell", "short"),
+    "274": ("sell", "long"),
+    "275": ("buy", "short"),
+    "326": ("buy", "long"),
+    "327": ("sell", "short"),
+    "328": ("sell", "long"),
+    "329": ("buy", "short"),
+}
+
+
+def _okx_fill_timestamp(raw: Dict[str, object]) -> int:
+    timestamp = _fill_int(raw.get("ts") or raw.get("fillTime"))
+    if timestamp <= 0:
+        raise FillEventDataError("OKX fill timestamp must be positive")
+    return timestamp
+
+
+def _okx_net_fill_position_side(raw: Dict[str, object], side: str, pnl: float) -> str:
+    if side not in {"buy", "sell"}:
+        raise FillEventDataError("OKX fill side must be buy or sell")
+    opening_side, closing_side = ("long", "short") if side == "buy" else ("short", "long")
+    reduce_only = raw.get("reduceOnly")
+    if reduce_only not in (None, "") and str(reduce_only).lower() not in {"true", "false"}:
+        raise FillEventDataError("OKX net fill has invalid reduceOnly evidence")
+    if not math.isfinite(pnl) or raw.get("fillPnl") in (None, ""):
+        raise FillEventDataError("OKX net fill requires explicit finite realized PnL")
+    proves_close = str(reduce_only).lower() == "true" or pnl != 0.0
+
+    subtype = _OKX_FILL_SUBTYPE_POSITION_SIDES.get(str(raw.get("subType") or ""))
+    if subtype is not None:
+        expected_side, position_side = subtype
+        if expected_side != side or (proves_close and position_side == opening_side):
+            raise FillEventDataError("OKX net fill has contradictory position-side evidence")
+        return position_side
+    if proves_close:
+        return closing_side
+    raise FillEventDataError("OKX net fill position side is unproven at zero realized PnL")
+
+
+def _restore_cached_okx_net_position_sides(events: List[Dict[str, object]]) -> None:
+    """Recheck cached side and reduction PnL evidence before replay."""
+    for event in events:
+        raw_fills = [
+            item["data"]
+            for item in _normalize_raw_field(event.get("raw"))
+            if item.get("source") == "okx_fills" and isinstance(item.get("data"), dict)
+        ]
+        if not raw_fills:
+            continue
+        sides = set()
+        try:
+            for raw in raw_fills:
+                side = str(raw.get("side") or "").lower()
+                if side != event["side"]:
+                    raise FillEventDataError("cached OKX fill side differs from its source")
+                position_side = str(raw.get("posSide") or "").lower()
+                if position_side == "net":
+                    position_side = _okx_net_fill_position_side(
+                        raw, side, _fill_float(raw.get("fillPnl"))
+                    )
+                if position_side not in {"long", "short"}:
+                    raise FillEventDataError("cached OKX fill has invalid position-side evidence")
+                if (side, position_side) in {("sell", "long"), ("buy", "short")}:
+                    if isinstance(raw.get("fillPnl"), bool) or not math.isfinite(_fill_float(raw.get("fillPnl"))):
+                        raise FillEventDataError("OKX reduction requires finite fillPnl")
+                sides.add(position_side)
+            if len(sides) != 1:
+                raise FillEventDataError("cached OKX fill combines different position sides")
+        except FillEventDataError as exc:
+            raise FillEventCacheContractError(
+                "cached OKX net fill position side cannot be reconstructed; "
+                "quarantine and rebuild the cache from exchange fills"
+            ) from exc
+        event["position_side"] = sides.pop()
+
+
 class OkxFetcher(BaseFetcher):
     """Fetches fill events from OKX using fills and fills-history endpoints.
 
@@ -8347,7 +10148,6 @@ class OkxFetcher(BaseFetcher):
                 collected=collected,
                 max_fetches=max_fetches,
                 start_fetch_count=fetch_count,
-                on_batch=on_batch,
                 detail_cache=detail_cache,
             )
 
@@ -8361,7 +10161,6 @@ class OkxFetcher(BaseFetcher):
                 collected=collected,
                 max_fetches=max_fetches,
                 start_fetch_count=fetch_count,
-                on_batch=on_batch,
                 detail_cache=detail_cache,
             )
 
@@ -8373,6 +10172,9 @@ class OkxFetcher(BaseFetcher):
             events = [ev for ev in events if ev["timestamp"] >= since_ms]
         if until_ms is not None:
             events = [ev for ev in events if ev["timestamp"] <= until_ms]
+
+        if on_batch and events:
+            on_batch(events)
 
         # Coalesce duplicate events
         events = _coalesce_events(events)
@@ -8405,11 +10207,12 @@ class OkxFetcher(BaseFetcher):
         collected: Dict[str, Dict[str, object]],
         max_fetches: int,
         start_fetch_count: int,
-        on_batch: Optional[Callable[[List[Dict[str, object]]], None]],
         detail_cache: Dict[str, Tuple[str, str]],
     ) -> Tuple[int, Dict[str, Dict[str, object]]]:
         """Fetch fills from either /fills (recent) or /fills-history (history) endpoint."""
         fetch_count = start_fetch_count
+        visited_cursors = set()
+        retries = 0
         after_cursor: Optional[str] = None
 
         endpoint_name = "fills" if endpoint == "recent" else "fills-history"
@@ -8446,11 +10249,17 @@ class OkxFetcher(BaseFetcher):
                     "OkxFetcher: rate limit hit, sleeping error_type=%s",
                     bounded_exception_type(exc),
                 )
+                retries += 1
+                if retries >= 3:
+                    raise AuthoritativeSurfaceUnavailable("fills", "OKX rate limit persisted") from exc
                 await asyncio.sleep(2.0)
                 continue
 
+            retries = 0
             fetch_count += 1
-            fills = response.get("data", [])
+            fills = response.get("data") if isinstance(response, dict) else None
+            if not isinstance(fills, list):
+                raise AuthoritativeSurfaceUnavailable("fills", "OKX fill data must be a list")
 
             if fetch_count > 1:
                 logger.debug(
@@ -8464,14 +10273,25 @@ class OkxFetcher(BaseFetcher):
             if not fills:
                 break
 
-            batch_events = []
             oldest_ts = None
             for raw in fills:
-                event = self._normalize_fill(raw)
-                event_id = event["id"]
-                if not event_id:
+                if not isinstance(raw, dict):
+                    raise FillEventDataError("OKX fill must be an object")
+                # An out-of-range row can prove pagination progress without
+                # requiring position-side evidence for the unrequested fill.
+                ts = _okx_fill_timestamp(raw)
+                if oldest_ts is None or ts < oldest_ts:
+                    oldest_ts = ts
+                if since_ms is not None and ts < since_ms:
+                    continue
+                if until_ms is not None and ts > until_ms:
                     continue
 
+                identity = raw.get("tradeId")
+                if type(identity) not in (int, str) or not str(identity).strip():
+                    raise FillEventDataError("OKX fill missing tradeId")
+                event = self._normalize_fill(raw)
+                event_id = event["id"]
                 # Ensure client_order_id/pb_order_type are populated before batch callbacks
                 cached = detail_cache.get(event_id)
                 if cached:
@@ -8491,30 +10311,14 @@ class OkxFetcher(BaseFetcher):
                 if event_id and client_oid:
                     detail_cache[event_id] = (client_oid, pb_type)
 
-                # Check time bounds
-                ts = event["timestamp"]
-                if since_ms is not None and ts < since_ms:
-                    continue
-                if until_ms is not None and ts > until_ms:
-                    continue
-
-                # Track oldest for boundary check
-                if oldest_ts is None or ts < oldest_ts:
-                    oldest_ts = ts
-
                 # Enrich from cache
                 if event_id in detail_cache:
                     event["client_order_id"], event["pb_order_type"] = detail_cache[event_id]
 
                 collected[event_id] = event
-                batch_events.append(event)
-
-            # Callback for incremental processing
-            if on_batch and batch_events:
-                on_batch(batch_events)
 
             # Check if we've reached the start boundary
-            if since_ms is not None and oldest_ts is not None and oldest_ts <= since_ms:
+            if since_ms is not None and oldest_ts is not None and oldest_ts < since_ms:
                 logger.debug("OkxFetcher: reached since_ms boundary, stopping")
                 break
 
@@ -8524,9 +10328,23 @@ class OkxFetcher(BaseFetcher):
 
             # Get pagination cursor for next batch (use billId from oldest fill)
             last_fill = fills[-1]
-            after_cursor = last_fill.get("billId")
-            if not after_cursor:
-                break
+            previous_cursor = after_cursor
+            after_cursor = str(last_fill.get("billId") or "").strip()
+            wrong_direction = (
+                previous_cursor is not None
+                and previous_cursor.isdecimal()
+                and after_cursor.isdecimal()
+                and int(after_cursor) >= int(previous_cursor)
+            )
+            if not after_cursor or after_cursor in visited_cursors or wrong_direction:
+                raise AuthoritativeSurfaceUnavailable("fills", "OKX billId cursor unavailable")
+            visited_cursors.add(after_cursor)
+        else:
+            raise AuthoritativeSurfaceUnavailable(
+                "fills",
+                f"OkxFetcher.fetch: incomplete /{endpoint_name} history after "
+                f"pagination cap ({max_fetches})",
+            )
 
         return fetch_count, collected
 
@@ -8534,7 +10352,7 @@ class OkxFetcher(BaseFetcher):
         """Normalize a raw OKX fill to the canonical fill event format."""
         trade_id = str(raw.get("tradeId") or "")
         order_id = str(raw.get("ordId") or "")
-        timestamp = _fill_int(raw.get("ts") or raw.get("fillTime") or 0)
+        timestamp = _okx_fill_timestamp(raw)
         inst_id = str(raw.get("instId") or "")
 
         # Convert instId (e.g., "BTC-USDT-SWAP") to CCXT symbol format
@@ -8551,6 +10369,8 @@ class OkxFetcher(BaseFetcher):
                 symbol = f"{base}/{quote}:{quote}"
 
         side = str(raw.get("side") or "").lower()
+        if side not in {"buy", "sell"}:
+            raise FillEventDataError("OKX fill side must be buy or sell")
         qty = abs(_fill_float(raw.get("fillSz") or 0.0))
         price = _fill_float(raw.get("fillPx") or 0.0)
         pnl = _fill_float(raw.get("fillPnl") or 0.0)
@@ -8559,18 +10379,15 @@ class OkxFetcher(BaseFetcher):
         # Position side handling (supports both hedge and net modes)
         pos_side_raw = str(raw.get("posSide") or "").lower()
         if pos_side_raw == "net":
-            # Net mode: infer position side from side + pnl
-            # If closing (has PnL), opposite of trade side was the position
-            if pnl != 0:
-                position_side = "short" if side == "buy" else "long"
-            else:
-                # Opening: same as trade side
-                position_side = "long" if side == "buy" else "short"
+            position_side = _okx_net_fill_position_side(raw, side, pnl)
         elif pos_side_raw in ("long", "short"):
             position_side = pos_side_raw
+            if (side, position_side) in {("sell", "long"), ("buy", "short")}:
+                pnl = _fill_float(raw.get("fillPnl"))
+                if isinstance(raw.get("fillPnl"), bool) or not math.isfinite(pnl):
+                    raise FillEventDataError("OKX reduction requires finite fillPnl")
         else:
-            # Fallback
-            position_side = "long" if side == "buy" else "short"
+            raise FillEventDataError("OKX fill posSide must be long, short, or net")
 
         client_order_id = str(raw.get("clOrdId") or "")
         fee_ccy = str(raw.get("feeCcy") or "")
@@ -8711,8 +10528,8 @@ def _parse_log_level(value: str) -> int:
 def _extract_symbol_pool(config: dict, override: Optional[List[str]]) -> List[str]:
     if override:
         return sorted({sym for sym in override if sym})
-    live = config.get("live", {})
-    approved = live.get("approved_coins")
+    from config.universe import get_side_universe_sources
+    approved = get_side_universe_sources(config, "approved_coins", {})
     symbols: List[str] = []
     if isinstance(approved, dict):
         for vals in approved.values():
@@ -8726,12 +10543,18 @@ def _extract_symbol_pool(config: dict, override: Optional[List[str]]) -> List[st
 def fee_policy_kwargs_from_config(config: dict) -> Dict[str, object]:
     live = config.get("live", {}) if isinstance(config, dict) else {}
     return {
-        "fee_pct_fallback": float(live.get("fee_pct_fallback", DEFAULT_FEE_PCT_FALLBACK)),
-        "fee_pct_sanity_abs_max": float(
-            live.get("fee_pct_sanity_abs_max", DEFAULT_FEE_PCT_SANITY_ABS_MAX)
+        "fallback_fee_fraction": float(
+            live.get("fills", {}).get("fallback_fee_fraction", DEFAULT_FALLBACK_FEE_FRACTION)
+        ),
+        "max_abs_fee_fraction": float(
+            live.get("fills", {}).get(
+                "max_abs_fee_fraction", DEFAULT_MAX_ABS_FEE_FRACTION
+            )
         ),
         "fee_conversion_max_age_ms": int(
-            live.get("fee_conversion_max_age_ms", DEFAULT_FEE_CONVERSION_MAX_AGE_MS)
+            live.get("fills", {}).get(
+                "fee_conversion_max_age_milliseconds", DEFAULT_FEE_CONVERSION_MAX_AGE_MS
+            )
         ),
     }
 
@@ -8775,9 +10598,6 @@ def _build_fetcher_for_bot(bot, symbols: List[str]) -> BaseFetcher:
     if exchange == "binance":
         def binance_live_symbol_provider() -> Iterable[str]:
             live_symbols: set[str] = set()
-            override_scope = getattr(bot, "_fill_symbol_scope", None)
-            if override_scope is not None:
-                live_symbols.update(str(symbol) for symbol in override_scope if symbol)
             positions = getattr(bot, "positions", {}) or {}
             for symbol, sides in positions.items():
                 if not isinstance(sides, dict):
@@ -8798,6 +10618,7 @@ def _build_fetcher_for_bot(bot, symbols: List[str]) -> BaseFetcher:
             symbol_resolver=resolver,
             positions_provider=binance_live_symbol_provider,
             open_orders_provider=binance_live_symbol_provider,
+            staged_symbols_provider=getattr(bot, "_await_staged_fill_symbols", None),
             stop_requested=getattr(bot, "_shutdown_requested", None),
             fallback_symbols=symbols,
             allow_fallback_symbols=bool(
@@ -8807,6 +10628,7 @@ def _build_fetcher_for_bot(bot, symbols: List[str]) -> BaseFetcher:
     if exchange == "bitget":
         return BitgetFetcher(
             api=bot.cca,
+            now_func=getattr(bot, "get_exchange_time", None),
             symbol_resolver=lambda value: resolver(value),
         )
     if exchange == "bitunix":
@@ -8846,9 +10668,9 @@ def _build_fetcher_for_bot(bot, symbols: List[str]) -> BaseFetcher:
 
 def _instantiate_bot(config: dict):
     live = config.get("live", {})
-    user = str(live.get("user") or "").strip()
+    user = str(live.get("account", {}).get("user") or "").strip()
     if not user:
-        raise ValueError("Config missing live.user to determine bot exchange")
+        raise ValueError("Config missing live.account.user to determine bot exchange")
     user_info = load_user_info(user)
     exchange = str(user_info.get("exchange") or "").lower()
     if not exchange:
@@ -8883,7 +10705,7 @@ async def _run_cli(args: argparse.Namespace) -> None:
     )
     live = config.setdefault("live", {})
     if args.user:
-        live["user"] = args.user
+        live["account"]["user"] = args.user
     bot = _instantiate_bot(config)
     try:
         bot._fill_fetcher_allow_config_symbol_fallback = True

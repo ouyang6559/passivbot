@@ -889,7 +889,7 @@ def test_live_incident_bundle_collects_hashes_snapshots_events_and_window(tmp_pa
         "bots": 1,
         "succeeded": 0,
         "failed": 1,
-        "failure_pct": 100.0,
+        "failure_percent": 100.0,
         "failed_bots": 1,
         "latest_statuses": {"failed": 1},
         "latest_failed_bots": 1,
@@ -945,8 +945,8 @@ def test_live_incident_bundle_collects_hashes_snapshots_events_and_window(tmp_pa
         "succeeded": 0,
         "failed": 1,
         "throttled": 0,
-        "failure_pct": 100,
-        "throttled_pct": 0,
+        "failure_percent": 100,
+        "throttled_percent": 0,
         "failed_reason_codes": {"authoritative_balance": 1},
         "failed_error_types": {"RequestTimeout": 1},
         "failed_kinds": {"authoritative_state_fetch": 1},
@@ -973,7 +973,7 @@ def test_live_incident_bundle_collects_hashes_snapshots_events_and_window(tmp_pa
         "total": 1,
         "bots": 1,
         "failed": 0,
-        "failure_pct": 0.0,
+        "failure_percent": 0.0,
         "failed_bots": 0,
         "latest_failed_bots": 0,
         "recovered_groups": 0,
@@ -2200,7 +2200,7 @@ def test_live_incident_bundle_includes_process_status_when_requested(
             )
         ],
     )
-    supervisor_config = tmp_path / "bots_vps5.yaml"
+    supervisor_config = tmp_path / "bots.yaml"
     supervisor_config.write_text(
         "\n".join(
             [
@@ -2254,11 +2254,11 @@ def test_live_incident_bundle_includes_process_status_when_requested(
         "rss_kb_total": None,
         "rss_kb_max": None,
         "rss_reporting_processes": 0,
-        "cpu_pct_total": 1.0,
-        "cpu_pct_max": 1.0,
+        "cpu_total_percent": 1.0,
+        "cpu_max_percent": 1.0,
         "cpu_reporting_processes": 1,
-        "mem_pct_total": 5.0,
-        "mem_pct_max": 5.0,
+        "memory_total_percent": 5.0,
+        "memory_max_percent": 5.0,
         "mem_reporting_processes": 1,
         "missing_expected_count": 0,
         "duplicate_configured_command_matches_count": 0,
@@ -2298,7 +2298,7 @@ def test_live_incident_bundle_can_embed_restart_smoke_plan(
             )
         ],
     )
-    supervisor_config = tmp_path / "bots_vps5.yaml"
+    supervisor_config = tmp_path / "bots.yaml"
     supervisor_config.write_text(
         "\n".join(
             [
@@ -2478,7 +2478,7 @@ def test_live_incident_bundle_cli_can_embed_restart_smoke_plan(
             )
         ],
     )
-    supervisor_config = tmp_path / "bots_vps5.yaml"
+    supervisor_config = tmp_path / "bots.yaml"
     supervisor_config.write_text(
         "\n".join(
             [
@@ -2714,3 +2714,179 @@ def test_live_incident_bundle_retains_bounded_hard_problem_evidence(
     with tarfile.open(output, "r:gz") as tar:
         manifest = _read_tar_json(tar, "manifest.json")
     assert manifest["smoke_report"]["hard_problem_events"] == hard_problem_events
+
+
+def test_live_incident_bundle_preserves_matched_evidence_across_gzip_handoff(
+    tmp_path, monkeypatch
+):
+    import gzip as gzip_module
+    from live import event_file_rows as event_file_rows_module
+
+    events_dir = tmp_path / "monitor" / "binance" / "binance_01" / "events"
+    rotated_plain = events_dir / "2026-06-25T00-00-01.ndjson"
+    rotated_gz = events_dir / "2026-06-25T00-00-01.ndjson.gz"
+    _write_ndjson(
+        rotated_plain,
+        [
+            _monitor_row(
+                event_type="remote_call.failed",
+                seq=1,
+                ts=1000,
+                status="failed",
+                level="warning",
+                reason_code="request_timeout",
+                exchange="binance",
+                user="binance_01",
+                data={"marker": "handoff"},
+            )
+        ],
+    )
+    _write_ndjson(
+        events_dir / "current.ndjson",
+        [
+            _monitor_row(
+                event_type="cycle.completed",
+                seq=2,
+                ts=2000,
+                exchange="binance",
+                user="binance_01",
+            )
+        ],
+    )
+
+    # 1) Gate gzip handoff between discovery and open in event_query: event_query must
+    #    report the opened .gz path and build_live_incident_bundle must include it.
+    original_open_text = event_file_rows_module._open_text
+    handed_off = {"done": False}
+
+    def handoff_open_text(path: Path):
+        if path == rotated_plain and not handed_off["done"]:
+            handed_off["done"] = True
+            raw = rotated_plain.read_bytes()
+            with gzip_module.open(rotated_gz, "wb") as gz_out:
+                gz_out.write(raw)
+            rotated_plain.unlink()
+        return original_open_text(path)
+
+    monkeypatch.setattr(event_file_rows_module, "_open_text", handoff_open_text)
+    output = tmp_path / "incident-handoff.tar.gz"
+    report = build_live_incident_bundle(
+        tmp_path / "monitor",
+        output_path=output,
+        logs_root="",
+        event_type=["remote_call.failed"],
+        include_rotated=True,
+        include_processes=False,
+        include_event_segments=True,
+    )
+    assert handed_off["done"] is True
+    assert report["ok"] is True
+    assert report["event_report"]["query_matched_events"] == 1
+    assert report["event_segments"]["included"] == 1
+    with tarfile.open(output, "r:gz") as tar:
+        event_report = _read_tar_json(tar, "event_report.json")
+        segments_manifest = _read_tar_json(tar, "event_segments_manifest.json")
+    assert event_report["query"]["events"][0]["path"] == str(rotated_gz)
+    assert len(segments_manifest["files"]) == 1
+    assert segments_manifest["files"][0]["path"] == str(rotated_gz)
+    assert segments_manifest["files"][0]["included"] is True
+    assert segments_manifest["total_included_bytes"] == rotated_gz.stat().st_size
+
+    # 2) Direct _copy_event_segments with a handoff between stat() and read_bytes() plus
+    #    duplicate plain+.gz matched entries: deduplicates logical segment and charges .gz bytes.
+    plain2 = events_dir / "2026-06-25T00-00-02.ndjson"
+    gz2 = events_dir / "2026-06-25T00-00-02.ndjson.gz"
+    _write_ndjson(
+        plain2,
+        [
+            _monitor_row(
+                event_type="remote_call.failed",
+                seq=3,
+                ts=3000,
+                status="failed",
+                level="warning",
+                exchange="binance",
+                user="binance_01",
+                data={"blob": "Z" * 1200},
+            )
+        ],
+    )
+    original_read_bytes = Path.read_bytes
+    handoff2 = {"done": False}
+
+    def handoff_on_read_bytes(self_path: Path):
+        if self_path == plain2 and not handoff2["done"]:
+            handoff2["done"] = True
+            raw = original_read_bytes(plain2)
+            with gzip_module.open(gz2, "wb") as gz_out:
+                gz_out.write(raw)
+            plain2.unlink()
+        return original_read_bytes(self_path)
+
+    monkeypatch.setattr(Path, "read_bytes", handoff_on_read_bytes)
+    bundle_root2 = tmp_path / "bundle2"
+    manifest2 = _copy_event_segments(
+        monitor_root=tmp_path / "monitor",
+        bundle_root=bundle_root2,
+        event_report={
+            "query": {
+                "events": [
+                    {"path": str(plain2)},
+                    {"path": str(rotated_plain)},
+                    {"path": str(rotated_gz)},
+                ]
+            }
+        },
+        window_report={},
+        problem_report={},
+        include_rotated=True,
+        include_segments=True,
+        max_total_bytes=1_000_000,
+    )
+    assert handoff2["done"] is True
+    assert len(manifest2["files"]) == 2
+    assert all(item["included"] is True for item in manifest2["files"])
+    assert {item["path"] for item in manifest2["files"]} == {str(rotated_gz), str(gz2)}
+    expected_bytes = rotated_gz.stat().st_size + gz2.stat().st_size
+    assert manifest2["total_included_bytes"] == expected_bytes
+
+    # 3) Budget fits .gz sibling but NOT plain segment during post-rename/pre-unlink handoff:
+    #    _copy_event_segments must prefer the .gz sibling instead of rejecting as max_total_bytes.
+    plain3 = events_dir / "2026-06-25T00-00-03.ndjson"
+    gz3 = events_dir / "2026-06-25T00-00-03.ndjson.gz"
+    _write_ndjson(
+        plain3,
+        [
+            _monitor_row(
+                event_type="remote_call.failed",
+                seq=4,
+                ts=4000,
+                status="failed",
+                level="warning",
+                exchange="binance",
+                user="binance_01",
+                data={"blob": "Q" * 4000},
+            )
+        ],
+    )
+    with gzip_module.open(gz3, "wb") as gz_out:
+        gz_out.write(original_read_bytes(plain3))
+    plain3_size = plain3.stat().st_size
+    gz3_size = gz3.stat().st_size
+    assert gz3_size < plain3_size
+
+    bundle_root3 = tmp_path / "bundle3"
+    manifest3 = _copy_event_segments(
+        monitor_root=tmp_path / "monitor",
+        bundle_root=bundle_root3,
+        event_report={"query": {"events": [{"path": str(plain3)}]}},
+        window_report={},
+        problem_report={},
+        include_rotated=True,
+        include_segments=True,
+        max_total_bytes=gz3_size + 50,
+    )
+    assert len(manifest3["files"]) == 1
+    assert manifest3["files"][0]["path"] == str(gz3)
+    assert manifest3["files"][0]["included"] is True
+    assert manifest3["total_included_bytes"] == gz3_size

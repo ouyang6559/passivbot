@@ -86,7 +86,6 @@ All fields except `psize`, `pprice`, `fees`, and `raw` are required when constru
 
 | Exchange | Current Implementation | Priority | Notes |
 |----------|------------------------|----------|-------|
-| Defx | `exchanges/defx.py:fetch_pnls` | Low | Minimal implementation, TODO for time filters |
 
 ---
 
@@ -445,25 +444,21 @@ async def fetch_and_cache(self, start_ms: int, end_ms: int):
 
 ## 14. Exchanges on Hold
 
+Both previously held exchanges were retired in v9. Runtime routing (`src/passivbot.py`) and offline
+connector inspection (`src/ccxt_contracts.py`) reject these identifiers explicitly, and no adapter
+implementation remains; see [Exchange Integration Contracts](ai/features/exchange_integrations.md#supported-live-exchange-boundary).
+
 | Exchange | Status | Reason |
 |----------|--------|--------|
-| Defx | Paused | Not fully supported yet |
-| Paradex | Pending | Awaiting testing before implementation |
+| Defx | Retired (v9) | Removed in v9; no adapter implementation remains |
+| Paradex | Retired (v9) | Removed in v9; no adapter implementation remains |
 
 ---
 
-## Appendix A: Legacy `fetch_pnls` Locations
+## Appendix A: Legacy adapter callers
 
-| File | Line | Function |
-|------|------|----------|
-| `exchanges/binance.py` | 238 | `fetch_pnls` |
-| `exchanges/bybit.py` | 198, 318 | `fetch_pnls_sub`, `fetch_pnls` |
-| `exchanges/bitget.py` | 300 | `fetch_pnls` |
-| `exchanges/okx.py` | 229 | `fetch_pnls` |
-| `exchanges/hyperliquid.py` | 232 | `fetch_pnls` |
-| `exchanges/gateio.py` | 233 | `fetch_pnls` |
-| `exchanges/kucoin.py` | 408 | `fetch_pnls` |
-| `exchanges/defx.py` | 194 | `fetch_pnls` |
+See the [migration path to FillEventsManager](ai/features/fill_events_manager.md#migrating-legacy-adapter-callers)
+for callers of `fetch_pnls` or `gather_fill_events`.
 
 ---
 
