@@ -110,6 +110,7 @@
         price: "Price",
         unrealizedPnl: "Unrealized PnL",
         walletExposure: "Wallet Exposure",
+        notional: "Notional",
         long: "Long",
         short: "Short"
       },
@@ -298,6 +299,7 @@
         price: "价格",
         unrealizedPnl: "未实现盈亏",
         walletExposure: "仓位占比",
+        notional: "名义价值",
         long: "多头",
         short: "空头"
       },
@@ -557,6 +559,23 @@
   function shortSymbol(symbol) {
     if (!symbol) return PLACEHOLDER;
     return String(symbol).replace(":USDT", "").replace(":USDC", "");
+  }
+
+  // 从交易对解析报价稳定币（如 ETH/USDC:USDC -> USDC）。
+  function quoteCurrency(symbol) {
+    var s = String(symbol || "");
+    var parts = s.split("/");
+    var tail = parts.length > 1 ? parts[1] : s;
+    return tail.split(":")[0] || "";
+  }
+
+  // 计算名义价值（数量 × 价格，以报价稳定币计价）。
+  function notionalText(qty, price, symbol) {
+    var q = Math.abs(Number(qty) || 0);
+    var p = Number(price);
+    if (!isFinite(p) || p <= 0) return PLACEHOLDER;
+    var quote = quoteCurrency(symbol);
+    return formatNumber(q * p, 2) + (quote ? " " + quote : "");
   }
 
   /* ========================= 状态与列表派生逻辑 ========================= */
@@ -1427,7 +1446,7 @@
     var rows = activePositionRows(payload);
     els.positionsCount.textContent = String(rows.length);
     if (!rows.length) {
-      els.positionsBody.innerHTML = rowEmpty(6, t("bot.noOpenPositions"));
+      els.positionsBody.innerHTML = rowEmpty(7, t("bot.noOpenPositions"));
       return;
     }
     var ordered = focusFirst(rows, function (row) { return row.symbol; }, focusSymbol);
@@ -1441,6 +1460,7 @@
         + cellHtml(t("position.price"), formatPrice(row.side.price), "num")
         + cellHtml(t("position.unrealizedPnl"), formatSigned(row.side.upnl, 2), "num " + signedToneClass(row.side.upnl))
         + cellHtml(t("position.walletExposure"), formatRatioPercent(row.side.wallet_exposure, 2), "num")
+        + cellHtml(t("position.notional"), notionalText(row.side.size, row.side.price, row.symbol), "num")
         + "</tr>";
     }).join("");
   }
@@ -1449,7 +1469,7 @@
     var rows = openOrderRows(payload);
     els.ordersCount.textContent = String(rows.length);
     if (!rows.length) {
-      els.ordersBody.innerHTML = rowEmpty(4, t("bot.noActiveOrders"));
+      els.ordersBody.innerHTML = rowEmpty(5, t("bot.noActiveOrders"));
       return;
     }
     els.ordersBody.innerHTML = rows.map(function (row) {
@@ -1460,6 +1480,7 @@
         + "<td data-label=\"" + escapeHtml(t("position.side")) + "\"><span class=\"pill " + tone + "\">" + escapeHtml(sideLabel) + "</span></td>"
         + cellHtml(t("position.size"), formatNumber(row.qty, 6), "num")
         + cellHtml(t("position.price"), formatPrice(row.price), "num")
+        + cellHtml(t("position.notional"), notionalText(row.qty, row.price, row.symbol), "num")
         + "</tr>";
     }).join("");
   }
