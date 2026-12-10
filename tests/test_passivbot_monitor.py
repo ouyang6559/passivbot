@@ -8223,9 +8223,11 @@ def test_monitor_ema_strategy_hint_reads_module_nested_config():
 
     def strategy_params(pside, symbol):
         return {
-            "ema_span_0": 724.93,
-            "ema_span_1": 114.59,
-            "entry": {"initial_ema_dist": 0.0080316},
+            "entry": {
+                "ema_span_0_minutes": 724.93,
+                "ema_span_1_minutes": 114.59,
+                "initial_ema_distance_fraction": 0.0080316,
+            },
         }
 
     def missing_bp(side, key, symbol):
@@ -8258,11 +8260,11 @@ def test_monitor_ema_strategy_hint_skips_when_spans_missing():
         return {"entry": {"grid_spacing": 0.01}}
 
     values = {
-        "unstuck_ema_span_0": 100.0,
-        "unstuck_ema_span_1": 400.0,
+        "unstuck_ema_span_0_minutes": 100.0,
+        "unstuck_ema_span_1_minutes": 400.0,
         "unstuck_enabled": True,
         "unstuck_ema_gating_enabled": True,
-        "unstuck_ema_dist": 0.02,
+        "unstuck_ema_distance_fraction": 0.02,
     }
     bot = SimpleNamespace(
         bp=lambda side, key, symbol: values[key],
