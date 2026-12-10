@@ -144,17 +144,17 @@ setup(
     # 监控 Web 面板的静态资源必须随 wheel 一起分发，
     # 否则在仅安装 wheel 的环境（如 Dockerfile_live 构建的镜像）中，
     # monitor_relay 会因为找不到 index.html / dashboard.js 而返回 404。
-    package_data={"monitor_dashboard_static": ["*.html", "*.js", "*.css"]},
-    include_package_data=True,
     package_data={
+        "monitor_dashboard_static": ["*.html", "*.js", "*.css"],
         "tools": [
             "backtest_dashboard_static/*.html",
             "backtest_dashboard_static/*.css",
             "backtest_dashboard_static/*.js",
             "fills_report_static/*.html",
             "fills_report_static/*.js",
-        ]
+        ],
     },
+    include_package_data=True,
     cmdclass={
         "build_py": BuildPyWithResources,
         "build_rust": BuildRustWithSourceFingerprint,
